@@ -84,6 +84,7 @@ impl TestFixture {
 }
 
 const CODEX_HELP: &str = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
+#[cfg(unix)]
 const CLAUDE_HELP: &str = "--print --restricted --permission-mode acceptEdits plan auto bypassPermissions --input-format --permission-prompts --tools --strict-mcp-config --mcp-config --setting-sources --no-session-persistence --output-format --verbose";
 
 fn approval_http(api: &ApiService, path: &str, digest: &str) -> (u16, Value) {

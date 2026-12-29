@@ -86,6 +86,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -116,19 +119,19 @@ jobs:
             rm -rf apps/moss-voice-local/target/sherpa-onnx-prebuilt
             rm -rf apps/moss-voice-local/target/*/build/sherpa-onnx-sys-* apps/moss-voice-local/target/*/.fingerprint/sherpa-onnx-sys-*
           fi
-      - name: Install cargo-nextest
+      - name: Install cargo-nextest and tauri-cli
         uses: taiki-e/install-action@v2
         with:
-          tool: nextest
+          tool: nextest,tauri-cli
       - name: clippy
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           (cd apps/moss-voice-local && cargo clippy --all-targets -- -D warnings)
       - name: Run macOS Workspace & Helper Tests
         run: |
-          cargo nextest run --workspace --no-tests=pass --status-level=fail --final-status-level=slow
-          cargo test --doc --workspace
-          (cd apps/moss-voice-local && cargo test)
+          node scripts/github-annotations.mjs --rust cargo nextest run --workspace --no-tests=pass --status-level=fail --final-status-level=slow
+          node scripts/github-annotations.mjs --rust cargo test --doc --workspace
+          node scripts/github-annotations.mjs --rust --cwd apps/moss-voice-local cargo test
 
   # 2b. Rust Workspace 核心检查、独立 helper 编译/测试与 Windows 全量 E2E（API + 界面）
   windows-desktop:
@@ -177,13 +180,17 @@ jobs:
       - name: Windows Helper Clippy
         working-directory: apps/moss-voice-local
         run: cargo clippy --all-targets -- -D warnings
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - name: Run Workspace Tests (nextest)
-        run: cargo nextest run --workspace --no-tests=pass --status-level=fail --final-status-level=slow
+        run: node scripts/github-annotations.mjs --rust cargo nextest run --workspace --no-tests=pass --status-level=fail --final-status-level=slow
       - name: Run Workspace Doctests
-        run: cargo test --doc --workspace
+        run: node scripts/github-annotations.mjs --rust cargo test --doc --workspace
       - name: Run Helper Tests
-        working-directory: apps/moss-voice-local
-        run: cargo test
+        run: node scripts/github-annotations.mjs --rust --cwd apps/moss-voice-local cargo test
       - name: Build Release moss-voice-local Helper
         working-directory: apps/moss-voice-local
         run: cargo build --release
@@ -191,11 +198,6 @@ jobs:
         run: cargo build --release -p moss-host
       - name: Build Release moss-desktop
         run: cargo build --release -p moss-desktop --features tauri/custom-protocol
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies (for UI E2E)
         working-directory: frontend
         run: npm ci

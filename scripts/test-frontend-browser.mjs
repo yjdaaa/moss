@@ -52,10 +52,13 @@ export const EXCLUSIVE_BROWSER_TESTS = new Set([
   ...LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS,
 ]);
 
-// 使用 page.mouse 持续拖拽的测试：共享 Chromium 进程下并发上下文可能互相抢占指针焦点，导致拖拽事件丢失；
-// 仍复用共享 Vite dev server，仅独立启动浏览器进程（零墙钟劣化）。
+// 使用 page.mouse 持续拖拽、含 1.5s 急停墙钟断言，或重度 WebGL (SwiftShader) 渲染的测试：
+// 共享 Chromium 进程下并发上下文会互相抢占指针焦点、IPC 或被软件 WebGL 渲染线程饿死合成器；
+// 仍复用共享 Vite dev server，仅独立启动浏览器进程。
 export const ISOLATED_BROWSER_PROCESS_TESTS = new Set([
   "tests/workbench-layout.browser.mjs",
+  "tests/dialog-estop-press.browser.mjs",
+  ...WEBGL_EXCLUSIVE_BROWSER_TESTS,
 ]);
 
 /** 按并发数返回当前运行应彼此互斥的测试集合：低并发（jobs <= 2，如 2-vCPU CI）含 voice-center，高并发仅 WebGL 互斥。 */
@@ -94,18 +97,20 @@ export async function startSharedBrowserServices({
   });
 
   let browserServer = null;
+  let browserServerNo3d = null;
   try {
     await vite.listen();
     const viteUrl = vite.resolvedUrls?.local?.[0];
     if (!viteUrl) throw new Error("共享 Vite 服务未返回本地回环地址");
 
-    // 预热入口、React 预构建与共享单组件夹具壳，确保冷缓存下所有优化依赖在并发子测试起跑前一次性就绪，避免 504 Outdated Optimize Dep。
-    for (const relPath of ["", "src/main.jsx", "@id/react", "__moss_fixture.html"]) {
+    // 预热入口、React、Three.js（孪生页懒加载依赖）与共享单组件夹具壳，确保冷缓存下所有优化依赖在并发子测试起跑前一次性就绪，避免 504 Outdated Optimize Dep。
+    for (const relPath of ["", "src/main.jsx", "@id/react", "__moss_fixture.html", "src/features/twin/DeviceTwin.jsx"]) {
       const resp = await fetch(new URL(relPath, viteUrl));
       await resp.arrayBuffer();
     }
 
     let browserWs = "";
+    let browserWsNo3d = "";
     if (typeof pw.chromium?.launchServer === "function") {
       browserServer = await pw.chromium.launchServer({
         headless: true,
@@ -113,6 +118,14 @@ export async function startSharedBrowserServices({
         ...(channel ? { channel } : {}),
       });
       browserWs = browserServer.wsEndpoint();
+      // 供 openAppEnv({ webgl: false }) 等显式传入 --disable-3d-apis 的测试复用，避免无意启动 SwiftShader WebGL。
+      browserServerNo3d = await pw.chromium.launchServer({
+        headless: true,
+        host: "127.0.0.1",
+        args: ["--disable-3d-apis"],
+        ...(channel ? { channel } : {}),
+      });
+      browserWsNo3d = browserServerNo3d.wsEndpoint();
     }
 
     let closed = false;
@@ -121,14 +134,16 @@ export async function startSharedBrowserServices({
       closed = true;
       await Promise.allSettled([
         browserServer ? browserServer.close() : Promise.resolve(),
+        browserServerNo3d ? browserServerNo3d.close() : Promise.resolve(),
         vite.close(),
       ]);
     };
 
-    return { viteUrl, browserWs, close };
+    return { viteUrl, browserWs, browserWsNo3d, close };
   } catch (err) {
     await Promise.allSettled([
       browserServer ? browserServer.close() : Promise.resolve(),
+      browserServerNo3d ? browserServerNo3d.close() : Promise.resolve(),
       vite.close(),
     ]);
     throw err;
@@ -269,26 +284,53 @@ function saveDurations(durations) {
   }
 }
 
-/** 以最多 limit 个并发执行 worker(item, idx, lane)，结果按输入顺序返回；同一 lane 内任务串行；isExclusive 为真的任务彼此互斥。 */
-export async function runPool(items, limit, worker, { isExclusive = () => false } = {}) {
+/**
+ * 以最多 limit 个并发执行 worker(item, idx, lane)，结果按输入顺序返回；同一 lane 内任务串行；
+ * isExclusive 为真的任务彼此互斥（可与普通任务并发）；isSolo 为真的任务独占全部并发槽位（适用于 2-vCPU CI 上的 SwiftShader 3D 测试）。
+ */
+export async function runPool(items, limit, worker, { isExclusive = () => false, isSolo = () => false } = {}) {
   const results = new Array(items.length);
-  const pending = items.map((item, idx) => ({ item, idx, exclusive: Boolean(isExclusive(item)) }));
+  const pending = items.map((item, idx) => {
+    const solo = Boolean(isSolo(item));
+    return { item, idx, solo, exclusive: solo || Boolean(isExclusive(item)) };
+  });
+  let activeCount = 0;
   let exclusiveRunning = false;
+  let soloRunning = false;
+  const waiters = [];
+  const notifyWaiters = () => {
+    while (waiters.length > 0) waiters.shift()();
+  };
+  const waitForChange = () => new Promise((resolve) => waiters.push(resolve));
   const takeNext = () => {
-    const pos = pending.findIndex((entry) => !(entry.exclusive && exclusiveRunning));
+    if (soloRunning) return null;
+    const pos = pending.findIndex((entry) => {
+      if (entry.solo) return activeCount === 0;
+      if (entry.exclusive && exclusiveRunning) return false;
+      return true;
+    });
     if (pos === -1) return null;
     const [entry] = pending.splice(pos, 1);
+    activeCount += 1;
     if (entry.exclusive) exclusiveRunning = true;
+    if (entry.solo) soloRunning = true;
     return entry;
   };
   const lanes = Array.from({ length: Math.min(limit, items.length) }, async (_, lane) => {
-    while (true) {
+    while (pending.length > 0) {
       const entry = takeNext();
-      if (!entry) return;
+      if (!entry) {
+        if (pending.length === 0) return;
+        await waitForChange();
+        continue;
+      }
       try {
         results[entry.idx] = await worker(entry.item, entry.idx, lane);
       } finally {
+        activeCount -= 1;
         if (entry.exclusive) exclusiveRunning = false;
+        if (entry.solo) soloRunning = false;
+        notifyWaiters();
       }
     }
   });
@@ -374,6 +416,9 @@ async function main() {
       if (shared.browserWs) {
         childEnv.MOSS_TEST_BROWSER_WS = shared.browserWs;
       }
+      if (shared.browserWsNo3d) {
+        childEnv.MOSS_TEST_BROWSER_NO3D_WS = shared.browserWsNo3d;
+      }
     }
     const modeNote = shared
       ? `，共享 Vite${shared.browserWs ? "+Chromium" : ""}`
@@ -386,6 +431,7 @@ async function main() {
       const testEnv = { ...childEnv, MOSS_VITE_CACHE_DIR: join(VITE_CACHE_ROOT, `lane-${lane}`) };
       if (ISOLATED_BROWSER_PROCESS_TESTS.has(rel)) {
         delete testEnv.MOSS_TEST_BROWSER_WS;
+        delete testEnv.MOSS_TEST_BROWSER_NO3D_WS;
       }
       const res = await runBrowserTest(rel, testEnv, timeoutMs);
       const elapsedMs = Date.now() - t0;
@@ -405,7 +451,11 @@ async function main() {
         }
         failures.push(rel);
       }
-    }, { isExclusive: (rel) => exclusiveTests.has(rel) });
+    }, {
+      isExclusive: (rel) => exclusiveTests.has(rel),
+      // 2-vCPU CI（jobs <= 2）上软件 WebGL (SwiftShader) 会吃满双核，必须独占跑完以免饿死并行的普通用例
+      isSolo: (rel) => jobs <= 2 && WEBGL_EXCLUSIVE_BROWSER_TESTS.has(rel),
+    });
   } finally {
     if (signalCleanupInstalled) {
       process.off("SIGINT", onSignal);

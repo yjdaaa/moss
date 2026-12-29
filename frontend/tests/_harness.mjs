@@ -122,10 +122,14 @@ export async function openTestEnv(options = {}) {
     root = FRONTEND_ROOT,
     viteMode = "dev",
     viteUrl = viteMode === "dev" ? process.env.MOSS_TEST_VITE_URL : "",
-    browserWs = process.env.MOSS_TEST_BROWSER_WS,
     launchOptions = {},
     viteOptions = {},
   } = options;
+  const wantsNo3d = Array.isArray(launchOptions?.args) && launchOptions.args.includes("--disable-3d-apis");
+  const defaultBrowserWs = wantsNo3d
+    ? process.env.MOSS_TEST_BROWSER_NO3D_WS
+    : process.env.MOSS_TEST_BROWSER_WS;
+  const browserWs = options.browserWs !== undefined ? options.browserWs : defaultBrowserWs;
 
   let vite = null;
   let local = normalizeLocalUrl(viteUrl || "");

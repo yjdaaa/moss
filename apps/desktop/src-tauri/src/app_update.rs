@@ -1323,7 +1323,12 @@ mod tests {
             ])
             .output()
             .expect("调用 cargo tauri signer generate");
-        assert!(keygen.status.success(), "生成测试签名密钥失败");
+        assert!(
+            keygen.status.success(),
+            "生成测试签名密钥失败 (status={}): {}",
+            keygen.status,
+            String::from_utf8_lossy(&keygen.stderr)
+        );
         let pubkey = std::fs::read_to_string(key_dir.path().join("test-updater.key.pub"))
             .unwrap()
             .trim()
@@ -1361,7 +1366,12 @@ mod tests {
             ])
             .output()
             .expect("调用 cargo tauri signer sign");
-        assert!(sign.status.success(), "签名更新包失败");
+        assert!(
+            sign.status.success(),
+            "签名更新包失败 (status={}): {}",
+            sign.status,
+            String::from_utf8_lossy(&sign.stderr)
+        );
         let sig = std::fs::read_to_string(format!("{}.sig", tar_gz_path.display()))
             .unwrap()
             .trim()

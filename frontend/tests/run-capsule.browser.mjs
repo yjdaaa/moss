@@ -227,10 +227,9 @@ try {
       assert.ok(hAfterMore > hBeforeMore + 40, `展开「更多」后面板高度应自然增高 (${hBeforeMore} -> ${hAfterMore})`);
       await page.locator("#job-progress-more-0-toggle").click();
 
-      // 收起中途截图 + 影子属性与急停可达校验
+      // 收起中途截图 + 影子属性与急停可达校验（先立即抓取存在中的影子层，避免慢机先跑完 250ms 收起动画）
       await page.locator("#job-progress-minimize").click();
-      await page.waitForTimeout(75);
-      await assertEstopAndBounds(page, "电脑收起中途");
+      await page.locator(".m-ghost-layer").waitFor({ state: "attached", timeout: 2_000 });
       const ghostCheck = await page.evaluate(() => {
         const g = document.querySelector(".m-ghost-layer");
         const shell = g?.querySelector(".m-ghost-capsule-shell");
@@ -250,8 +249,9 @@ try {
       assert.equal(ghostCheck.pe, "none");
       assert.equal(ghostCheck.hasId, false);
       assert.equal(ghostCheck.hasData, false);
+      await assertEstopAndBounds(page, "电脑收起中途");
       await saveShot(page, "desk-stage-closing.png");
-      await page.waitForFunction(() => document.querySelectorAll(".m-ghost-layer").length === 0, null, { timeout: 1000 });
+      await page.waitForFunction(() => document.querySelectorAll(".m-ghost-layer").length === 0, null, { timeout: 1500 });
 
       // ====================================================================
       // 1b. 关键安全验收：展开后 50ms 内动画中直接点中“停下来”与“单台急停”，各只发一次正确请求

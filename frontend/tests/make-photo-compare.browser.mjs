@@ -599,11 +599,17 @@ try {
       await page.locator('[data-testid="make-photo-compare"]').waitFor({ state: "visible" });
       await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
 
-      // 首次载入应从 94% 滑入并稳定到 50%
+      // 首次载入应从 94% 滑入并稳定到 50%，同时等待原图与刻后预览图片都挂载并解码完成
       await page.waitForFunction(
-        () => document.querySelector('[data-testid="make-photo-compare"]')?.getAttribute("data-compare-x") === "50",
+        () => {
+          const box = document.querySelector('[data-testid="make-photo-compare"]');
+          if (!box || box.getAttribute("data-compare-x") !== "50") return false;
+          const orig = box.querySelector(".m-make-orig-img");
+          const burn = box.querySelector(".m-make-burn-img");
+          return Boolean(orig && burn && orig.complete && orig.naturalWidth > 0 && burn.complete && burn.naturalWidth > 0);
+        },
         null,
-        { timeout: 4_000 },
+        { timeout: 6_000 },
       );
 
       // 原图与刻后预览叠在同一 .m-make-art-box 上且四边对齐

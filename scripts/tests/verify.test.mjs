@@ -690,9 +690,9 @@ function countGitLooseObjects(dir) {
   const objRoot = join(dir, ".git", "objects");
   if (!existsSync(objRoot)) return 0;
   let total = 0;
-  for (const sub of readdirSync(objRoot)) {
-    if (sub === "info" || sub === "pack") continue;
-    total += readdirSync(join(objRoot, sub)).length;
+  for (const entry of readdirSync(objRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === "info" || entry.name === "pack") continue;
+    total += readdirSync(join(objRoot, entry.name)).length;
   }
   return total;
 }
@@ -752,6 +752,12 @@ test("computeWorktreeFingerprint 覆盖 UNBORN/修改/可执行位/未跟踪/删
   const deletedSnap = computeWorktreeFingerprint(tmpDir);
   assert.equal(deletedSnap.entries["hello.txt"], "D");
   assert.equal(countGitLooseObjects(tmpDir), objectsAfterCommit);
+
+  // 6. Git 后台维护在 .git/objects 下放置临时锁文件（如 maintenance.lock）时只统计目录，不抛 ENOTDIR，仍能检测新增松散对象
+  writeFileSync(join(tmpDir, ".git", "objects", "maintenance.lock"), "", "utf8");
+  assert.equal(countGitLooseObjects(tmpDir), objectsAfterCommit, "应忽略 .git/objects 下的非目录临时文件");
+  execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: tmpDir, input: "extra-loose-object\n", stdio: ["pipe", "ignore", "ignore"] });
+  assert.equal(countGitLooseObjects(tmpDir), objectsAfterCommit + 1, "写入真实松散对象仍必须被统计到");
 });
 
 test("diffSnapshotsForTaint 精确放行合法构建派生文件并拦截中途偷改文件", () => {

@@ -1371,13 +1371,12 @@ fn full_bed_edge_flush_center_origin_and_travel_shortage_reporting() {
 /// 验证续雕重建的 G92 偏移、无光预定位坐标、气泵恢复与剩余行衔接完全准确。
 #[test]
 fn fake_grbl_center_origin_cancel_and_resume_image_and_draw() {
+    #[derive(Default)]
     struct ResumeFakeTransport {
         lines: Arc<std::sync::Mutex<Vec<String>>>,
-        realtime: Arc<std::sync::Mutex<Vec<u8>>>,
         responses: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
         mpos: Arc<std::sync::Mutex<String>>,
         hold_ln: Arc<AtomicUsize>,
-        cancel_gate: Option<Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>>,
         trigger_after_n: usize,
         sent_n_count: Arc<AtomicUsize>,
     }
@@ -1423,13 +1422,6 @@ fn fake_grbl_center_origin_cancel_and_resume_image_and_draw() {
                     let n = self.sent_n_count.fetch_add(1, Ordering::AcqRel) + 1;
                     if n >= self.trigger_after_n {
                         hold_ack = true;
-                        if let Some(ref gate) = self.cancel_gate
-                            && n == self.trigger_after_n
-                        {
-                            let (lk, cv) = &**gate;
-                            *lk.lock().unwrap() = true;
-                            cv.notify_all();
-                        }
                     }
                 }
                 if !hold_ack {
@@ -1441,7 +1433,6 @@ fn fake_grbl_center_origin_cancel_and_resume_image_and_draw() {
         }
         fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
             let byte = cmd.byte();
-            self.realtime.lock().unwrap().push(byte);
             let mut q = self.responses.lock().unwrap();
             match byte {
                 b'?' => {
@@ -1660,7 +1651,7 @@ fn fake_grbl_center_origin_cancel_and_resume_image_and_draw() {
             let run1_lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
             let run2_lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
             let open_count = Arc::new(AtomicUsize::new(0));
-            let cancel_gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+            let sent_n_run1 = Arc::new(AtomicUsize::new(0));
             let hold_ln_run1 = Arc::new(AtomicUsize::new(0));
             let mpos_run1 = Arc::new(std::sync::Mutex::new(format!(
                 "{:.3},{:.3},0.000",
@@ -1671,34 +1662,27 @@ fn fake_grbl_center_origin_cancel_and_resume_image_and_draw() {
             let r1_l = run1_lines.clone();
             let r2_l = run2_lines.clone();
             let oc = open_count.clone();
-            let cg = cancel_gate.clone();
+            let sn1 = sent_n_run1.clone();
             let h1 = hold_ln_run1.clone();
             let m1 = mpos_run1.clone();
             let decel_clone = decel_mpos_str.clone();
             let trigger_n = break_line + 2;
             let service = base_service.with_transport_factory(Arc::new(move |_| {
-                let idx = oc.fetch_add(1, Ordering::AcqRel);
-                if idx == 0 {
+                if oc.fetch_add(1, Ordering::AcqRel) == 0 {
                     Ok(Box::new(ResumeFakeTransport {
                         lines: r1_l.clone(),
-                        realtime: Arc::new(std::sync::Mutex::new(Vec::new())),
-                        responses: Arc::new(std::sync::Mutex::new(Default::default())),
                         mpos: m1.clone(),
                         hold_ln: h1.clone(),
-                        cancel_gate: Some(cg.clone()),
                         trigger_after_n: trigger_n,
-                        sent_n_count: Arc::new(AtomicUsize::new(0)),
+                        sent_n_count: sn1.clone(),
+                        ..Default::default()
                     }))
                 } else {
                     Ok(Box::new(ResumeFakeTransport {
                         lines: r2_l.clone(),
-                        realtime: Arc::new(std::sync::Mutex::new(Vec::new())),
-                        responses: Arc::new(std::sync::Mutex::new(Default::default())),
                         mpos: Arc::new(std::sync::Mutex::new(decel_clone.clone())),
-                        hold_ln: Arc::new(AtomicUsize::new(0)),
-                        cancel_gate: None,
                         trigger_after_n: usize::MAX,
-                        sent_n_count: Arc::new(AtomicUsize::new(0)),
+                        ..Default::default()
                     }))
                 }
             }));
@@ -1725,17 +1709,31 @@ fn fake_grbl_center_origin_cancel_and_resume_image_and_draw() {
                 send_resp["success"], true,
                 "{kind_label}/{phase_tag} send: {send_resp}"
             );
-            {
-                let (lk, cv) = &*cancel_gate;
-                let guard = lk.lock().unwrap();
-                let (ready, _) = cv
-                    .wait_timeout_while(guard, std::time::Duration::from_secs(5), |flag| !*flag)
-                    .unwrap();
-                assert!(
-                    *ready,
-                    "{kind_label}/{phase_tag} 发送线程未在 5s 内写入到 N{trigger_n}"
-                );
+            // 等流水线写入到 N{trigger_n} 且前 break_line + 1 行的 ok 都被消费，避免 cancel 先于 ok 到达把 Ln 判为 unproven
+            let ack_target = (break_line + 1) as u64;
+            let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut acked = 0u64;
+            while std::time::Instant::now() < wait_deadline {
+                if sent_n_run1.load(Ordering::Acquire) >= trigger_n {
+                    let st = post_json(
+                        &service,
+                        "/api/workflow",
+                        &serde_json::json!({"action": "status", "workflow_id": wf_id}),
+                    );
+                    acked = st["result"]["send_result"]["lines_sent"]
+                        .as_u64()
+                        .unwrap_or(0);
+                    if acked >= ack_target {
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
             }
+            assert!(
+                sent_n_run1.load(Ordering::Acquire) >= trigger_n && acked >= ack_target,
+                "{kind_label}/{phase_tag} 未确认到 N{trigger_n}（sent={}, lines_sent={acked}）",
+                sent_n_run1.load(Ordering::Acquire)
+            );
             hold_ln_run1.store(break_line + 1, Ordering::Release);
             *mpos_run1.lock().unwrap() = decel_mpos_str.clone();
             let cancel_resp = post_json(

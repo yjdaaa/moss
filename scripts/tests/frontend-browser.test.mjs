@@ -6,7 +6,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BROWSER_TEST_TIMEOUT_OVERRIDES, DEFAULT_BROWSER_JOBS, EXCLUSIVE_BROWSER_TESTS, LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS, MACOS_STANDALONE_BROWSER_JOBS, REPO_ROOT, VERIFY_BROWSER_ENV_KEY, WEBGL_EXCLUSIVE_BROWSER_TESTS, discoverBrowserTests, isCiEnv, orderByDuration, parseArgs, resolveBrowserTestTimeout, resolveExclusiveBrowserTests, resolveJobs, resolvePlaywrightChannel, runBrowserTest, runPool, wantsSharedBrowserServices } from "../test-frontend-browser.mjs";
+import { BROWSER_TEST_TIMEOUT_OVERRIDES, DEFAULT_BROWSER_JOBS, EXCLUSIVE_BROWSER_TESTS, ISOLATED_BROWSER_PROCESS_TESTS, LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS, MACOS_STANDALONE_BROWSER_JOBS, REPO_ROOT, VERIFY_BROWSER_ENV_KEY, WEBGL_EXCLUSIVE_BROWSER_TESTS, discoverBrowserTests, isCiEnv, orderByDuration, parseArgs, resolveBrowserTestTimeout, resolveExclusiveBrowserTests, resolveJobs, resolvePlaywrightChannel, runBrowserTest, runPool, wantsSharedBrowserServices } from "../test-frontend-browser.mjs";
 
 test("发现仓库全部前端浏览器交互测试文件且无硬编码 Windows 路径", () => {
   const files = discoverBrowserTests();
@@ -224,6 +224,39 @@ test("resolveExclusiveBrowserTests 在低并发（jobs <= 2）包含语音中心
     assert.ok(high.has("tests/layered-s4.browser.mjs"));
     assert.ok(high.has("tests/twin-estop.browser.mjs"));
   }
+});
+
+test("runPool 的 isSolo 独占全部槽位不与任何任务并发，且全部 WebGL 测试均独立浏览器进程", async () => {
+  for (const rel of WEBGL_EXCLUSIVE_BROWSER_TESTS) {
+    assert.ok(ISOLATED_BROWSER_PROCESS_TESTS.has(rel), `${rel} 必须使用独立浏览器进程避免 SwiftShader 饿死共享进程`);
+  }
+  const items = [
+    { name: "n1", solo: false, ms: 25 },
+    { name: "s1", solo: true, ms: 30 },
+    { name: "n2", solo: false, ms: 20 },
+    { name: "s2", solo: true, ms: 20 },
+    { name: "n3", solo: false, ms: 15 },
+  ];
+  let active = 0;
+  let soloOverlap = false;
+  let normalParallel = false;
+  const out = await runPool(
+    items,
+    2,
+    async (item) => {
+      active += 1;
+      if (item.solo && active > 1) soloOverlap = true;
+      if (!item.solo && active > 1) normalParallel = true;
+      await new Promise((r) => setTimeout(r, item.ms));
+      if (item.solo && active > 1) soloOverlap = true;
+      active -= 1;
+      return item.name;
+    },
+    { isSolo: (item) => item.solo },
+  );
+  assert.equal(soloOverlap, false, "solo 任务运行期间不得与其他任务并发");
+  assert.equal(normalParallel, true, "非 solo 任务仍应并发执行");
+  assert.deepEqual(out, ["n1", "s1", "n2", "s2", "n3"]);
 });
 
 test("wantsSharedBrowserServices 默认开启共享 Vite+Chromium，MOSS_BROWSER_SHARED=0 显式关闭", () => {

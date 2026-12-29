@@ -25,7 +25,7 @@ const failures = [];
 const scene = async (name, options, run) => {
   const app = await openApp(env, options);
   try {
-    app.page.setDefaultTimeout(6000);
+    app.page.setDefaultTimeout(process.env.CI || process.env.GITHUB_ACTIONS || process.env.MOSS_VERIFY_BROWSER ? 15_000 : 6000);
     await run(app);
     assert.deepEqual(app.st.errors, [], "页面无异常");
   } catch (error) {
@@ -478,7 +478,8 @@ try {
     ...["portrait", "landscape", "wide"].flatMap((vp) => [() => jobScene(vp), () => sendOverlayScene(vp)]),
   ];
   const total = jobs.length;
-  await Promise.all(Array.from({ length: 3 }, async () => {
+  const workers = process.env.CI || process.env.GITHUB_ACTIONS ? 2 : 3;
+  await Promise.all(Array.from({ length: workers }, async () => {
     for (let job = jobs.shift(); job; job = jobs.shift()) await job();
   }));
   assert.deepEqual(failures, [], `${failures.length}/${total} 个场景未通过`);

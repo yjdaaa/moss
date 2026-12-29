@@ -104,7 +104,12 @@ try {
     const lazyBeforeVisit = await page.locator('section[aria-label="本地音乐"]').count();
     assert.equal(lazyBeforeVisit, 0, "未访问的扩展页面首次进入前不应提前挂载子卡片");
     assert.equal(await page.locator("#voice-live-summary").count(), 1, "首页状态卡应立即显示");
-    const visit = async (title) => page.locator("[data-voice-page]").getByRole("button", { name: new RegExp("^" + title) }).first().click({timeout:3000});
+    const clickTimeout = process.env.CI || process.env.GITHUB_ACTIONS || process.env.MOSS_VERIFY_BROWSER ? 15_000 : 6_000;
+    const visit = async (title) => {
+      const btn = page.locator("[data-voice-page]").getByRole("button", { name: new RegExp("^" + title) }).first();
+      await btn.waitFor({ state: "visible", timeout: clickTimeout });
+      await btn.click({ timeout: clickTimeout });
+    };
     await visit(scenario.expectFallback ? "高级" : "音乐、资料、联网、家居");
     await visit(scenario.expectFallback ? "外部工具和本机代理" : "本机音乐");
     if (scenario.expectFallback) {

@@ -66,7 +66,7 @@ async function open({ cameras = {}, webDevices = [web("w-c920", "Logitech C920")
 
   const context = await env.newContext({ viewport, serviceWorkers: "block" });
   const page = await context.newPage();
-  page.setDefaultTimeout(6_000);
+  page.setDefaultTimeout(process.env.CI || process.env.GITHUB_ACTIONS || process.env.MOSS_VERIFY_BROWSER ? 15_000 : 6_000);
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
   await context.route((url) => url.pathname.startsWith("/api/"), (route) => {
@@ -536,8 +536,9 @@ for (const [name, props] of [["手机", { isDesktop: false, hasXiaozhi: false, i
   });
 }
 
-// 场景互不共享状态，四个一组同时跑
-await Promise.all(Array.from({ length: 4 }, async () => {
+// 场景互不共享状态；CI 2-vCPU 机器按 2 路并发避免上下文互抢，本地保持 4 路
+const workers = process.env.CI || process.env.GITHUB_ACTIONS ? 2 : 4;
+await Promise.all(Array.from({ length: workers }, async () => {
   while (queue.length > 0) await queue.shift()();
 }));
 await env.close();

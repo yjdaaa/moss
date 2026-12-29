@@ -529,6 +529,7 @@ try {
       const act = c.querySelector('[aria-checked="true"]').getBoundingClientRect();
       return Math.abs(ind.left - act.left) < 0.8 && Math.abs(ind.top - act.top) < 0.8;
     }, null, { timeout: 2000 });
+    await waitIndicatorSettled(page, '[data-testid="seg-multi"]', '[aria-checked="true"]');
     const multiDelta = await measureIndicatorDelta(page, '[data-testid="seg-multi"]', '[aria-checked="true"]');
     assert.ok(multiDelta.dx < 0.8 && multiDelta.dy < 0.8 && multiDelta.dw < 0.8 && multiDelta.dh < 0.8, `多行重合 (${JSON.stringify(multiDelta)})`);
 

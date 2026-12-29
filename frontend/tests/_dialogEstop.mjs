@@ -35,6 +35,7 @@ export const calculate = async (page) => {
 const openTwinSheet = async (page) => {
   if (await page.locator('[data-split="true"]').count()) {
     await page.goto(new URL("/twin", page.url()).href, { waitUntil: "domcontentloaded" });
+    await page.locator("#nav-estop").waitFor({ timeout: 20_000 });
     return;
   }
   await page.locator('[data-testid="device-entry-twin"]').click();
@@ -472,10 +473,20 @@ export async function unknownTargetWarnsImmediately() {
   try {
     await open("/settings/advanced");
     await page.waitForTimeout(500);
+    await page.locator("#nav-estop").waitFor({ state: "visible" });
     const began = Date.now();
     await page.locator("#nav-estop").click();
+    // Playwright locator.waitFor 的退避间隔会跳到 500ms，弹窗已挂出却多等 300~500ms；
+    // 先用 50ms 轮询感知可见并立刻停表，再用 locator.waitFor 复核可见态，不放宽 < 1500ms 安全断言。
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="app-dialog"]');
+      if (!el || !el.textContent?.includes("请立即使用实体急停")) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
+    }, null, { timeout: 2_000, polling: 50 });
+    const elapsed = Date.now() - began;
     await dialog(page).filter({ hasText: "请立即使用实体急停" }).waitFor({ timeout: 2_000 });
-    assert.ok(Date.now() - began < 1_500, "请求挂着也要很快提示");
+    assert.ok(elapsed < 1_500, `请求挂着也要很快提示（实测 ${elapsed}ms）`);
     assert.equal(st.posts.filter(isEstop).length, 1, "请求按下就发了，只发一次");
     assert.equal(await dialog(page).filter({ hasText: "没有可用的设备地址" }).count(), 0);
     release();
@@ -811,7 +822,8 @@ export async function runCases(kind, viewports) {
       await runCase(env, ...job).catch((error) => failures.push(`${job[0].name} @ ${job[2]}: ${error.message.split("\n").slice(0, 6).join(" | ")}`));
     }
   };
-  await Promise.all(Array.from({ length: 3 }, worker));
+  const workers = process.env.CI || process.env.GITHUB_ACTIONS ? 2 : 3;
+  await Promise.all(Array.from({ length: workers }, worker));
   assert.deepEqual(failures, [], `${failures.length}/${total} 种弹窗场景未通过`);
   return total;
 }

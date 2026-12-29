@@ -163,12 +163,18 @@ try {
   const idleAgain = await clearsDuring(1500);
   assert.ok(idleAgain <= 10, `重新进入后静止时也不应持续重画（1.5 秒内 clear ${idleAgain} 次）`);
 
-  // 安卓无焦点启动也必须完整显示内容。
+  // 安卓无焦点启动也必须完整显示内容（先等软件 WebGL 完成首帧渲染，避免首帧编译挤爆可见性等待）。
   await page.addInitScript(() => { document.hasFocus = () => false; });
   await page.goto(new URL("device/twin", local).href, { waitUntil: "domcontentloaded" });
   await stage.waitFor({ timeout: 45_000 });
-  await page.waitForFunction(() => document.querySelector('[data-testid="twin-sheet"] canvas')?.checkVisibility({ opacityProperty: true })
-    && getComputedStyle(document.querySelector("main")).opacity === "1", null, { timeout: 3_000 });
+  await page.waitForFunction(() => window.__gl.clears > 0, null, { timeout: 45_000 });
+  await waitTwoFrames();
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="twin-sheet"] canvas')?.checkVisibility({ opacityProperty: true })
+      && getComputedStyle(document.querySelector("main")).opacity === "1",
+    null,
+    { timeout: process.env.CI || process.env.GITHUB_ACTIONS ? 10_000 : 3_000 },
+  );
 
   assert.deepEqual(errors, [], "页面运行期无异常");
   console.log(`TWIN_RENDER_BROWSER_TEST=PASS idle_clears=${idle} contexts=${contexts} zoom_clears=${zoomed}`);

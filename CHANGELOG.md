@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复 GitHub 自动检查多项失败并接入 Rust 测试失败页面标注
+
+- **现象**：CI 多次因 `.git/objects/maintenance.lock` 中断构建并跳过三端任务；Windows / macOS Rust 测试与浏览器测试多项失败或 300 秒超时，且 Rust 失败仅显示退出码。
+- **根因与修复**：`countGitLooseObjects` 改用目录项过滤跳过临时锁文件；修复 `origin_support` 续雕测试未等 `lines_sent` 确认即取消、`barge` 插话测试累加漂移与播放过短、`moss-agent` 测试常量在 Windows 触发 `dead_code` Clippy 报错，并为 macOS `rust-lint` 补装 `tauri-cli`。`github-annotations.mjs` 扩展 `--rust` 包装器在失败时按用例输出 `::error` 标注。浏览器调度新增共享 `--disable-3d-apis` 实例、全部 WebGL 与急停计时用例独立进程且 2-vCPU CI 独占运行 WebGL；拆出 `tablet-draw-slow.browser.mjs` 保留 1x/4x/8x/14x 限速，并修正 `dialog-estop*`、`twin-render`、`run-capsule`、`make-photo-compare`、`motion` 与多并发用例等待竞态（不放宽急停 <1.5 秒等任何安全断言，未改产品行为）。
+- **验证**：`node scripts/verify.mjs --finish --no-update --browser --e2e`（静态门禁、Rust 工作区与语音辅助单测、前端 lint/单测/构建、62 项浏览器测试与回环 E2E）及 `verify.test` / `github-annotations.test` / `frontend-browser.test` 全绿；`unknownTargetWarnsImmediately` 分段计时实测产品 1x 为 502–504 ms、14x 为 677–700 ms。macOS/Android 云端分支待 CI 验证。
+- **关联**：`.github/workflows/ci.yml`、`scripts/{github-annotations,test-frontend-browser}.mjs`、`scripts/tests/verify.test.mjs`、`crates/laser-api/src/tests/origin_support.rs`、`crates/moss-agent/src/engine/review_tests.rs`、`crates/moss-voice-server/src/tests/chat/barge.rs`、`apps/desktop/src-tauri/src/app_update.rs`、`frontend/tests/{_harness,_dialogEstop,tablet-layout,tablet-draw-slow,twin-render,run-capsule,make-photo-compare,motion,phone-layout,voice-camera-access,voice-center-render.smoke}.*`。
+
 ### 小智调用 Claude Code 和 Codex 可共用五档权限模式
 
 - **现象**：原来每次都得回电脑批准；直接运行时 macOS 轮询进程表可能漏掉瞬时退出的 `命令 &` 后台进程，自动档降级或终态写库失败也可能留尾巴。

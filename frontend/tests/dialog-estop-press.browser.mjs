@@ -85,7 +85,9 @@ try {
   await allTabsAndViewportsEstopReachable();
   await Promise.all([dropdownCoversEstop("mouse"), dropdownCoversEstop("touch"), estopResultsSurviveAnotherPress(), unregisteredOverlay()]);
   await Promise.all([resumeHandshake(), styleOnlyOverlay(), pressWhileStoppingJobIsResent(), sendHandshake()]);
-  await Promise.all([secondFingerDoesNotCancel(), topbarEstopByTouch(), unknownTargetWarnsImmediately(), noStaleWaitingNotice(), connectedDeviceStopsAtOnce()]);
+  await Promise.all([secondFingerDoesNotCancel(), topbarEstopByTouch(), noStaleWaitingNotice(), connectedDeviceStopsAtOnce()]);
+  // 含 1500ms 墙钟安全断言，单独执行避免同进程 5 路上下文并发抢占自身计时器
+  await unknownTargetWarnsImmediately();
   console.log("DIALOG_ESTOP_PRESS_BROWSER_TEST=PASS");
 } finally {
   await env.close();

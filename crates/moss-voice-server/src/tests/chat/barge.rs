@@ -1721,6 +1721,14 @@ fn barge_in_after_an_estop_counts_from_its_own_voice_not_the_quiet_preroll() {
                 "山里有座庙。",
                 "庙里有个老和尚。",
                 "他在讲故事。",
+                "讲的什么呢。",
+                "从前有座山。",
+                "山里有座庙。",
+                "庙里有个老和尚。",
+                "他在讲故事。",
+                "讲了很久很久。",
+                "大家都爱听。",
+                "故事还没讲完。",
             ]),
             call("get_time"),
             say(&["好的。"]),
@@ -1751,11 +1759,15 @@ fn barge_in_after_an_estop_counts_from_its_own_voice_not_the_quiet_preroll() {
     )
     .unwrap();
     let mut device = chat_device(&server, &registry, 1);
-    // 按设备的真实节奏上传：时刻是按收到的音频长度倒推的
+    // 按设备的真实节奏上传：时刻是按收到的音频长度倒推的；用单调截止时间避免忙机累加 sleep 漂移把播放耗尽
     let paced = |device: &mut Device, pcm: Vec<i16>| {
-        for frame in uplink(&pcm) {
+        let start = Instant::now();
+        for (i, frame) in uplink(&pcm).into_iter().enumerate() {
             send_audio(device, 1, &[frame]);
-            std::thread::sleep(Duration::from_millis(60));
+            let next = start + Duration::from_millis(60 * (i as u64 + 1));
+            if let Some(remaining) = next.checked_duration_since(Instant::now()) {
+                std::thread::sleep(remaining);
+            }
         }
     };
     send_json(
