@@ -1753,7 +1753,6 @@ fn process_trace_directory_is_reported_but_http_cannot_change_it() {
     let rejected = parse_json_response(&service.handle_http(request.as_bytes()));
     assert_eq!(rejected["success"], false, "PATCH 也没有设置路径入口");
     assert_eq!(trace.dir(), chosen);
-
     let info = parse_json_response(
         &service.handle_http(b"GET /api/system/info HTTP/1.1\r\nHost: localhost\r\n\r\n"),
     );
@@ -1764,7 +1763,8 @@ fn process_trace_directory_is_reported_but_http_cannot_change_it() {
             .to_string()
             .contains(&chosen.to_string_lossy().to_string())
     );
-
+    // 等待异步写盘释放目录句柄，避免 Windows NTFS 重命名时报 Access is denied
+    trace.flush();
     let unplugged = chosen.with_file_name("unplugged");
     std::fs::rename(&chosen, &unplugged).unwrap();
     let unavailable = post_json(

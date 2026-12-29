@@ -508,6 +508,8 @@ export function DrawPage({
     });
   };
 
+  const hasReferenceBackdrop = canvasElements.some((el) => !el?.isDeleted && isDrawReferenceElement(el));
+  const hasEngravableElements = canvasElements.some((el) => !el?.isDeleted && !isDrawReferenceElement(el));
   const localDrawJobActive = isDrawJobActive({ result, workflowId, jobStatusUnknown, activeJobs });
   const board = useDrawBoard({
     active, canvasReady, sceneHydrated, stageRef: boardStageRef, userViewportTouchedRef, excalidrawAPI, canvasElements, hasAssignedLayers,
@@ -515,7 +517,7 @@ export function DrawPage({
   });
   useAutoDrawDraft({
     enabled: Boolean(active && excalidrawAPI && lastPreviewHydrated && !busy && !confirmOpen && !localDrawJobActive),
-    needsDraft: sceneRev !== "empty" && (!workflowId || previewStale),
+    needsDraft: hasEngravableElements && sceneRev !== "empty" && (!workflowId || previewStale),
     inputKey,
     generatePreview,
   });
@@ -523,10 +525,7 @@ export function DrawPage({
   const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
   const canConfirmSend = canActOnWorkflow && !previewStale && hostReady && summaryAllowsSend && !externalBusy && !localDrawJobActive;
 
-  const {
-    adoptRegistered,
-    adoptFeedbackWorkflow,
-  } = useDrawAdoption({
+  const { adoptRegistered, adoptFeedbackWorkflow } = useDrawAdoption({
     workflowId,
     result,
     previewSnap,
@@ -547,12 +546,11 @@ export function DrawPage({
     setStatus,
   });
 
-  const hasReferenceBackdrop = canvasElements.some((el) => !el?.isDeleted && isDrawReferenceElement(el));
   const dockConn = connectionSummaryView(form, connectionStatus);
   const activeLayerCount = ["image", "engrave", "cut"].filter(
     (kind) => (layersMembership?.counts?.[kind] || 0) > 0,
   ).length;
-  const empty = sceneRev === "empty";
+  const empty = !hasEngravableElements;
   const method = hasAssignedLayers ? `${activeLayerCount} 层`
     : drawMode === "raster" || vectorRasterFallback ? "图片雕刻"
     : drawMode === "outline" ? "描轮廓"

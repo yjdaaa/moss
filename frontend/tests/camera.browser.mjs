@@ -1088,6 +1088,10 @@ try {
   await page.locator("#camera-frame-img").waitFor({ state: "visible", timeout: 5000 });
   await page.locator("#camera-to-draw-btn").click();
   await page.waitForFunction(() => location.pathname === "/draw", null, { timeout: 5000 });
+  // 跨过 useAutoDrawDraft 500ms 延迟，确保画布仅含非临时摄像头参考底图时不会误触发自动预览报错覆盖底图提示
+  await page.locator("#draw-clear-reference-chip").waitFor({ timeout: 20_000 });
+  await page.clock.fastForward(600);
+  await flushUi();
   await checkBackdrop(/已放入摄像头参考底图（可选中拖动、半透明、不参与雕刻）/);
 
   // 7. 官方小智链路下：/device/camera 仍可进入且本机 USB 可正常启动预览；切到小智抓拍展示官方提示且 0 次轮询/直启

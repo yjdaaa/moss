@@ -81,7 +81,7 @@ export const CI_SHARD_WEIGHT_HINTS_MS = Object.freeze({
   "tests/run-panel.browser.mjs": 71_000,
   "tests/phone-twin.browser.mjs": 70_000,
   "tests/voice-center-devices.browser.mjs": 66_000,
-  "tests/tablet-draw-slow.browser.mjs": 63_000,
+  "tests/tablet-draw-slow.browser.mjs": 88_000,
   "tests/voice-center.browser.mjs": 62_000,
   "tests/usability-layout.browser.mjs": 61_000,
   "tests/ai-providers.browser.mjs": 59_000,

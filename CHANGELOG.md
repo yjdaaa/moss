@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复画板仅含非临时底图误触自动预览、声音克隆诊断竞态与过程记录重命名竞态
+
+- **现象**：推送 `91a431b5` 实跑 CI（`52559702900`）后 `moss-agent` 320 轮压测与 `barge` 在 macOS 全过，但暴露三处独立竞态：小智放非临时底图到空画板 500ms 后误触发自动预览报错覆盖底图提示（`camera.browser.mjs`）；声音克隆后台加载失败唤醒调用方早于写诊断事件（macOS `bg_load`）；过程记录目录重命名前未等异步写线程落盘在 Windows 报 `Access is denied`（`system_routes`）。
+- **根因与修复**：`DrawPage.jsx` 改用 `hasEngravableElements` 判空并守门 `useAutoDrawDraft`，仅含摄像头参考底图时不再对空画布误发自动预览，同时保留非临时底图持久化；`camera.browser.mjs` 补充 `fastForward(600)` 回归断言，`test-frontend-browser.mjs` 将 `tablet-draw-slow` 权重对齐实测 `88_000`。`managed_clone/bg_load.rs` 在锁外构造诊断事件后先写入 `diagnostics` 再 `mark_ready`/`mark_failed` 唤醒等待方；`system_routes.rs` 重命名前补调 `trace.flush()`。
+- **验证**：`camera.browser.mjs`（含 600ms 回归）、前端 ESLint/单测/构建、`system_routes` 与 `bg_load` 各 5/5 连续复跑、`rustfmt`/`clippy` 及 `node scripts/verify.mjs --affected` 通过（`partial`：macOS/Android 云端分支待推送后由 GitHub Actions 验证）。
+- **关联**：`frontend/src/pages/DrawPage.jsx`、`frontend/tests/camera.browser.mjs`、`scripts/test-frontend-browser.mjs`、`crates/moss-voice-host/src/builtin/managed_clone/bg_load.rs`、`crates/laser-api/src/tests/system_routes.rs`。
+
 ### 修复 macOS CI 并发抢核失败并移除挤占缓存配额的 sccache
 
 - **现象**：推送 `8394b12e` 实跑 CI（`52550791885`）后 13/14 任务全绿（8 路浏览器分片 4m11s、Windows release+E2E 冷编 15m37s），但 macOS `rust-lint` 在 `DoubleForkSetsid/Timeout#0` 与 `barge` 播报截断处失败；同时 `sccache` 写入上千碎片并报 856 次写错，将 `v1-rust-*`、Playwright、Gradle 与 npm 缓存挤出 10 GB 仓库配额。

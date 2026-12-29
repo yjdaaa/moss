@@ -458,39 +458,6 @@ impl BuiltinVoice {
         let elapsed = runtime.started_at.elapsed();
         match outcome {
             Ok(loaded) => {
-                // 先按锁序 `managed_clone_runtime -> warm_clone` 核对本次服务启动仍是当前这一次，
-                // 防止 stop/restart 后晚到的后台线程把进程固定进 active。
-                let committed = {
-                    let rt_guard = self
-                        .managed_clone
-                        .managed_clone_runtime
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let is_current = !runtime.cancel.load(Ordering::Acquire)
-                        && !self
-                            .managed_clone
-                            .clone_shutting_down
-                            .load(Ordering::Acquire)
-                        && rt_guard
-                            .as_ref()
-                            .is_some_and(|cur| Arc::ptr_eq(cur, &runtime));
-                    if is_current {
-                        self.register_weak_clone_worker(&loaded.worker);
-                        self.pin_active_warm_clone(loaded.worker.clone());
-                        let ready_tts = self.tts_for_warm_clone(&loaded.worker, speed);
-                        runtime.mark_ready(ready_tts, elapsed);
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if !committed {
-                    runtime.cancel();
-                    if !self.is_worker_pinned_elsewhere(&loaded.worker) {
-                        loaded.worker.stop();
-                    }
-                    return;
-                }
                 let device_upper = if loaded.device == "cuda" {
                     "CUDA"
                 } else {
@@ -521,8 +488,41 @@ impl BuiltinVoice {
                         ),
                     )
                 };
-                self.diagnostics
-                    .push_from(moss_voice_server::DiagSource::Moss, record);
+                // 先按锁序 `managed_clone_runtime -> warm_clone` 核对本次服务启动仍是当前这一次，
+                // 防止 stop/restart 后晚到的后台线程把进程固定进 active；且先写诊断事件再 mark_ready
+                // 唤醒等待者，保证调用方看到 ready 状态时诊断事件已立即可见。
+                let committed = {
+                    let rt_guard = self
+                        .managed_clone
+                        .managed_clone_runtime
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let is_current = !runtime.cancel.load(Ordering::Acquire)
+                        && !self
+                            .managed_clone
+                            .clone_shutting_down
+                            .load(Ordering::Acquire)
+                        && rt_guard
+                            .as_ref()
+                            .is_some_and(|cur| Arc::ptr_eq(cur, &runtime));
+                    if is_current {
+                        self.register_weak_clone_worker(&loaded.worker);
+                        self.pin_active_warm_clone(loaded.worker.clone());
+                        let ready_tts = self.tts_for_warm_clone(&loaded.worker, speed);
+                        self.diagnostics
+                            .push_from(moss_voice_server::DiagSource::Moss, record);
+                        runtime.mark_ready(ready_tts, elapsed);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !committed {
+                    runtime.cancel();
+                    if !self.is_worker_pinned_elsewhere(&loaded.worker) {
+                        loaded.worker.stop();
+                    }
+                }
             }
             Err(raw_error) => {
                 let cancelled = runtime.cancel.load(Ordering::Acquire)
@@ -535,6 +535,27 @@ impl BuiltinVoice {
                     return;
                 }
                 let clean = self.sanitize_clone_error(&raw_error);
+                let planned_device = match runtime.engine {
+                    runtime::Engine::IndexTts => "CUDA",
+                    other => match other
+                        .gpt_sovits_variant()
+                        .and_then(|v| gpt::prepared_backend(self.models.root(), v))
+                    {
+                        Some(gpt::Backend::Cuda) => "CUDA 优先，失败退回 CPU",
+                        _ => "CPU",
+                    },
+                };
+                let record = EventRecord::error(
+                    DiagCategory::Model,
+                    format!(
+                        "本机声音克隆（{}）加载失败（耗时 {:.1} 秒，{}）：{clean}",
+                        runtime.label,
+                        elapsed.as_secs_f64(),
+                        planned_device
+                    ),
+                )
+                .hint("可在语音中心「本机声音克隆」重新试听，或切换为其他语音合成模型")
+                .detail(raw_error);
                 let marked = {
                     let rt_guard = self
                         .managed_clone
@@ -550,6 +571,9 @@ impl BuiltinVoice {
                             .as_ref()
                             .is_some_and(|cur| Arc::ptr_eq(cur, &runtime));
                     if is_current {
+                        // 先落诊断事件再 mark_failed 唤醒等待者，避免高负载下调用方看到 failed 时事件尚未可见。
+                        self.diagnostics
+                            .push_from(moss_voice_server::DiagSource::Moss, record);
                         runtime.mark_failed(clean.clone(), elapsed)
                     } else {
                         false
@@ -557,32 +581,7 @@ impl BuiltinVoice {
                 };
                 if !marked {
                     runtime.cancel();
-                    return;
                 }
-                let planned_device = match runtime.engine {
-                    runtime::Engine::IndexTts => "CUDA",
-                    other => match other
-                        .gpt_sovits_variant()
-                        .and_then(|v| gpt::prepared_backend(self.models.root(), v))
-                    {
-                        Some(gpt::Backend::Cuda) => "CUDA 优先，失败退回 CPU",
-                        _ => "CPU",
-                    },
-                };
-                self.diagnostics.push_from(
-                    moss_voice_server::DiagSource::Moss,
-                    EventRecord::error(
-                        DiagCategory::Model,
-                        format!(
-                            "本机声音克隆（{}）加载失败（耗时 {:.1} 秒，{}）：{clean}",
-                            runtime.label,
-                            elapsed.as_secs_f64(),
-                            planned_device
-                        ),
-                    )
-                    .hint("可在语音中心「本机声音克隆」重新试听，或切换为其他语音合成模型")
-                    .detail(raw_error),
-                );
             }
         }
     }
