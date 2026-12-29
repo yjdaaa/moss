@@ -288,7 +288,11 @@ fn collect_self_reap_union(
         if by_pid.get(&pid).is_some_and(|info| info.start == start) {
             known.insert(pid, start);
         }
-        if !protected_pgids.contains(&pid) && occupied.contains(&pid) {
+        // CLI 被回收后编号可能分给无关进程组：组长仍在时必须是原来那个。
+        if !protected_pgids.contains(&pid)
+            && occupied.contains(&pid)
+            && by_pid.get(&pid).is_none_or(|info| info.start == start)
+        {
             private_groups.entry(pid).or_insert(start);
         }
     }
@@ -658,5 +662,48 @@ pub(super) fn run_supervisor_core() -> libc::c_int {
             self_reap_on_parent_death(Some((cli_pid, cli_start)));
             0
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(pid: libc::pid_t, ppid: libc::pid_t, pgid: libc::pid_t, sec: i64) -> ProcInfo {
+        ProcInfo {
+            pid,
+            ppid,
+            pgid,
+            start: ProcStart { sec, sub: 0 },
+            is_zombie: false,
+        }
+    }
+
+    #[test]
+    fn self_reap_keeps_orphans_of_cli_group_but_ignores_reused_cli_pid() {
+        const CLI: libc::pid_t = 900_002;
+        let cli = Some((CLI, Some(ProcStart { sec: 2, sub: 0 })));
+        let collect = |all: &[ProcInfo]| {
+            let (mut known, mut groups) = (HashMap::new(), HashMap::new());
+            let mut targets = HashMap::new();
+            for _ in 0..3 {
+                targets = collect_self_reap_union(
+                    all,
+                    900_001,
+                    cli,
+                    &HashSet::new(),
+                    None,
+                    &mut known,
+                    &mut groups,
+                    &HashSet::new(),
+                );
+            }
+            targets
+        };
+        let orphan = info(900_003, 1, CLI, 3);
+        assert!(collect(&[orphan]).contains_key(&orphan.pid));
+        let reused = info(CLI, 1, CLI, 9);
+        let unrelated = info(900_004, CLI, CLI, 10);
+        assert!(collect(&[reused, unrelated]).is_empty());
     }
 }

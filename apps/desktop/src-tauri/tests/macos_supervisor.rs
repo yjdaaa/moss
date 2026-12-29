@@ -602,6 +602,13 @@ print(f"RC={rc} READY_LEN={len(ready)}")
 
     pub(super) fn run_all() {
         let args: Vec<String> = std::env::args().collect();
+        // nextest 先用 `--list --format terse` 问清单，再用 `--exact <名字>` 逐项运行。
+        if args.iter().any(|arg| arg == "--list") {
+            if !args.iter().any(|arg| arg == "--ignored") {
+                println!("real_desktop_supervisor: test");
+            }
+            return;
+        }
         if let Some(mode) = args.get(1).map(String::as_str) {
             match mode {
                 MODE_NON_APPLE_BG => {
