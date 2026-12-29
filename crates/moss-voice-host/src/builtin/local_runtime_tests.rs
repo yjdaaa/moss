@@ -166,9 +166,7 @@ fn local_laya_device_selection_lifecycle_and_local_save_preserve_local_routing()
         for (rel, len) in std::iter::once((spec.path, spec.size))
             .chain(spec.extras.iter().map(|e| (e.path, e.size)))
         {
-            let p = dir.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::File::create(&p).unwrap().set_len(len).unwrap();
+            laser_runtime::paths::create_sparse_file(&dir.join(rel), len).unwrap();
         }
     };
     fake_install("laya_multilingual");
@@ -1728,9 +1726,11 @@ fn model_delete_waits_for_lifecycle_lock_before_deleting_running_speech_worker()
     let qwen_dir = local_models::install_path(builtin.models.root(), spec);
     std::fs::create_dir_all(&qwen_dir).unwrap();
     for rel in spec.required {
-        let f = std::fs::File::create(qwen_dir.join(rel)).unwrap();
+        let p = qwen_dir.join(rel);
         if *rel == spec.path {
-            f.set_len(spec.size).unwrap();
+            laser_runtime::paths::create_sparse_file(&p, spec.size).unwrap();
+        } else {
+            std::fs::File::create(p).unwrap();
         }
     }
 
@@ -1878,10 +1878,7 @@ fn local_tts_clone_manage_persists_ref_guards_active_delete_and_redacts_bundle()
         .join("qwen3-tts-1.7b-base-clone");
     std::fs::create_dir_all(&clone_dir).unwrap();
     let model_file = clone_dir.join(spec.required[0]);
-    std::fs::File::create(&model_file)
-        .unwrap()
-        .set_len(spec.size)
-        .unwrap();
+    laser_runtime::paths::create_sparse_file(&model_file, spec.size).unwrap();
     assert!(builtin.models.path_if_installed(spec.id).is_some());
 
     let registry = Arc::new(DbRegistry {
@@ -2748,11 +2745,7 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
         let target = local_models::install_path(&models_root, spec);
         match spec.archive {
             local_models::Archive::File => {
-                std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-                std::fs::File::create(&target)
-                    .unwrap()
-                    .set_len(spec.size)
-                    .unwrap();
+                laser_runtime::paths::create_sparse_file(&target, spec.size).unwrap();
             }
             local_models::Archive::TarBz2 { .. } | local_models::Archive::TarGz { .. } => {
                 std::fs::create_dir_all(&target).unwrap();
@@ -2770,8 +2763,7 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
                     .chain(spec.extras.iter().map(|e| (e.path, e.size)))
                 {
                     let rel_name = rel.rsplit('/').next().unwrap_or(rel);
-                    let p = target.join(rel_name);
-                    std::fs::File::create(&p).unwrap().set_len(len).unwrap();
+                    laser_runtime::paths::create_sparse_file(&target.join(rel_name), len).unwrap();
                 }
             }
         }

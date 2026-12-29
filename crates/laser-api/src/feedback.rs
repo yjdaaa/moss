@@ -2465,15 +2465,16 @@ mod tests {
             "{local_missing}"
         );
         let model_dir = temp.path().join("models").join("onejev_1_6_4b");
-        std::fs::create_dir_all(&model_dir).unwrap();
-        std::fs::File::create(model_dir.join("OneJev1.6-4B.Q4_K_M.gguf"))
-            .unwrap()
-            .set_len(2_708_805_024)
-            .unwrap();
-        std::fs::File::create(model_dir.join("OneJev1.6-4B.mmproj-Q8_0.gguf"))
-            .unwrap()
-            .set_len(366_894_656)
-            .unwrap();
+        laser_runtime::paths::create_sparse_file(
+            &model_dir.join("OneJev1.6-4B.Q4_K_M.gguf"),
+            2_708_805_024,
+        )
+        .unwrap();
+        laser_runtime::paths::create_sparse_file(
+            &model_dir.join("OneJev1.6-4B.mmproj-Q8_0.gguf"),
+            366_894_656,
+        )
+        .unwrap();
         let (st_local, local_status) = get_json(&svc, "/api/jev/status");
         assert_eq!(st_local, 200, "{local_status}");
         assert_eq!(local_status["result"]["configured"], true, "{local_status}");
@@ -2603,15 +2604,16 @@ mod tests {
 
         // 下载齐备后恢复 configured = true
         let model_dir = temp.path().join("models").join("onejev_1_6_4b");
-        std::fs::create_dir_all(&model_dir).unwrap();
-        std::fs::File::create(model_dir.join("OneJev1.6-4B.Q4_K_M.gguf"))
-            .unwrap()
-            .set_len(2_708_805_024)
-            .unwrap();
-        std::fs::File::create(model_dir.join("OneJev1.6-4B.mmproj-Q8_0.gguf"))
-            .unwrap()
-            .set_len(366_894_656)
-            .unwrap();
+        laser_runtime::paths::create_sparse_file(
+            &model_dir.join("OneJev1.6-4B.Q4_K_M.gguf"),
+            2_708_805_024,
+        )
+        .unwrap();
+        laser_runtime::paths::create_sparse_file(
+            &model_dir.join("OneJev1.6-4B.mmproj-Q8_0.gguf"),
+            366_894_656,
+        )
+        .unwrap();
         let (st_installed, installed) = get_json(&svc, "/api/jev/status");
         assert_eq!(st_installed, 200, "{installed}");
         assert_eq!(installed["result"]["configured"], true, "{installed}");

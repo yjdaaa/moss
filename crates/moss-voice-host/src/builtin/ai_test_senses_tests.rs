@@ -97,32 +97,12 @@ fn fake_install_model(builtin: &BuiltinVoice, id: &str) {
     let spec = moss_voice::local_models::spec(id).unwrap();
     let target = moss_voice::local_models::install_path(builtin.models.root_for(id), spec);
     if matches!(spec.archive, moss_voice::local_models::Archive::File) {
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::File::create(&target)
-            .unwrap()
-            .set_len(spec.size)
-            .unwrap();
+        laser_runtime::paths::create_sparse_file(&target, spec.size).unwrap();
     } else {
         std::fs::create_dir_all(&target).unwrap();
-        let main_path = target.join(spec.path);
-        if let Some(parent) = main_path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::File::create(&main_path)
-            .unwrap()
-            .set_len(spec.size)
-            .unwrap();
+        laser_runtime::paths::create_sparse_file(&target.join(spec.path), spec.size).unwrap();
         for extra in spec.extras {
-            let extra_path = target.join(extra.path);
-            if let Some(parent) = extra_path.parent() {
-                std::fs::create_dir_all(parent).unwrap();
-            }
-            std::fs::File::create(&extra_path)
-                .unwrap()
-                .set_len(extra.size)
-                .unwrap();
+            laser_runtime::paths::create_sparse_file(&target.join(extra.path), extra.size).unwrap();
         }
     }
     assert!(builtin.models.path_if_installed(id).is_some());

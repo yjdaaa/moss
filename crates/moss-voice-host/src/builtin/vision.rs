@@ -2282,15 +2282,9 @@ mod vision_credentials_tests {
         let spec = moss_voice::local_models::spec(id).unwrap();
         let dir = builtin.models.root_for(id).join(id);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::File::create(dir.join(spec.path))
-            .unwrap()
-            .set_len(spec.size)
-            .unwrap();
+        laser_runtime::paths::create_sparse_file(&dir.join(spec.path), spec.size).unwrap();
         for extra in spec.extras {
-            std::fs::File::create(dir.join(extra.path))
-                .unwrap()
-                .set_len(extra.size)
-                .unwrap();
+            laser_runtime::paths::create_sparse_file(&dir.join(extra.path), extra.size).unwrap();
         }
         assert!(builtin.models.path_if_installed(id).is_some());
     }

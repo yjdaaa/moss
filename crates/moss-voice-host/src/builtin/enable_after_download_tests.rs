@@ -63,8 +63,7 @@ fn install(voice: &BuiltinVoice, id: &str) {
         for (path, size) in std::iter::once((spec.path, spec.size))
             .chain(spec.extras.iter().map(|extra| (extra.path, extra.size)))
         {
-            let file = std::fs::File::create(dir.join(path)).unwrap();
-            file.set_len(size).unwrap();
+            laser_runtime::paths::create_sparse_file(&dir.join(path), size).unwrap();
         }
     }
     assert!(voice.models.path_if_installed(id).is_some(), "{id}");

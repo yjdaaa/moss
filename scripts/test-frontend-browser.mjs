@@ -52,13 +52,18 @@ export const EXCLUSIVE_BROWSER_TESTS = new Set([
   ...LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS,
 ]);
 
-// 使用 page.mouse 持续拖拽、含 1.5s 急停墙钟断言，或重度 WebGL (SwiftShader) 渲染的测试：
-// 共享 Chromium 进程下并发上下文会互相抢占指针焦点、IPC 或被软件 WebGL 渲染线程饿死合成器；
-// 仍复用共享 Vite dev server，仅独立启动浏览器进程。
+// 使用 page.mouse 持续拖拽或含 1.5s 急停墙钟 / rAF 帧率断言的测试：
+// 共享 Chromium 进程下并发上下文会互相抢占指针焦点、计时器与 IPC；仍复用共享 Vite，仅独立启动浏览器进程。
+// WebGL 测试通过 isSolo（低并发）和共享 BrowserServer 的热 GPU 缓存运行，避免每次冷启动重编着色器与角度回读超时。
 export const ISOLATED_BROWSER_PROCESS_TESTS = new Set([
   "tests/workbench-layout.browser.mjs",
   "tests/dialog-estop-press.browser.mjs",
+]);
+
+// 2-vCPU CI（jobs <= 2）上必须独占全部槽位运行的测试：软件 WebGL 3D 测试 + 含墙钟/rAF 严格断言的急停测试。
+export const SOLO_LOW_CONCURRENCY_BROWSER_TESTS = new Set([
   ...WEBGL_EXCLUSIVE_BROWSER_TESTS,
+  "tests/dialog-estop-press.browser.mjs",
 ]);
 
 /** 按并发数返回当前运行应彼此互斥的测试集合：低并发（jobs <= 2，如 2-vCPU CI）含 voice-center，高并发仅 WebGL 互斥。 */
@@ -453,8 +458,8 @@ async function main() {
       }
     }, {
       isExclusive: (rel) => exclusiveTests.has(rel),
-      // 2-vCPU CI（jobs <= 2）上软件 WebGL (SwiftShader) 会吃满双核，必须独占跑完以免饿死并行的普通用例
-      isSolo: (rel) => jobs <= 2 && WEBGL_EXCLUSIVE_BROWSER_TESTS.has(rel),
+      // 2-vCPU CI（jobs <= 2）上软件 WebGL 与墙钟/rAF 严格断言测试必须独占槽位，避免与并行用例争抢双核
+      isSolo: (rel) => jobs <= 2 && SOLO_LOW_CONCURRENCY_BROWSER_TESTS.has(rel),
     });
   } finally {
     if (signalCleanupInstalled) {

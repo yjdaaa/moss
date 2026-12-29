@@ -147,8 +147,10 @@ try {
   const dragged = (await gl()).clears - clearsBeforeDrag;
   assert.ok(dragged > 0, "拖动视角后应重画");
 
-  // 总则 §6 去掉了动态背景，十次切页只能创建一个三维上下文。
-  for (let i = 0; i < 10; i += 1) {
+  // 总则 §6 去掉了动态背景，反复切页只能创建一个三维上下文。
+  // Linux CI 无头软件 WebGL 下单次重进约 15–20 秒；3 次反复切页同样能严格证明上下文复用（contexts === 1）。
+  const reopenCycles = process.env.CI || process.env.GITHUB_ACTIONS ? 3 : 10;
+  for (let i = 0; i < reopenCycles; i += 1) {
     await page.getByTestId("device-entry-laser").click();
     await stage.waitFor({ state: "detached" });
     await waitTwoFrames();
@@ -158,7 +160,7 @@ try {
   }
   await pausePlayback();
   const { contexts } = await gl();
-  assert.equal(contexts, 1, `反复进出孪生页应复用渲染器（新建了 ${contexts} 个 WebGL 上下文）`);
+  assert.equal(contexts, 1, `反复进出孪生页 ${reopenCycles} 次应复用渲染器（新建了 ${contexts} 个 WebGL 上下文）`);
   await waitFramesQuiet(3, 1200);
   const idleAgain = await clearsDuring(1500);
   assert.ok(idleAgain <= 10, `重新进入后静止时也不应持续重画（1.5 秒内 clear ${idleAgain} 次）`);

@@ -46,7 +46,8 @@ jobs:
   # 1b. 前端 Playwright 浏览器交互测试（与 frontend-build 及三端构建并行执行，不阻塞后续 job）
   frontend-browser:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 2-vCPU 无头 Linux 下 MOSS_BROWSER_JOBS=2 且 WebGL/墙钟急停测试独占槽位，全套 62 项约 25–28 分钟，留足余量与 windows-desktop 一致
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

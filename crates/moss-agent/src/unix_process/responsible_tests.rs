@@ -428,12 +428,14 @@ fn double_fork_pipe_holder_is_reaped_immediately_under_responsibility() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
     let marker = cwd.join("stop-orphan");
+    let parent_done = cwd.join("parent.done");
     let script = cwd.join("double-fork-pipe.sh");
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\n/usr/bin/python3 -c 'import os,time,sys\nif os.fork(): os._exit(0)\nos.setsid()\nif os.fork(): os._exit(0)\nopen(\"orphan.pid\",\"w\").write(str(os.getpid()))\nfor _ in range(160):\n    if os.path.exists(sys.argv[1]): break\n    time.sleep(0.05)' '{}'\nwhile [ ! -s orphan.pid ]; do /bin/sleep 0.01; done\necho PARENT_DONE\n",
-            marker.display()
+            "#!/bin/sh\n/usr/bin/python3 -c 'import os,time,sys\nif os.fork(): os._exit(0)\nos.setsid()\nif os.fork(): os._exit(0)\nopen(\"orphan.pid\",\"w\").write(str(os.getpid()))\nfor _ in range(400):\n    if os.path.exists(sys.argv[1]): break\n    time.sleep(0.05)' '{}'\nwhile [ ! -s orphan.pid ]; do /bin/sleep 0.01; done\n: > '{}'\necho PARENT_DONE\n",
+            marker.display(),
+            parent_done.display(),
         ),
     )
     .unwrap();
@@ -448,7 +450,7 @@ fn double_fork_pipe_holder_is_reaped_immediately_under_responsibility() {
         b"",
         &|_| true,
         &AtomicBool::new(false),
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         RunOptions::default(),
     )
     .unwrap();
@@ -457,7 +459,22 @@ fn double_fork_pipe_holder_is_reaped_immediately_under_responsibility() {
     assert!(!result.pipe_timed_out, "孤儿已被责任回收，管道应立即关闭");
     assert!(result.fallback_notice.is_none());
     assert!(result.output.contains("PARENT_DONE"));
-    assert!(started.elapsed() < Duration::from_secs(4));
+    // 排除 macOS CI 并发冷启 python3 的启动耗时，精准核对父进程退出后的回收与关管速度，同时整体远低于 20s 孤儿寿命
+    let after_parent = std::fs::metadata(&parent_done)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .unwrap_or_default();
+    assert!(
+        after_parent < Duration::from_secs(4),
+        "父进程退出后回收孤儿与关管耗时过长: after_parent={after_parent:?}, total={:?}",
+        started.elapsed()
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(12),
+        "整体耗时逼近孤儿寿命: {:?}",
+        started.elapsed()
+    );
     let orphan_pid: libc::pid_t = std::fs::read_to_string(cwd.join("orphan.pid"))
         .unwrap()
         .trim()

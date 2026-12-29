@@ -1970,20 +1970,13 @@ mod tests {
         fs::create_dir_all(dest.parent().unwrap()).unwrap();
         fs::write(&dest, b"short").unwrap();
         assert!(!weight_ready(&root, weight));
-        fs::File::create(&dest)
-            .unwrap()
-            .set_len(weight.size)
-            .unwrap();
+        laser_runtime::paths::create_sparse_file(&dest, weight.size).unwrap();
         assert!(weight_ready(&root, weight));
         // 压缩包以解压后的标志文件为准
         let g2pw = &SHARED_WEIGHTS[8];
         assert!(!weight_ready(&root, g2pw));
         let sentinel = root.join(extracted_of(g2pw.rel).unwrap().sentinel);
-        fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
-        fs::File::create(&sentinel)
-            .unwrap()
-            .set_len(635_212_732)
-            .unwrap();
+        laser_runtime::paths::create_sparse_file(&sentinel, 635_212_732).unwrap();
         assert!(weight_ready(&root, g2pw));
     }
 
@@ -1991,8 +1984,7 @@ mod tests {
     fn fake_install(models_root: &Path, variants: &[GptSovitsVariant], backend: Backend) {
         let root = root(models_root);
         let sparse = |path: &Path, size: u64| {
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::File::create(path).unwrap().set_len(size).unwrap();
+            laser_runtime::paths::create_sparse_file(path, size).unwrap();
         };
         for file in &manifest().files {
             sparse(&source_dir(&root).join(&file.path), file.size);

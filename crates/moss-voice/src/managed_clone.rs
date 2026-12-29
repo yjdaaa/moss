@@ -1306,8 +1306,7 @@ pub fn fake_install_index_for_test(models_root: &Path) {
     let root = index_root(models_root);
     let source = source(&root);
     let sparse = |path: &Path, size: u64| {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::File::create(path).unwrap().set_len(size).unwrap();
+        laser_runtime::paths::create_sparse_file(path, size).unwrap();
     };
     sparse(&venv_python(&source), 1);
     for model in INDEX_WEIGHTS {
@@ -1570,10 +1569,11 @@ mod tests {
         let source = temp.path();
         let campplus = source.join("checkpoints/hf_cache");
         fs::create_dir_all(campplus.join(".cache/huggingface/download")).unwrap();
-        fs::File::create(campplus.join("campplus_cn_common.bin"))
-            .unwrap()
-            .set_len(28_036_335)
-            .unwrap();
+        laser_runtime::paths::create_sparse_file(
+            &campplus.join("campplus_cn_common.bin"),
+            28_036_335,
+        )
+        .unwrap();
         // 大小不对的目标文件会被重新下载，不计入。
         let bigvgan = source.join("checkpoints/hf_cache/bigvgan");
         fs::create_dir_all(bigvgan.join(".cache/huggingface/download/sub")).unwrap();

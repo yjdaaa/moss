@@ -5,12 +5,17 @@ import { PHONES, openApp, openAppEnv } from "./_appFixture.mjs";
 
 // 截图只用 Buffer.equals 比：deepEqual / notDeepEqual 失败时会给整张图逐字节生成差异文本，内存能涨到上百 GB。
 // 暂停时激光可能正好在出光段，「出光」状态灯会一直闪：截图停掉动画，并先确认不操作时画面不变，否则“画面变了”不可信。
+const isCi = Boolean(process.env.CI || process.env.GITHUB_ACTIONS);
+// Linux CI 无头软件 WebGL 首帧与截图回读耗时较长，仅调整等待上限，不放宽任何手势或画面断言
+const canvasTimeout = isCi ? 45_000 : 20_000;
+const shotTimeout = isCi ? 30_000 : 15_000;
+
 const env = await openAppEnv({ webgl: true });
 try {
   for (const vp of ["small", "landscape"]) {
     const { page, st, context, open } = await openApp(env, { viewport: PHONES[vp] });
     await open("/device/twin");
-    await page.locator("[data-testid=twin-stage-box] canvas").waitFor({ timeout: 20_000 });
+    await page.locator("[data-testid=twin-stage-box] canvas").waitFor({ timeout: canvasTimeout });
     await page.waitForTimeout(800);
     // 测试环境开启了减少动态效果，画面只随手势变化
     assert.equal(await page.getByTestId("twin-play-btn").getAttribute("aria-label"), "播放", "减少动态效果时不自动播放");
@@ -37,11 +42,16 @@ try {
     assert.ok(rail, `${vp}：右侧按钮栏全部露出`);
 
     await page.getByRole("switch", { name: "更多视角和读数" }).dispatchEvent("click");
-    await page.getByTestId("twin-stage-box").locator("canvas").waitFor();
+    await page.getByTestId("twin-stage-box").locator("canvas").waitFor({ timeout: canvasTimeout });
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     const cdp = await context.newCDPSession(page);
     const send = (type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
     // 按视口截图：元素截图会先把画面滚进可见区，干扰滚动断言
-    const view = () => page.screenshot({ animations: "disabled", clip: { x: wrap.x, y: wrap.y, width: wrap.width, height: Math.min(wrap.height, nav.y - wrap.y) } });
+    const view = () => page.screenshot({
+      animations: "disabled",
+      timeout: shotTimeout,
+      clip: { x: wrap.x, y: wrap.y, width: wrap.width, height: Math.min(wrap.height, nav.y - wrap.y) },
+    });
     const cx = wrap.x + 100;
     const cy = wrap.y + Math.min(150, wrap.height / 2);
     // 机器忙时 3D 画面要多等一会才画完：等到连续两张一样为止，一直在变就算失败
@@ -87,13 +97,13 @@ try {
   // 鼠标操作不变：拖动旋转、滚轮缩放
   const { page, open } = await openApp(env, { kind: "desktop", viewport: { width: 1280, height: 760 } });
   await open("/device/twin");
-  await page.locator("[data-testid=twin-stage-box] canvas").waitFor({ timeout: 20_000 });
+  await page.locator("[data-testid=twin-stage-box] canvas").waitFor({ timeout: canvasTimeout });
   await page.waitForTimeout(800);
   assert.equal(await page.getByTestId("twin-play-btn").getAttribute("aria-label"), "播放", "减少动态效果时不自动播放");
   await page.waitForTimeout(500);
   const canvas = page.locator("[data-testid=twin-stage-box] canvas");
   const r = await canvas.boundingBox();
-  const view = () => canvas.screenshot({ animations: "disabled" });
+  const view = () => canvas.screenshot({ animations: "disabled", timeout: shotTimeout });
   let a = await view();
   let desktopSettled = false;
   for (let i = 0; i < 12 && !desktopSettled; i += 1) {

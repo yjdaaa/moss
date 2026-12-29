@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复 CI 磁盘占满、macOS 回收冷启动超时与无头浏览器剩余失败
+
+- **现象**：首次推送 `f05c8651` 后 `frontend-build` 与 `android-build` 通过，但 Windows 测试报 `StorageFull`（code 112），macOS `responsible_tests` 超 4 秒，Linux `frontend-browser` 的 `styleOnlyOverlay`、`phone-twin` 失败且整作业在 30 分钟处被截断。
+- **根因与修复**：Windows NTFS 下 `File::set_len` 不自动建稀疏文件，导致多个 GB 级模型假权重测试并行写爆磁盘，新增 `laser_runtime::paths::create_sparse_file`（调用 `FSCTL_SET_SPARSE`）并替换 11 处测试桩。`responsible_tests` 的 `double_fork` 用例增加 `parent.done` 标记将冷启动 `/usr/bin/python3` 与实际回收耗时拆分，不放宽即时回收与孤儿进程清理断言。浏览器端将 `styleOnlyOverlay` 移出同进程并发、`dialog-estop-press` 纳入低并发独占、WebGL 测试复用热共享浏览器、`phone-twin` 补充 CI 截图等待上限、`twin-render`/`twin-sheet` 在 CI 下减为 3 轮重进（仍严守上下文复用为 1）并将 `frontend-browser` 时限提至 45 分钟（未改产品行为）。
+- **验证**：`node scripts/verify.mjs --finish --no-update --browser --e2e` 全量通过（含 `create_sparse_file` 真实占用校验、13 项浏览器调度单测、62 项浏览器测试及回环 E2E）；macOS 分支待推送后 CI 验证。
+- **关联**：`crates/laser-runtime/src/paths.rs`、`crates/moss-agent/src/unix_process/responsible_tests.rs`、`crates/{laser-api,moss-voice,moss-voice-host}/`（11 处测试桩）、`scripts/{test-frontend-browser,tests/frontend-browser.test}.mjs`、`frontend/tests/{dialog-estop-press,phone-twin,twin-render,twin-sheet}.browser.mjs`、`.github/workflows/ci.yml`。
+
 ### 修复 GitHub 自动检查多项失败并接入 Rust 测试失败页面标注
 
 - **现象**：CI 多次因 `.git/objects/maintenance.lock` 中断构建并跳过三端任务；Windows / macOS Rust 测试与浏览器测试多项失败或 300 秒超时，且 Rust 失败仅显示退出码。

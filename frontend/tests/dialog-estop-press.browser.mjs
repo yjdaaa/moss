@@ -84,9 +84,11 @@ async function sendHandshake() {
 try {
   await allTabsAndViewportsEstopReachable();
   await Promise.all([dropdownCoversEstop("mouse"), dropdownCoversEstop("touch"), estopResultsSurviveAnotherPress(), unregisteredOverlay()]);
-  await Promise.all([resumeHandshake(), styleOnlyOverlay(), pressWhileStoppingJobIsResent(), sendHandshake()]);
+  await Promise.all([resumeHandshake(), pressWhileStoppingJobIsResent(), sendHandshake()]);
   await Promise.all([secondFingerDoesNotCancel(), topbarEstopByTouch(), noStaleWaitingNotice(), connectedDeviceStopsAtOnce()]);
-  // 含 1500ms 墙钟安全断言，单独执行避免同进程 5 路上下文并发抢占自身计时器
+  // styleOnlyOverlay（2 秒 rAF 帧率与节流测量）和 unknownTargetWarnsImmediately（1500ms 墙钟安全断言）
+  // 均依赖独立帧/计时器，单独执行避免同进程多路应用初始化抢占自身计时器
+  await styleOnlyOverlay();
   await unknownTargetWarnsImmediately();
   console.log("DIALOG_ESTOP_PRESS_BROWSER_TEST=PASS");
 } finally {

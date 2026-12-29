@@ -4677,8 +4677,7 @@ fn local_jev_install_manifest_matches_moss_voice_model_specs() {
                 .map(|extra| (dir.join(installed_rel_path(extra.path)), extra.size)),
         );
         for (path, size) in &files {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::File::create(path).unwrap().set_len(*size).unwrap();
+            laser_runtime::paths::create_sparse_file(path, *size).unwrap();
         }
         for item in model.required {
             let path = dir.join(item);
@@ -4705,7 +4704,7 @@ fn local_jev_install_manifest_matches_moss_voice_model_specs() {
                 !is_local_jev_model_installed_in_root(root.path(), id),
                 "{id}: 缺 {path:?} 时激光侧仍判已安装，清单漏了这个文件"
             );
-            std::fs::File::create(path).unwrap().set_len(*size).unwrap();
+            laser_runtime::paths::create_sparse_file(path, *size).unwrap();
         }
     }
 }

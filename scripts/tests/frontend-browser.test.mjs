@@ -6,7 +6,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BROWSER_TEST_TIMEOUT_OVERRIDES, DEFAULT_BROWSER_JOBS, EXCLUSIVE_BROWSER_TESTS, ISOLATED_BROWSER_PROCESS_TESTS, LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS, MACOS_STANDALONE_BROWSER_JOBS, REPO_ROOT, VERIFY_BROWSER_ENV_KEY, WEBGL_EXCLUSIVE_BROWSER_TESTS, discoverBrowserTests, isCiEnv, orderByDuration, parseArgs, resolveBrowserTestTimeout, resolveExclusiveBrowserTests, resolveJobs, resolvePlaywrightChannel, runBrowserTest, runPool, wantsSharedBrowserServices } from "../test-frontend-browser.mjs";
+import { BROWSER_TEST_TIMEOUT_OVERRIDES, DEFAULT_BROWSER_JOBS, EXCLUSIVE_BROWSER_TESTS, ISOLATED_BROWSER_PROCESS_TESTS, LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS, MACOS_STANDALONE_BROWSER_JOBS, REPO_ROOT, SOLO_LOW_CONCURRENCY_BROWSER_TESTS, VERIFY_BROWSER_ENV_KEY, WEBGL_EXCLUSIVE_BROWSER_TESTS, discoverBrowserTests, isCiEnv, orderByDuration, parseArgs, resolveBrowserTestTimeout, resolveExclusiveBrowserTests, resolveJobs, resolvePlaywrightChannel, runBrowserTest, runPool, wantsSharedBrowserServices } from "../test-frontend-browser.mjs";
 
 test("发现仓库全部前端浏览器交互测试文件且无硬编码 Windows 路径", () => {
   const files = discoverBrowserTests();
@@ -226,10 +226,13 @@ test("resolveExclusiveBrowserTests 在低并发（jobs <= 2）包含语音中心
   }
 });
 
-test("runPool 的 isSolo 独占全部槽位不与任何任务并发，且全部 WebGL 测试均独立浏览器进程", async () => {
+test("runPool 的 isSolo 独占全部槽位不与任何任务并发，且低并发独占集合覆盖全部 WebGL 与急停计时测试", async () => {
   for (const rel of WEBGL_EXCLUSIVE_BROWSER_TESTS) {
-    assert.ok(ISOLATED_BROWSER_PROCESS_TESTS.has(rel), `${rel} 必须使用独立浏览器进程避免 SwiftShader 饿死共享进程`);
+    assert.ok(SOLO_LOW_CONCURRENCY_BROWSER_TESTS.has(rel), `${rel} 必须在低并发 CI 独占槽位运行`);
   }
+  assert.ok(SOLO_LOW_CONCURRENCY_BROWSER_TESTS.has("tests/dialog-estop-press.browser.mjs"));
+  assert.ok(ISOLATED_BROWSER_PROCESS_TESTS.has("tests/dialog-estop-press.browser.mjs"));
+  assert.ok(ISOLATED_BROWSER_PROCESS_TESTS.has("tests/workbench-layout.browser.mjs"));
   const items = [
     { name: "n1", solo: false, ms: 25 },
     { name: "s1", solo: true, ms: 30 },

@@ -1853,10 +1853,12 @@ fn item6_tts_synthesize_enforces_laser_and_voice_turn_gates_for_edge_and_local()
     let qwen_dir = local_models::install_path(builtin.models.root(), qwen_spec);
     fs::create_dir_all(&qwen_dir).unwrap();
     for rel in qwen_spec.required {
-        let f = fs::File::create(qwen_dir.join(rel)).unwrap();
-        if *rel == qwen_spec.path {
-            f.set_len(qwen_spec.size).unwrap();
-        }
+        let size = if *rel == qwen_spec.path {
+            qwen_spec.size
+        } else {
+            0
+        };
+        laser_runtime::paths::create_sparse_file(&qwen_dir.join(rel), size).unwrap();
     }
     builtin
         .heavy_tts_conflict_for_test
@@ -2319,10 +2321,8 @@ fn install_stub_tts_model(builtin: &BuiltinVoice, model_id: &str) {
     let dir = local_models::install_path(builtin.models.root(), spec);
     fs::create_dir_all(&dir).unwrap();
     for rel in spec.required {
-        let f = fs::File::create(dir.join(rel)).unwrap();
-        if *rel == spec.path {
-            f.set_len(spec.size).unwrap();
-        }
+        let size = if *rel == spec.path { spec.size } else { 0 };
+        laser_runtime::paths::create_sparse_file(&dir.join(rel), size).unwrap();
     }
 }
 

@@ -222,14 +222,16 @@ try {
       await page.keyboard.press("Escape");
       await page.locator('[data-testid="twin-sheet"]').waitFor({ state: "detached" });
 
-      for (let i = 0; i < 10; i += 1) {
+      // Linux CI 无头软件 WebGL 下单次重开约 15–20 秒；3 次连续开关同样能严格证明 WebGL 上下文复用为 1 个
+      const reopenCycles = process.env.CI || process.env.GITHUB_ACTIONS ? 3 : 10;
+      for (let i = 0; i < reopenCycles; i += 1) {
         await page.locator('[data-testid="open-twin-sheet-btn"]').click();
         await waitCanvasReady(page);
         await page.getByRole("button", { name: "完成", exact: true }).click();
         await page.locator('[data-testid="twin-sheet"]').waitFor({ state: "detached" });
       }
       const glContexts = await page.evaluate(() => window.__glContexts);
-      assert.equal(glContexts, 1, `开关 10 次立体看看后 WebGL 上下文必须严格复用为 1 个，实际 ${glContexts} 个`);
+      assert.equal(glContexts, 1, `开关 ${reopenCycles} 次立体看看后 WebGL 上下文必须严格复用为 1 个，实际 ${glContexts} 个`);
 
       // 1f. 90 mm 真实比例测试（正中间起点，含负坐标 X[-45..45], Y[-22.5..22.5]）
       await selectGalleryPreset(page, "90 mm");

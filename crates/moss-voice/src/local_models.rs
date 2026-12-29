@@ -2248,8 +2248,7 @@ mod tests {
     fn fake_install(root: &Path, spec: &ModelSpec) {
         let path = install_path(root, spec);
         let sized = |file: PathBuf, size: u64| {
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::File::create(&file).unwrap().set_len(size).unwrap();
+            laser_runtime::paths::create_sparse_file(&file, size).unwrap();
         };
         match spec.archive {
             Archive::File => sized(path, spec.size),
@@ -2912,8 +2911,7 @@ mod tests {
         fs::create_dir_all(model_dir.join("tokenizer")).unwrap();
 
         let write_sized = |rel: &str, len: u64| {
-            let f = fs::File::create(model_dir.join(rel)).unwrap();
-            f.set_len(len).unwrap();
+            laser_runtime::paths::create_sparse_file(&model_dir.join(rel), len).unwrap();
         };
         write_sized("model.safetensors", laya.size);
         write_sized("config.json", 160);
