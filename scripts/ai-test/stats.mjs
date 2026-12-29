@@ -40,6 +40,80 @@ export const slotLabel = (slot) => (slot ? SLOT_LABELS[slot] || String(slot) : "
 export const modeLabel = (mode) => (mode ? MODE_LABELS[mode] || String(mode) : "");
 export const numOrNull = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
+/**
+ * 经逐个对照后端调试路由源码（moss-voice-host::builtin::{ai_test,chain_test,ai_test_senses,ai_test_asr,tts_bench,tts_bench_fish}
+ * 与 moss-voice-server::debug_api）确认只可能发生在发起任何上游请求之前的 HTTP 4xx 拒绝码。
+ * 注意：test_cancelled、config_changed、debug_disabled、unauthorized、audio_too_large 等在外发后也可能返回，绝不列入。
+ */
+export const PRE_OUTBOUND_DEBUG_REJECT_CODES = Object.freeze(new Set([
+  // 回环 / Host / Origin 入口中间件（进入路由前拦截）
+  "loopback_only",
+  "host_not_allowed",
+  "origin_not_allowed",
+  // 费用确认、全局单飞、激光/语音活动、显存冲突与旧版配额门禁（外发前拦截）
+  "cost_not_accepted",
+  "test_busy",
+  "laser_job_active",
+  "voice_turn_active",
+  "vram_conflict",
+  "quota_exhausted",
+  // 请求体与参数校验（外发前拦截）
+  "invalid_request",
+  "invalid_input",
+  "invalid_slot",
+  "invalid_audio",
+  "invalid_model_id",
+  "invalid_text",
+  "invalid_speed",
+  "invalid_format",
+  "invalid_fish_latency",
+  "invalid_tts_override",
+  // 槽位 / 供应商 / Colab / 云端 TTS 未绑定或不可用（外发前拦截）
+  "model_not_found",
+  "slot_unbound",
+  "slot_unavailable",
+  "colab_unavailable",
+  "cloud_tts_requires_explicit_model",
+  "cloud_tts_unconfigured",
+  "cloud_tts_invalid",
+  "builtin_models_invalid",
+  "provider_not_found",
+  "provider_disabled",
+  "missing_api_key",
+  "slot_binding_scope_mismatch",
+  "effective_url_scope_mismatch",
+  "secret_binding_scope_mismatch",
+  "self_loopback_port_forbidden",
+  "unknown_tts_model",
+  "fallback_tts_unavailable",
+  // 视觉未配置与摄像头未就绪 / 缺一次性看图许可（均在送识图外发前拦截）
+  "vision_disabled",
+  "vision_unsupported",
+  "vision_unconfigured",
+  "camera_view_consent_required",
+  "camera_usb_disabled",
+  "camera_not_configured",
+  "camera_unsupported_platform",
+  "camera_permission_not_determined",
+  "camera_permission_denied",
+  "camera_builtin_forbidden",
+  "camera_device_not_found",
+  "camera_lan_disabled",
+  "camera_lan_not_ready",
+  "camera_unavailable",
+  "camera_busy",
+]));
+
+/**
+ * 判断非 200 调试响应是否确定发生在任何上游外发之前（计 0 次）。
+ * 其余 4xx、5xx、超时与断连一律返回 false，调用方须按本次最多次数计入 upper_bound。
+ */
+export function isPreOutboundDebugReject(httpStatus, errorCode) {
+  if (!Number.isInteger(httpStatus) || httpStatus < 400 || httpStatus >= 500) return false;
+  if (typeof errorCode !== "string" || !errorCode) return false;
+  return PRE_OUTBOUND_DEBUG_REJECT_CODES.has(errorCode);
+}
+
 export function resolveStepIdentity(step) {
   const isFallback = Boolean(step?.key === "tts" && step?.fallback);
   const providerId = step?.provider_id ? String(step.provider_id) : (step?.source ? String(step.source) : "未知");

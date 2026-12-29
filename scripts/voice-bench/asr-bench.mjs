@@ -8,20 +8,12 @@
 // - 候选只落盘，绝不自动修改代码或 settings.json；无已标注语料时提示先采集标注并返回非 0 状态码。
 
 import { execFileSync, spawn } from "node:child_process";
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { isPreOutboundDebugReject } from "../ai-test/stats.mjs";
 
 import {
   defaultRuntimeDir,
@@ -1430,7 +1422,7 @@ export async function prepareCloudAsrRecognizers({
         res = await call();
       }
       if (res.status !== 200) {
-        if (res.status >= 400 && res.status < 500) possible -= target.maxRequests;
+        if (isPreOutboundDebugReject(res.status, res.data?.error)) possible -= target.maxRequests;
         const code = String(res.data?.error || `http_${res.status}`);
         const msg = res.status === 429 && code === "quota_exhausted" ? "旧版桌面拒绝了请求（HTTP 429），请更新 MOSS 后再试" : res.data?.message || `调试识别接口拒绝执行（HTTP ${res.status} ${code}）`;
         const fatalStop =

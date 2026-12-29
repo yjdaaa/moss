@@ -35,7 +35,7 @@ import {
   loadBenchRecordings,
 } from "../voice-bench/voice-assets.mjs";
 import { REPO_ROOT, redactAiText, toSafeRelativeArchivePath } from "./archive.mjs";
-import { numOrNull } from "./stats.mjs";
+import { isPreOutboundDebugReject, numOrNull } from "./stats.mjs";
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 export const REGISTRY_PATH = join(MODULE_DIR, "registry.json");
@@ -503,7 +503,7 @@ async function runDebugSamplingLoop({
       const code = res.data?.error || `http_${res.status}`;
       stopReason = `${res.data?.message || "后端拒绝执行"}（HTTP ${res.status} ${code}）`;
       const legacy = res.status === 429 && code === "quota_exhausted";
-      if (res.status >= 500) attempted += 1;
+      if (!isPreOutboundDebugReject(res.status, code)) attempted += 1;
       stopNextStep = legacy ? "旧版桌面拒绝了请求，请更新 MOSS 后再试。" : res.data?.next_step || "请按提示处理后重试。";
       stoppedByNotTested = true;
       break;
