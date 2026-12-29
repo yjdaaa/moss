@@ -270,7 +270,7 @@ impl Turn {
                                     crate::home_tools::HOME_TURN.scope(turn, tools.call(&context,
                                         &call.function.name, &call.function.arguments)).await
                                 } else {
-                                    ToolOutcome::Speak("家居请求未通过检查，没有执行。".into())
+                                    crate::home_tools::rejected_batch(&call.function.name, &call.function.arguments)
                                 }
                             }
                             None => {

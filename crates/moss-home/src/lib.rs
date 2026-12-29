@@ -693,9 +693,9 @@ impl HomeControlCoordinator {
         );
         if result.is_err() {
             let _ = service.cancel_home_control(id, &current);
-            return Err("home_approval_failed");
+            return Err("home_result_unknown");
         }
-        let record = service.get(id).map_err(|_| "home_unavailable")?;
+        let record = service.get(id).map_err(|_| "home_result_unknown")?;
         Ok(json!({"approval_id":id,"status":record.status.as_str(),"outcome":record.outcome}))
     }
 }

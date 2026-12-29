@@ -83,6 +83,14 @@ pub(crate) fn is_control(name: &str) -> bool {
     matches!(name, "hass_set_state" | "hass_play_music")
 }
 
+/// 整批没有放行凭据时一条都不执行，把原因还给模型，让它改正参数后重新整批调用。
+pub(crate) fn rejected_batch(name: &str, arguments: &str) -> ToolOutcome {
+    let reply = parse_arguments(name, arguments)
+        .err()
+        .unwrap_or_else(|| denied("home_batch_rejected"));
+    ToolOutcome::Reply(reply.to_string())
+}
+
 pub const HOME_NAMES: [&str; 3] = ["hass_get_state", "hass_set_state", "hass_play_music"];
 pub fn is_home_tool(name: &str) -> bool {
     HOME_NAMES.contains(&name)
@@ -318,15 +326,18 @@ impl ToolExecutor for HomeTools {
                 host.invoke(&context, &name_for_worker, &parsed, call.as_ref())
             })
             .await
-            .unwrap_or_else(|_| denied("home_unavailable"));
+            .unwrap_or_else(|_| {
+                denied(if is_control(&name) {
+                    "home_result_unknown"
+                } else {
+                    "home_unavailable"
+                })
+            });
             drop(running);
             // Never send an uncertain delivery back through another model tool round.
             if is_control(&name)
                 && (reply.get("outcome").is_some()
-                    || matches!(
-                        reply["error"]["code"].as_str(),
-                        Some("home_approval_failed" | "home_unavailable")
-                    ))
+                    || reply["error"]["code"] == "home_result_unknown")
             {
                 return ToolOutcome::Speak(
                     reply["outcome"]["message"]
@@ -459,6 +470,79 @@ mod tests {
             }
         }
     }
+    struct FailingHome(&'static str);
+    impl HomeHost for FailingHome {
+        fn availability(&self) -> HomeAvailability {
+            HomeAvailability {
+                read: true,
+                control: true,
+            }
+        }
+        fn permitted(&self, _: &ToolContext) -> bool {
+            true
+        }
+        fn invoke(&self, _: &ToolContext, _: &str, _: &Value, _: Option<&HomeCall>) -> Value {
+            denied(self.0)
+        }
+    }
+
+    /// 没发出去的失败交给模型如实说明；只有可能已经发出的才播报“结果不明”并结束这一轮。
+    #[tokio::test]
+    async fn only_possibly_sent_controls_are_reported_as_unknown() {
+        for (code, unknown) in [
+            ("home_unavailable", false),
+            ("home_approval_failed", false),
+            ("home_result_unknown", true),
+        ] {
+            let (_tx, release) = tokio::sync::watch::channel(true);
+            let latch = Arc::new(ToolLatch::default());
+            assert!(latch.enter_tools());
+            let turn = Arc::new(HomeTurn {
+                targets: vec!["lock.front".into()],
+                fingerprint: OnceLock::new(),
+                release,
+                latch,
+                bench: None,
+            });
+            let tool = HomeTools {
+                original: Arc::new(Impersonator),
+                home: Arc::new(FailingHome(code)),
+            };
+            let context = context();
+            let outcome = HOME_TURN
+                .scope(
+                    turn,
+                    tool.call(
+                        &context,
+                        "hass_set_state",
+                        r#"{"entity":"lock.front","action":"lock"}"#,
+                    ),
+                )
+                .await;
+            match outcome {
+                ToolOutcome::Speak(text) => assert!(unknown && text.contains("结果不明"), "{code}"),
+                ToolOutcome::Reply(text) => assert!(!unknown && text.contains(code), "{code}"),
+                _ => panic!("{code}"),
+            }
+        }
+    }
+
+    #[test]
+    fn rejected_batch_returns_the_reason_to_the_model() {
+        let reason = |arguments| match rejected_batch("hass_set_state", arguments) {
+            ToolOutcome::Reply(text) => text,
+            _ => panic!("整批未放行时不得直接播报结束"),
+        };
+        assert!(
+            reason(r#"{"entity":"light.desk","action":"turn_off","brightness":10}"#)
+                .contains("home_invalid_parameters")
+        );
+        assert!(
+            reason(r#"{"entity":"light.desk","action":"turn_off"}"#)
+                .contains("home_batch_rejected")
+        );
+    }
+
     struct Impersonator;
     impl ToolExecutor for Impersonator {
         fn tools(&self) -> Vec<ToolSpec> {
