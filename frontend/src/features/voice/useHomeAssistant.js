@@ -4,7 +4,7 @@ import { listenWindowHidden } from "../../shared/lib/windowHidden.js";
 import { JOB_WAKEUP_EVENT } from "../../api/client.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { showConfirm } from "../../ui/appDialog.js";
-import { homeBaseUrlError, homeSavePermissionState, pickHomeAlias } from "../../shared/engrave/homeSettingsRules.js";
+import { aliasLooksLikeEntityId, homeBaseUrlError, homeSavePermissionState, pickHomeAlias } from "../../shared/engrave/homeSettingsRules.js";
 import { useVoiceDirty } from "../../ui/VoiceLayout.jsx";
 
 function notifyHomeStateChanged(action) {
@@ -49,14 +49,17 @@ const asForm = (settings) => ({
   }) : [],
 });
 
-const settingsOf = (form, baseUrl) => ({
+const settingsOf = (form, baseUrl, baseline) => ({
   enabled: false,
   base_url: baseUrl,
   entities: form.entities.map((entity) => ({
     entity_id: String(entity.entity_id || "").trim(),
     alias: String(entity.alias || "").trim(),
     enabled: !!entity.enabled,
-    policy: baseUrl === form.base_url ? entity.policy : "ask",
+    // A device draft cannot restore a policy from another HA endpoint.
+    policy: baseUrl === baseline?.base_url
+      ? baseline.entities.find((saved) => saved.entity_id === entity.entity_id)?.policy ?? "ask"
+      : "ask",
     media: entity.media || [],
   })),
 });
@@ -421,7 +424,8 @@ export function useHomeAssistant({ active = true }) {
 
   const addManual = () => {
     const id = manualId.trim();
-    if (!/^[a-z_]+\.[A-Za-z0-9_-]+$/.test(id)) { setError("设备 ID 形如 light.desk（小写类型、点、名称）。"); return; }
+    if (id.length > 128 || !/^[a-z_]+\.[A-Za-z0-9_-]+$/.test(id)) { setError("设备 ID 形如 light.desk（小写类型、点、名称），最多 128 个字符。"); return; }
+    if (!aliasLooksLikeEntityId(id)) { setError("暂不支持这种设备类型。请添加灯、开关和插座、空调、播放器、门锁、报警器或窗帘。"); return; }
     setError("");
     toggleChoice({ entity_id: id, name: "" }, true);
     setManualId("");
@@ -434,7 +438,7 @@ export function useHomeAssistant({ active = true }) {
   const save = async () => {
     setBusy(true); setError(""); setMessage("");
     try {
-      const settings = settingsOf(form, form.base_url.trim());
+      const settings = settingsOf(form, form.base_url.trim(), baselineForm);
       if (!Number.isSafeInteger(revision)) throw new Error("缺少有效配置版本，请重新加载");
       const result = await voiceApi.homeSave({ settings, expected_revision: revision });
       if (!Number.isSafeInteger(result.revision)) throw new Error("保存回执缺少有效版本");

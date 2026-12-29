@@ -125,6 +125,9 @@ try {
   await page.getByLabel('设备 ID').fill('not an id');
   await page.getByRole('button', { name: '添加到已选设备' }).click();
   await page.getByRole('alert').filter({ hasText: '设备 ID 形如' }).waitFor();
+  await page.getByLabel('设备 ID').fill('sensor.temperature');
+  await page.getByRole('button', { name: '添加到已选设备' }).click();
+  await page.getByRole('alert').filter({ hasText: '暂不支持这种设备类型' }).waitFor();
   await page.getByLabel('设备 ID').fill('cover.curtain');
   await page.getByRole('button', { name: '添加到已选设备' }).click();
   await page.getByRole('button', { name: 'curtain', exact: true }).click();
@@ -184,6 +187,14 @@ try {
   assert.equal(await dialog.count(), 0);
   await page.getByRole("button", { name: "添加设备", exact: true }).tap();
   await page.locator("#voice-home-picker").waitFor();
+  await page.evaluate(() => window.renderHome());
+  await page.getByPlaceholder('https://ha.example.test:8123/').fill('https://other.example.test/');
+  await page.locator('#voice-home-connect').click();
+  await page.getByRole('button', { name: '书桌灯，每次问我' }).waitFor();
+  await page.locator('#voice-home-save-entities').click();
+  await page.waitForFunction(() => window.__calls.filter(c => c.input?.settings?.base_url === 'https://other.example.test/').length === 2);
+  assert.ok(await page.evaluate(() => window.__calls.filter(c => c.input?.settings?.base_url === 'https://other.example.test/')
+    .every(c => c.input.settings.entities.every(e => e.policy === 'ask'))));
   assert.equal(errors.length, 0, errors.join('\n'));
   console.log('Home card: click-only entity list, single connect flow, checkbox picker with search/domain filter, manual fallback, token never in page PASS');
 } finally { await close(); }
