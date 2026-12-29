@@ -1,9 +1,10 @@
+import { deviceName, needsConfirmation } from "./homePolicy.js";
 import { useEffect, useMemo, useState } from "react";
 import { listenWindowHidden } from "../../shared/lib/windowHidden.js";
 import { JOB_WAKEUP_EVENT } from "../../api/client.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { showConfirm } from "../../ui/appDialog.js";
-import { homeBaseUrlError, homeSavePermissionState, pickHomeAlias } from "../../shared/engrave/homeSettingsRules.js";
+import { aliasLooksLikeEntityId, homeBaseUrlError, homeSavePermissionState, pickHomeAlias } from "../../shared/engrave/homeSettingsRules.js";
 import { useVoiceDirty } from "../../ui/VoiceLayout.jsx";
 
 function notifyHomeStateChanged(action) {
@@ -40,21 +41,25 @@ const asForm = (settings) => ({
       entity_id: String(entry.entity_id || ""),
       alias: String(entry.alias || ""),
       enabled: !!entry.enabled,
-      policy: "ask",
+      policy: entry.direct_confirmed && entry.policy === "allow" ? "allow" : "ask",
+      direct_confirmed: !!entry.direct_confirmed,
       media,
       media_text: media.map((m) => `${m.id}|${m.media_type}`).join("\n"),
     };
   }) : [],
 });
 
-const settingsOf = (form, baseUrl) => ({
+const settingsOf = (form, baseUrl, baseline) => ({
   enabled: false,
   base_url: baseUrl,
   entities: form.entities.map((entity) => ({
     entity_id: String(entity.entity_id || "").trim(),
     alias: String(entity.alias || "").trim(),
     enabled: !!entity.enabled,
-    policy: "ask",
+    // A device draft cannot restore a policy from another HA endpoint.
+    policy: baseUrl === baseline?.base_url
+      ? baseline.entities.find((saved) => saved.entity_id === entity.entity_id)?.policy ?? "ask"
+      : "ask",
     media: entity.media || [],
   })),
 });
@@ -280,6 +285,49 @@ export function useHomeAssistant({ active = true }) {
     } finally { setBusy(false); }
   };
 
+  const listDevices = async () => {
+    if (choices || !credentialConfigured) return;
+    setBusy(true); setError(""); setMessage("");
+    try {
+      const listed = await voiceApi.homeListEntities();
+      if (!Array.isArray(listed.entities) || listed.policy_revision !== revision
+        || listed.credential_revision !== credentialRevision) throw new Error("设备配置已改变，请重新加载");
+      setChoices(listed.entities);
+    } catch (e) { setError(e?.message || "读取设备列表失败"); }
+    finally { setBusy(false); }
+  };
+
+  const setPolicy = async (devices, policy) => {
+    const targets = devices.filter((item) => item.policy !== policy);
+    if (busy || !targets.length) return;
+    const confirmed = needsConfirmation(targets, policy);
+    if (confirmed && !(await showConfirm(
+      `小智听到就会执行，不再问你。涉及设备：${targets.map(deviceName).join("、")}。`,
+      { title: "改为直接执行？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: "改为直接执行" },
+    ))) return;
+    setBusy(true); setError(""); setMessage("");
+    try {
+      const result = await voiceApi.homeSave({
+        entity_ids: targets.map((item) => item.entity_id), policy, confirmed,
+        expected_revision: revision, expected_credential_revision: credentialRevision,
+      });
+      if (!Number.isSafeInteger(result.revision) || !result.settings
+        || result.credential_revision !== credentialRevision) throw new Error("设备配置已改变，请重新加载");
+      const saved = asForm(result.settings);
+      setBaselineForm(saved);
+      setRevision(result.revision);
+      setForm((draft) => ({ ...draft, entities: draft.entities.map((item) => {
+        const latest = saved.entities.find((entry) => entry.entity_id === item.entity_id);
+        return latest ? { ...item, policy: latest.policy, direct_confirmed: latest.direct_confirmed } : item;
+      }) }));
+      setVoiceReadEnabled(!!result.voice_read_enabled);
+      setVoiceControlEnabled(!!result.voice_control_enabled);
+      setMessage("已更新执行方式，旧的待批准请求已失效。");
+      notifyHomeStateChanged("policy");
+    } catch (e) { setError(e?.message || "执行方式保存失败，请重新加载"); }
+    finally { setBusy(false); }
+  };
+
   const toggleChoice = (item, checked) => setForm((current) => {
     const exists = current.entities.some((entity) => entity.entity_id === item.entity_id);
     if (!checked) return { ...current, entities: current.entities.filter((entity) => entity.entity_id !== item.entity_id) };
@@ -328,12 +376,12 @@ export function useHomeAssistant({ active = true }) {
   };
 
   const controlConsent = async (enabled) => {
-    if (enabled && !(await showConfirm("允许语音创建白名单家居控制审批？每次仍须在电脑批准。批准后会实际操作对应设备，包括门锁和报警器。", { title: "开启家居语音控制？", tone: "warning", confirmText: "开启" }))) return;
+    if (enabled && !(await showConfirm("小智会按每台设备的设置实际操作设备。选了“直接执行”的设备不再问你，门锁、报警器和窗帘每次都要批准。", { title: "开启家居语音控制？", tone: "warning", confirmText: "开启" }))) return;
     setBusy(true); setError(""); setMessage("");
     try {
       const result = await voiceApi.homeControlConsent({ enabled, confirmed: true, policy_revision: revision, credential_revision: credentialRevision });
       setVoiceControlEnabled(!!result.voice_control_enabled);
-      setMessage(enabled ? "已允许语音申请家居控制；每次都需独立桌面审批。" : "家居控制授权已撤销，旧审批无法执行。");
+      setMessage(enabled ? "已开启语音控制，按每台设备的设置执行。" : "家居控制授权已撤销，旧审批无法执行。");
       notifyHomeStateChanged(enabled ? "enable_control" : "disable_control");
     } catch (e) { setError(e?.message || "控制授权操作失败，请重新加载。"); }
     finally { setBusy(false); }
@@ -376,7 +424,8 @@ export function useHomeAssistant({ active = true }) {
 
   const addManual = () => {
     const id = manualId.trim();
-    if (!/^[a-z_]+\.[A-Za-z0-9_-]+$/.test(id)) { setError("设备 ID 形如 light.desk（小写类型、点、名称）。"); return; }
+    if (id.length > 128 || !/^[a-z_]+\.[A-Za-z0-9_-]+$/.test(id)) { setError("设备 ID 形如 light.desk（小写类型、点、名称），最多 128 个字符。"); return; }
+    if (!aliasLooksLikeEntityId(id)) { setError("暂不支持这种设备类型。请添加灯、开关和插座、空调、播放器、门锁、报警器或窗帘。"); return; }
     setError("");
     toggleChoice({ entity_id: id, name: "" }, true);
     setManualId("");
@@ -389,7 +438,7 @@ export function useHomeAssistant({ active = true }) {
   const save = async () => {
     setBusy(true); setError(""); setMessage("");
     try {
-      const settings = settingsOf(form, form.base_url.trim());
+      const settings = settingsOf(form, form.base_url.trim(), baselineForm);
       if (!Number.isSafeInteger(revision)) throw new Error("缺少有效配置版本，请重新加载");
       const result = await voiceApi.homeSave({ settings, expected_revision: revision });
       if (!Number.isSafeInteger(result.revision)) throw new Error("保存回执缺少有效版本");
@@ -415,6 +464,6 @@ export function useHomeAssistant({ active = true }) {
     setPortableBackup, backupAudit, token, setToken, discovery, syncEnabled, setSyncEnabled,
     syncedAt, busy, message, error, reload, exportPortable, auditHistoricalBackup,
     restorePortable, revokeToken, connect, toggleChoice, revokeReadAccess, allowReadOnlyQuery,
-    controlConsent, discover, update, addManual, remove, save,
+    controlConsent, discover, update, addManual, remove, save, setPolicy, listDevices, isDirty,
   };
 }

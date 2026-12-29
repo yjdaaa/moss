@@ -1,4 +1,4 @@
-//! NV15 one-shot approved control transition. No real transport is registered.
+//! NV15 one-shot approved control transition.
 //! The approved plan and caller permit must be derived from a trusted session.
 use super::{HomeAction, HomeCatalog, HomeControlPlan};
 use laser_api::approval::{ApprovalError, ApprovalService};
@@ -129,13 +129,14 @@ pub(crate) fn dispatch_approved_with_active(
     let record = approval.get(approval_id)?;
     // Check approved, frozen action bytes, not only the target. The digest
     // alone may be valid for a different service/brightness under the same ID.
-    let expected = serde_json::json!({
-        "path":plan.service_path,"body":plan.body,
-        "policy":plan.policy_revision,"credential":plan.credential_revision,
-    })
-    .as_object()
-    .cloned()
-    .ok_or(ApprovalError::Mismatch)?;
+    let direct = record
+        .request
+        .as_ref()
+        .is_some_and(|r| r.contains_key("approved_by"));
+    if direct && !catalog.all_direct(std::slice::from_ref(&plan.entity_id)) {
+        return Err(ApprovalError::Mismatch);
+    }
+    let expected = plan.facts(direct);
     if record.request.as_ref() != Some(&expected) || record.target_record != plan.entity_id {
         return Err(ApprovalError::Mismatch);
     }

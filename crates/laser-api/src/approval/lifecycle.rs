@@ -333,6 +333,30 @@ impl ApprovalService {
     /// 创建审批。可信调用方 + 原请求编号生成作用域哈希；相同编号但不同内容返回冲突。
     /// 审批与“创建”审计（以及删除 `confirmed` 的审计）在同一事务中写入，审计写不进去就不创建。
     pub fn create(&self, request: NewApproval) -> Result<ApprovalRecord, ApprovalError> {
+        self.create_inner(request, false)
+    }
+
+    /// Only the home coordinator can choose this route. Never publish a
+    /// transient pending card for a policy-authorized device.
+    pub fn create_home_by_policy(
+        &self,
+        request: NewApproval,
+    ) -> Result<ApprovalRecord, ApprovalError> {
+        if request.kind != ApprovalKind::HomeControl
+            || request.request_id.is_some()
+            || request.facts != request.request
+            || request.facts.get("approved_by") != Some(&serde_json::json!("policy"))
+        {
+            return Err(ApprovalError::Mismatch);
+        }
+        self.create_inner(request, true)
+    }
+
+    fn create_inner(
+        &self,
+        request: NewApproval,
+        by_policy: bool,
+    ) -> Result<ApprovalRecord, ApprovalError> {
         if request.target_record.trim().is_empty() {
             return Err(ApprovalError::InvalidRequest("缺少目标记录".into()));
         }
@@ -433,7 +457,7 @@ impl ApprovalService {
             }
             return Ok(existing);
         }
-        let record = ApprovalRecord {
+        let mut record = ApprovalRecord {
             approval_id: new_approval_id()?,
             status: ApprovalStatus::Pending,
             kind: request.kind,
@@ -462,6 +486,11 @@ impl ApprovalService {
                 AuditDetail::default(),
             ))
             .map_err(audit_failed)?;
+            if by_policy {
+                Self::approve_pending(db, &record, now, "home_policy")?;
+                record.status = ApprovalStatus::Approved;
+                record.decided_at = Some(now);
+            }
             if !request.removed_fields.is_empty() {
                 db.append_audit(&audit_entry(
                     now,
@@ -555,27 +584,36 @@ impl ApprovalService {
             return Err(ApprovalError::Mismatch);
         }
         db.with_transaction(|db| -> Result<(), ApprovalError> {
-            if !db.transition_approval(
-                approval_id,
-                ApprovalStatus::Pending,
-                ApprovalStatus::Approved,
-                now,
-                None,
-            )? {
-                return Err(status_error(db, approval_id)?);
-            }
-            db.append_audit(&audit_entry(
-                now,
-                DESKTOP_CLIENT,
-                AuditAction::ApprovalApproved,
-                AuditResult::Ok,
-                &record,
-                AuditDetail::default(),
-            ))
-            .map_err(audit_failed)?;
-            Ok(())
+            Self::approve_pending(db, &record, now, DESKTOP_CLIENT)
         })?;
         db.get_approval(approval_id)?.ok_or(ApprovalError::NotFound)
+    }
+
+    fn approve_pending(
+        db: &RuntimeDb,
+        record: &ApprovalRecord,
+        now: f64,
+        client: &str,
+    ) -> Result<(), ApprovalError> {
+        if !db.transition_approval(
+            &record.approval_id,
+            ApprovalStatus::Pending,
+            ApprovalStatus::Approved,
+            now,
+            None,
+        )? {
+            return Err(status_error(db, &record.approval_id)?);
+        }
+        db.append_audit(&audit_entry(
+            now,
+            client,
+            AuditAction::ApprovalApproved,
+            AuditResult::Ok,
+            record,
+            AuditDetail::default(),
+        ))
+        .map_err(audit_failed)?;
+        Ok(())
     }
 
     /// 桌面拒绝，只对 pending 有效。`reason` 只记入结果摘要，不含路径与凭据。
@@ -756,77 +794,7 @@ impl ApprovalService {
         // HA controls are strictly one-shot, including terminal outcomes.
         // Never allow a later success to overwrite an unknown result.
         if record.kind == ApprovalKind::HomeControl {
-            if record.status != ApprovalStatus::Executed
-                || record.outcome.as_ref().and_then(|value| value.phase)
-                    != Some(ApprovalPhase::Running)
-            {
-                return Err(ApprovalError::Consumed);
-            }
-            // A fake "running"/"completed but failed" outcome must never
-            // extend a one-shot HA approval's lifetime or mask uncertainty.
-            let terminal = matches!(
-                (outcome.success, outcome.phase),
-                (true, Some(ApprovalPhase::Completed))
-                    | (
-                        false,
-                        Some(
-                            ApprovalPhase::Unknown
-                                | ApprovalPhase::Failed
-                                | ApprovalPhase::Cancelled
-                        ),
-                    )
-            );
-            if !terminal {
-                return Err(ApprovalError::Mismatch);
-            }
-            // Record the HA terminal outcome and its fixed-code audit in ONE
-            // SQLite transaction. If audit insertion fails, the terminal
-            // outcome rolls back: an already-consumed control remains Running,
-            // and restart recovery makes it result_unknown (never resends).
-            db.with_transaction(|db| -> Result<(), ApprovalError> {
-                let recorded = if outcome.success {
-                    db.set_approval_outcome(approval_id, &outcome, now)?
-                } else {
-                    db.transition_approval(
-                        approval_id,
-                        ApprovalStatus::Executed,
-                        ApprovalStatus::Failed,
-                        now,
-                        Some(&outcome),
-                    )?
-                };
-                if !recorded {
-                    return Err(ApprovalError::Consumed);
-                }
-                let (action, result, reason) = if outcome.success {
-                    (
-                        AuditAction::ApprovalExecuted,
-                        AuditResult::Ok,
-                        "home_confirmed",
-                    )
-                } else {
-                    (
-                        AuditAction::ApprovalFailed,
-                        AuditResult::Failed,
-                        "home_result_unknown",
-                    )
-                };
-                db.append_audit(&audit_entry(
-                    now,
-                    SYSTEM_CLIENT,
-                    action,
-                    result,
-                    &record,
-                    AuditDetail {
-                        error_code: outcome.error_code.clone(),
-                        reason: Some(reason.into()),
-                        ..AuditDetail::default()
-                    },
-                ))
-                .map_err(audit_failed)?;
-                Ok(())
-            })?;
-            return db.get_approval(approval_id)?.ok_or(ApprovalError::NotFound);
+            return Self::record_home_outcome(&db, &record, outcome, now);
         }
         let written = match (record.status, outcome.success) {
             (ApprovalStatus::Executed, false) => {

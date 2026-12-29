@@ -6,7 +6,7 @@
 
 - **小智服务端内置于 MOSS 桌面端**：小智设备的 OTA 地址直接指向运行 MOSS 的电脑（默认 `http://<moss-lan-ip>:8003/xiaozhi/ota/`），设备到 MOSS 一跳完成识别、对话推理、工具调用与语音合成，不再依赖外部 `xiaozhi-esp32-server` 或 `mcp-endpoint-server`。
 - **语言与进程隔离**：主链路采用 Rust，与桌面宿主同进程，直接复用 MOSS 核心激光工具（常规 8 个激光工具）与审批状态机；界面沿用 React。基于 `sherpa-onnx` 的本地模型（判停、识别、合成、命令词、声纹）因预编译静态库包含 GPL-3.0 组件 `espeak-ng`，隔离在独立辅助进程 `moss-voice-local` 中运行，经标准输入输出通信，MOSS 本体保持 MIT（§11.2，2026-10-07 V5 用户已确认）；受管本机声音克隆（IndexTTS / GPT-SoVITS）与 Laya 本地筛选子进程的回环隔离边界见 [`safety/voice.md`](../developer/safety/voice.md) §4.9。
-- **安全不降级**：内置语音统一以 `CallerContext::Voice { device_id, session_id }` 身份调用工具——运动与出光跟随全局严格模式（§5.2，2026-10-07 用户决定），R4 桌面控制工具始终拒绝；本机 Agent、未放行的第三方 MCP 工具与家居控制均需桌面逐次批准，不随激光严格模式关闭而放行；新设备首次连接须在桌面主窗口允许；凭据统一存 SQLite `app_secrets`（§6）。
+- **安全不降级**：内置语音统一以 `CallerContext::Voice { device_id, session_id }` 身份调用工具——运动与出光跟随全局严格模式（§5.2，2026-10-07 用户决定），R4 桌面控制工具始终拒绝；本机 Agent、未放行的第三方 MCP 工具均需桌面逐次批准，家居控制按设备审批，不随激光严格模式关闭而放行；新设备首次连接须在桌面主窗口允许；凭据统一存 SQLite `app_secrets`（§6）。
 - **两种运行方式**：桌面端提供**官方小智**与 **MOSS 内置服务**两种运行方式（原自建外部服务端链路已于 2026-11-17 n102 下线删除，见 [`architecture.md`](../developer/architecture.md) §4b）；飞书 / 钉钉 / GitHub 渠道、角色切换与拨打设备不做（§9 V2）。
 
 ## 4. 目标架构
@@ -47,7 +47,7 @@
   | MOSS 桌面控制与未分级工具 | R4 / 未分级 | 始终拒绝并审计 |
   | 设备自带 MCP（`device__*`） | R1 | 直接执行（30 秒超时，模拟拍照受 [`safety/voice.md`](../developer/safety/voice.md) §4.6 一次性票据约束） |
   | 联网信息插件、本地知识库与本地音乐 | R0 | 默认关闭，桌面启用后直接执行（[`voice-capabilities.md`](../developer/api-contracts/voice-capabilities.md) NV11、[`safety/agent-home.md`](../developer/safety/agent-home.md) §4.3） |
-  | Home Assistant 查询 / 控制 | R0 / `home_control` | 默认关闭；白名单只读查询直接执行，**所有控制动作每次均须在桌面“家居审批”逐次批准**（[`safety/agent-home.md`](../developer/safety/agent-home.md) §4.4） |
+  | Home Assistant 查询 / 控制 | R0 / `home_control` | 默认关闭；白名单只读查询直接执行，控制默认逐次桌面批准，可按设备允许直接执行，门锁、报警器和窗帘固定询问（[`safety/agent-home.md`](../developer/safety/agent-home.md) §4.4） |
   | 第三方 MCP（`<服务>__<工具>`） | `external_tool` | 默认停用、工具默认每次需桌面批准，仅用户确认只读风险后可逐个设为免批准（§5.4） |
   | 本机 Agent CLI（Claude Code / Codex） | `agent_run` | 默认关闭且仅在全局严格模式开启时暴露，每次运行均须桌面批准（§5.8） |
 
@@ -71,7 +71,7 @@
 
 - **联网与信息插件**（大模型原生联网搜索、本机农历、Tavily / 秘塔 / Exa / Keenable 搜索及历史和风天气 / 新闻 / RAGFlow，均默认关闭，不内置任何共享密钥，10 秒超时、禁跨域重定向）：契约见 [`voice-capabilities.md`](../developer/api-contracts/voice-capabilities.md)（NV11）。
 - **本地音乐**（`play_music`，默认关闭且无目录，仅主窗口显式选定目录后建立受限只读索引，模型不得传路径或 URL）：门禁与契约见 [`safety/agent-home.md`](../developer/safety/agent-home.md) §4.3 与 [`desktop-commands.md`](../developer/api-contracts/desktop-commands.md)（NV14）。
-- **Home Assistant 家居**（默认关闭，仅暴露用户勾选的白名单实体，控制动作每次均须桌面专用审批且至多单次 POST、结果未知绝不重发）：门禁与契约见 [`safety/agent-home.md`](../developer/safety/agent-home.md) §4.4 与 [`desktop-commands.md`](../developer/api-contracts/desktop-commands.md)（NV15）。
+- **Home Assistant 家居**（默认关闭，仅暴露用户勾选的白名单实体，控制动作经桌面或设备策略专用审批且至多单次 POST、结果未知绝不重发）：门禁与契约见 [`safety/agent-home.md`](../developer/safety/agent-home.md) §4.4 与 [`desktop-commands.md`](../developer/api-contracts/desktop-commands.md)（NV15）。
 - 角色切换、拨打设备两个上游插件不做（§9 V2）。
 
 ### 5.8 Claude Code / Codex 调用
@@ -93,7 +93,7 @@
 - **陌生设备默认待允许**：新设备首次请求 OTA 或连接时登记为 `pending`（`voice_devices` 表），须在桌面端确认“允许”后才签发 HMAC 设备令牌（签发密钥存 `app_secrets` 的 `voice.device_token_secret`），未允许或已撤销设备握手后仅收到 `alert` 提示即断开；撤销立即作废该设备全部在途会话与未消费审批，且 `revoked` 设备禁止移除以防绕过撤销（7 天无 token 宽限期四项条件与 `auto_allow_devices` 默认关闭规则见 [`safety/voice.md`](../developer/safety/voice.md) §4.1）。
 - **管理入口仅限经来源校验的桌面主窗口**：设备端口（8000 / 8003）绝不暴露设置或审批接口；所有语音设置、模型、扩展与私密数据管理一律走 Tauri 命令并在 Rust 入口校验主窗口精确回环来源，敏感命令单独收口于 `capabilities/voice-private-main.json`（见 [`safety/desktop.md`](../developer/safety/desktop.md) §4.5 与 [`voice-private-acl.md`](voice-private-acl.md)）。
 - **密钥集中存 `app_secrets`**（2026-10-07 V1 用户决定，与 Jev Key 同表）：插件、第三方 MCP、Colab、声纹标定及旧迁移语音键采用 `voice.<类别>.<名称>` 命名，统一供应商账本采用 `ai.provider.<id>.api_key` 成对绑定范围指纹（完整键名见 [`db-schema.md`](../developer/db-schema.md) §3.21），不写 `settings.json`、不进日志与诊断包，也不内置任何共享第三方 API Key；语音、插件、MCP 与状态接口只返回“是否已设置”，不返回明文（供应商账本唯一桌面查看入口与脱敏 `key_hint` 边界见 [`safety/ai-providers.md`](../developer/safety/ai-providers.md) §4.14）。密钥随 SQLite 数据库备份保存，备份文件须妥善保管。
-- **不可信输入隔离与录音/图像默认边界**：记忆、检索资料、视觉描述、声纹结果与第三方工具输出均属不可信数据，不能升格为系统指令、工具授权或跳过桌面审批；识别文本不写入通用运行日志正文，对话记录、过程记录录音、主机摄像头纯内存抓拍与本机 AI 调试授权与费用确认（n267）见 [`safety/voice.md`](../developer/safety/voice.md) §4.6～§4.7 / §4.12 与 [`safety/camera.md`](../developer/safety/camera.md) §4.13。
+- **不可信输入隔离与录音/图像默认边界**：记忆、检索资料、视觉描述、声纹结果与第三方工具输出均属不可信数据，不能升格为系统指令、工具授权或跳过桌面审批；识别文本不写入通用运行日志正文，对话记录、过程记录录音、主机摄像头纯内存抓拍与本机 AI 调试授权与费用确认（n268）见 [`safety/voice.md`](../developer/safety/voice.md) §4.6～§4.7 / §4.12 与 [`safety/camera.md`](../developer/safety/camera.md) §4.13。
 
 ## 7. 本地与云端模型
 

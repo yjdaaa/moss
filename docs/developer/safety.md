@@ -6,7 +6,7 @@
 
 - MCP 工具由 `laser_tools::ToolCatalog` 登记、`laser_mcp::dispatch_tool_call_with` 分发；小智连接由 `laser_host::HostApplication::spawn_mcp_bridge` 在 `MCP_ENDPOINT` 有效时启动。桌面端与 `moss-host serve` 走同一条路径。
 - 目录共 10 个工具（常规 9 个：8 个核心激光工具 + `open_app_tool`；严格模式与内置语音仅列 8 个激光工具）。`command_execution_tool` 只在 `MOSS_ENABLE_DEVELOPER_COMMANDS=true` 时进入列表并允许执行；`/v1/capabilities` 的 `command_execution` 字段反映该开关。
-- 激光工具目录里没有摄像头、Home Assistant、LaserGRBL GUI 自动化工具，提示词不得把它们写成激光工具。内置语音另有视觉（NV12）和 Home Assistant（NV15）工具；HA 控制默认关闭，由用户在语音中心“隐私与家居”同意后开启、每个动作逐次桌面批准，见 §4.4。
+- 激光工具目录里没有摄像头、Home Assistant、LaserGRBL GUI 自动化工具，提示词不得把它们写成激光工具。内置语音另有视觉（NV12）和 Home Assistant（NV15）工具；HA 控制默认关闭，由用户在语音中心“隐私与家居”同意后开启，默认逐次桌面批准，用户可按设备明确允许直接执行，见 §4.4。
 - 底层收发与重复旧入口（`laser_grbl_tool`、`laser_network_grbl_tool`、`recommend_laser_params_tool`、`generate_text_laser_task_tool`、`start_tuned_job_tool`）已于 2026-11-28（r76）移除，按名字调用返回明确的“已移除，请改用对应工具”错误（`tool_removed`），不触达后端。不对外开放任意 G-code 单条下发；文字与基础图形预览统一经 `laser_workflow_tool(action=preview)` 转发 `/api/text-task/generate`，图片素材须先从网页、桌面端或手机上传到 MOSS 上传目录后再走 workflow（r77 起语音 `laser_workflow_tool(action=preview)` 支持 `image="latest_upload"` 引用最近 30 分钟内上传的最新图片，绝不接受任意路径，预览与发送门禁不变）。
 - 设备传输只有串口与 Telnet。没有 HTTP `/command`、`[ESP800]` 或 WebSocket 设备通道。
 

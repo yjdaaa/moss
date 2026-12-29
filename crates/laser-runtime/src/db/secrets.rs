@@ -164,6 +164,34 @@ impl RuntimeDb {
         Ok(expired)
     }
 
+    /// 仅限已核对地址、实体和凭据未变的审批偏好更新。只推进已有授权，绝不补发授权。
+    pub fn advance_home_policy(
+        &self,
+        previous: u64,
+        next: u64,
+        credential: u64,
+        now: f64,
+    ) -> Result<(), SchemaError> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let old = format!("{previous}:{credential}");
+        let new = format!("{next}:{credential}");
+        tx.execute(
+            "UPDATE app_secrets SET value=?1,updated_at=?2 WHERE name=?3 AND value=?4",
+            params![new, now, HOME_READ_CONSENT_SECRET, old],
+        )?;
+        tx.execute(
+            "UPDATE app_secrets SET value=?1 || substr(value,length(?2)+1),updated_at=?3
+             WHERE name=?4 AND substr(value,1,length(?2)+1)=?2 || ':'",
+            params![new, old, now, HOME_CONTROL_CONSENT_SECRET],
+        )?;
+        expire_open_home_control_approvals_tx(&tx, now)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// 关闭家居语音控制授权时同事务删除控制授权并把 SQLite 中未结的 `home_control` 审批置为 `expired`（保留语音只读授权）。
     pub fn revoke_home_control_consent_and_expire_approvals(
         &self,

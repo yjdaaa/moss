@@ -1,0 +1,44 @@
+.home-devices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--m-sp-3);
+  overflow-wrap: anywhere;
+}
+
+.home-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--m-sp-2);
+}
+
+.home-action {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0;
+  gap: var(--m-sp-1);
+  color: var(--m-primary);
+  background: transparent;
+  border: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.home-action:disabled {
+  color: var(--m-muted);
+  cursor: default;
+}
+
+.home-name {
+  width: 100%;
+  text-align: start;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+
+.home-devices :is(.m-row-btn, summary, button, select, input:not([type=checkbox])) {
+  min-height: 44px;
+}

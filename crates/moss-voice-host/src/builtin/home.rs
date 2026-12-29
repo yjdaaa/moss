@@ -47,16 +47,32 @@ impl HomeHost for DesktopHomeHost {
             .api_service
             .voice_session_allowed(&context.device_id, &context.session_id)
     }
-    fn invoke(&self, context: &ToolContext, name: &str, arguments: &Value) -> Value {
+    fn invoke(
+        &self,
+        context: &ToolContext,
+        name: &str,
+        arguments: &Value,
+        call: Option<&moss_voice_server::home_tools::HomeCall>,
+    ) -> Value {
         let deny =
             |code: &str| serde_json::json!({"ok":false,"error":{"code":code,"retryable":false}});
         if !self.permitted(context) {
             return deny("home_disabled");
         }
         if name != "hass_get_state" {
+            let Some(call) = call else {
+                return deny("home_turn_cancelled");
+            };
             return self
                 .control
-                .prepare(&context.device_id, &context.session_id, name, arguments)
+                .prepare(
+                    &context.device_id,
+                    &context.session_id,
+                    name,
+                    arguments,
+                    call.targets(),
+                    |fp| call.valid(fp),
+                )
                 .unwrap_or_else(&deny);
         }
         let Some((config, policy, revision, _)) = self.current() else {
@@ -155,7 +171,7 @@ impl BuiltinVoice {
                 "voice_read_enabled":DesktopHomeHost{host:self.host.clone(),control:self.home_control.clone()}.current().is_some(),
                 "voice_control_enabled":self.home_control.enabled(),
                 "ready":self.home_control.enabled(), "can_control":self.home_control.enabled(), "key_configured":key_configured,
-                "reason":"控制默认关闭；开启后语音只能创建家居审批，每次均须在电脑独立批准"
+                "reason":"控制默认关闭，开启后按每台设备的设置执行或申请批准"
             }),
             Err(_) => serde_json::json!({
                 "settings":null, "revision":null,"credential_revision":null,
@@ -165,47 +181,22 @@ impl BuiltinVoice {
         }
     }
     pub fn home_save(&self, input: &Value) -> Result<Value, CenterError> {
-        use moss_voice::settings::{BuiltinHomeAssistant, HomeOfflineError};
-        let invalid = |message: &str| CenterError::new("home_invalid", 400, message);
-        let object = input
-            .as_object()
-            .ok_or_else(|| invalid("Home Assistant 配置必须是对象"))?;
-        if object.len() != 2
-            || !object.contains_key("settings")
-            || !object.contains_key("expected_revision")
-        {
-            return Err(invalid(
-                "只接受 settings 和 expected_revision，拒绝令牌、密钥及控制字段",
-            ));
-        }
-        let revision = object["expected_revision"]
-            .as_u64()
-            .filter(|value| *value <= 9_007_199_254_740_991)
-            .ok_or_else(|| invalid("缺少有效的 Home Assistant 配置版本"))?;
-        let next: BuiltinHomeAssistant = serde_json::from_value(object["settings"].clone())
-            .map_err(|_| invalid("实体白名单格式无效或有禁止字段"))?;
+        use moss_voice::settings::HomeOfflineError;
+        let change = serde_json::from_value(input.clone())
+            .map_err(|_| CenterError::new("home_invalid", 400, "设备或审批设置格式无效"))?;
         self.home_control
-            .fence_sensitive_change(|| -> Result<(), CenterError> {
-                moss_voice::settings::save_home_offline(&self.settings_file(), &next, revision)
-                    .map_err(|error| match error {
-                        HomeOfflineError::Invalid(message) => invalid(message),
-                        HomeOfflineError::Conflict => CenterError::new(
-                            "home_conflict",
-                            409,
-                            "白名单已在其他窗口修改，请重新加载后再保存",
-                        ),
-                        HomeOfflineError::Storage(_) => CenterError::new(
-                            "home_save_failed",
-                            500,
-                            "Home Assistant 配置保存失败；原设置未被覆盖",
-                        ),
-                    })?;
-                let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
-                db.revoke_home_policy_grants_and_expire_approvals(now())
-                    .map_err(|_| internal("白名单已保存，但清理旧家居待审批失败"))?;
-                Ok(())
-            })
-            .map_err(|_| internal("无法安全撤销在途家居授权"))??;
+            .save_settings(change)
+            .map_err(|error| match error {
+                HomeOfflineError::Invalid(message) => {
+                    CenterError::new("home_invalid", 400, message)
+                }
+                HomeOfflineError::Conflict => {
+                    CenterError::new("home_conflict", 409, "设备或令牌已改变，请重新加载")
+                }
+                HomeOfflineError::Storage(_) => {
+                    internal("家居设置或授权更新失败，请重新加载并核对开关")
+                }
+            })?;
         Ok(self.home_status())
     }
 
@@ -714,7 +705,7 @@ impl BuiltinVoice {
             "approvals":items,
             "server_time":now(),
             "can_control":self.home_control.enabled(),
-            "reason":"控制授权与逐次批准相互独立；语音断开、变更白名单或凭据将拒绝旧请求",
+            "reason":"语音控制按设备设置执行或申请批准；语音断开、变更白名单或凭据将拒绝旧请求",
         }))
     }
 

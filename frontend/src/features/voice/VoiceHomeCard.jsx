@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight } from "lucide-react";
-import { Button, CardBlock, Check, Field, Group, Row, Switch, Warn } from "../../ui/index.js";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { Button, CardBlock, Check, Field, Group, Picker, Row, Switch, Warn } from "../../ui/index.js";
 import VoiceHomeApprovalCard from "./VoiceHomeApprovalCard.jsx";
 import { useVoiceLeaveGuard } from "../../shared/voice/voiceLeave.js";
 import { MAX_HOME_ENTITIES, parseMediaLines, useHomeAssistant } from "./useHomeAssistant.js";
+import { deviceName, homeGroups } from "./homePolicy.js";
 import "./voice-cards.css";
+import "./home-policy.css";
 
 export { useHomeAssistant };
 
@@ -17,7 +19,7 @@ const DOMAIN_LABEL = {
   cover: "窗帘 / 卷帘",
   media_player: "播放器",
 };
-const RISKY_DOMAINS = new Set(["lock", "alarm_control_panel"]);
+const RISKY_DOMAINS = new Set(["lock", "alarm_control_panel", "cover"]);
 const PICKER_PAGE = 100;
 
 function EntityPicker({ choices, selectedIds, disabled, full, onToggle }) {
@@ -49,8 +51,8 @@ function EntityPicker({ choices, selectedIds, disabled, full, onToggle }) {
                 checked={checked}
                 disabled={disabled || (!checked && full)}
                 onChange={() => onToggle(item, !checked)}
-                label={item.name || item.entity_id}
-                description={`${DOMAIN_LABEL[item.domain] || item.domain} · ${item.entity_id}${RISKY_DOMAINS.has(item.domain) ? " · 高风险，每次都要你批准" : ""}`}
+                label={deviceName(item)}
+                description={`${DOMAIN_LABEL[item.domain] || item.domain}${RISKY_DOMAINS.has(item.domain) ? " · 高风险，每次都要你批准" : ""}`}
               />
             </li>
           );
@@ -65,6 +67,28 @@ function EntityPicker({ choices, selectedIds, disabled, full, onToggle }) {
   );
 }
 
+const options = [
+  { value: "ask", label: "每次问我", subtitle: "到电脑上批准后才执行" },
+  { value: "allow", label: "直接执行", subtitle: "说完就做，不用批准" },
+];
+
+function DevicePolicy({ entity, disabled, setPolicy }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef(null);
+  const label = options.find((option) => option.value === entity.policy)?.label;
+  return (
+    <>
+      <button ref={anchor} className="home-action" disabled={disabled}
+        aria-label={`${deviceName(entity)}，${label}`} aria-haspopup="dialog" aria-expanded={open}
+        onClick={() => setOpen(true)}>
+        {label}<ChevronDown size={16} aria-hidden="true" />
+      </button>
+      {open && <Picker open anchorRef={anchor} title={deviceName(entity)} options={options}
+        value={entity.policy} onClose={() => setOpen(false)} onSelect={(value) => setPolicy([entity], value)} />}
+    </>
+  );
+}
+
 export default function VoiceHomeCard({ active = true, section, go }) {
   const {
     form, setForm, baselineForm, choices, manualId, setManualId, loaded, revision, recoveryOnly,
@@ -72,14 +96,18 @@ export default function VoiceHomeCard({ active = true, section, go }) {
     setPortableBackup, backupAudit, token, setToken, discovery, syncEnabled, setSyncEnabled,
     syncedAt, busy, message, error, reload, exportPortable, auditHistoricalBackup,
     restorePortable, revokeToken, connect, toggleChoice, revokeReadAccess, allowReadOnlyQuery,
-    controlConsent, discover, update, addManual, remove, save,
+    controlConsent, discover, update, addManual, remove, save, setPolicy, listDevices, isDirty,
   } = useHomeAssistant({ active });
 
+  const [expanded, setExpanded] = useState("");
+  const [adding, setAdding] = useState(false);
   const previous = useRef(section);
   useVoiceLeaveGuard(busy && "正在处理家居设置，请稍等。", true);
   useEffect(() => {
     if (previous.current === section) return;
     previous.current = section;
+    setExpanded("");
+    setAdding(false);
     setToken("");
     setManualId("");
     setSyncEnabled(false);
@@ -99,7 +127,7 @@ export default function VoiceHomeCard({ active = true, section, go }) {
           <Row title="备份和恢复" chevron onClick={() => go("home/backup")} />
         </Group>
         {recoveryOnly && <Warn>旧令牌无法解密。请重新连接或恢复配置。查询和控制已禁用。</Warn>}
-        <Group note="小智只能访问你选的设备。每次操作都要在这台电脑上批准，结果不明时不会自动重发。">
+        <Group note="小智只能访问你选的设备。默认每次问你，可按设备改为直接执行，结果不明时不会自动重发。">
           <Row
             title="允许查询设备状态"
             trailing={
@@ -137,7 +165,7 @@ export default function VoiceHomeCard({ active = true, section, go }) {
           <CardBlock className="m-vc-stack">
             <div className="m-vc-head">
               <h3>连接 Home Assistant</h3>
-              <p className="m-vc-muted">填好令牌和地址，点“连接并读取设备”，再勾选要交给小智的设备。语音控制需要你明确开启，每次动作仍须在本机批准。</p>
+              <p className="m-vc-muted">填好令牌和地址，点“连接并读取设备”，再勾选要交给小智的设备。语音控制需要你明确开启，默认每次问你。</p>
             </div>
             {recoveryOnly && (
               <Warn tone="error" role="alert">
@@ -180,91 +208,6 @@ export default function VoiceHomeCard({ active = true, section, go }) {
 
       {message && <p className="m-vc-ok" role="status">{message}</p>}
       {error && <Warn tone="error" role="alert">{error}</Warn>}
-
-      {(!section || section === "home/devices") && (
-        <details className="m-vc-fold" open={Boolean(section) || Boolean(choices) || form.entities.length > 0 || voiceControlEnabled}>
-          <summary>
-            <ChevronRight size={15} className="m-vc-fold-chev" aria-hidden="true" />
-            <span>选择设备并开启控制{form.entities.length ? `（已选 ${form.entities.length} 台）` : ""}</span>
-          </summary>
-          <div className="m-vc-fold-body">
-            <p className="m-vc-muted">只允许所选设备；每次操作仍须在本机批准。请先用无害设备试用。</p>
-            {choices ? (
-              <EntityPicker
-                choices={choices}
-                selectedIds={selectedIds}
-                disabled={!loaded || busy}
-                full={form.entities.length >= MAX_HOME_ENTITIES}
-                onToggle={toggleChoice}
-              />
-            ) : (
-              <p className="m-vc-muted" id="voice-home-picker-hint">连接成功后，这里会列出 Home Assistant 里的设备供你勾选。</p>
-            )}
-
-            {form.entities.length > 0 && <h4 className="m-vc-subhead">已选设备</h4>}
-            {form.entities.map((entity, index) => (
-              <div className="m-vc-section" key={entity.entity_id}>
-                <div className="m-vc-between">
-                  <strong className="m-mono">{entity.entity_id}</strong>
-                  <Button size="sm" variant="ghost" disabled={!loaded || busy} onClick={() => remove(index)}>移除该项</Button>
-                </div>
-                <Field
-                  label="语音别名（对小智说这个名字）"
-                  value={entity.alias}
-                  disabled={!loaded || busy}
-                  placeholder="例如 书桌灯"
-                  onChange={(val) => update(index, { alias: val })}
-                />
-                <Check
-                  checked={entity.enabled}
-                  disabled={!loaded || busy}
-                  onChange={(checked) => update(index, { enabled: checked })}
-                  label="允许小智使用这台设备（动作仍需逐次审批）"
-                />
-                {entity.entity_id.startsWith("media_player.") && (
-                  <Field
-                    type="textarea"
-                    label="本地音乐白名单，每行 library_ID|music 或 library_ID|playlist"
-                    value={entity.media_text ?? (entity.media || []).map((m) => `${m.id}|${m.media_type}`).join("\n")}
-                    disabled={!loaded || busy}
-                    onChange={(raw) => update(index, { media_text: raw, media: parseMediaLines(raw) })}
-                  />
-                )}
-              </div>
-            ))}
-
-            <div className="m-vc-row">
-              <Button variant="sec" id="voice-home-save-entities" disabled={!loaded || busy} onClick={save}>
-                {busy ? "正在保存…" : "保存所选设备"}
-              </Button>
-              <Button variant="sec" disabled={busy} onClick={reload}>重新加载设备设置</Button>
-            </div>
-
-            <details className="m-vc-fold m-vc-fold-flat" id="voice-home-manual">
-              <summary>
-                <ChevronRight size={15} className="m-vc-fold-chev" aria-hidden="true" />
-                <span>高级：手动输入设备 ID</span>
-              </summary>
-              <div className="m-vc-fold-body">
-                <p className="m-vc-muted">读取不到想要的设备时，可以手动补一个，形如 light.desk。</p>
-                <div className="m-vc-inline-form">
-                  <Field value={manualId} disabled={!loaded || busy} placeholder="例如 light.desk" aria-label="设备 ID" onChange={setManualId} />
-                  <Button variant="sec" disabled={!loaded || busy || !manualId.trim() || form.entities.length >= MAX_HOME_ENTITIES} onClick={addManual}>
-                    添加到已选设备
-                  </Button>
-                </div>
-              </div>
-            </details>
-
-            <p className="m-vc-muted">更改设备或令牌会撤销旧审批；结果未知时不会自动重发。</p>
-            <div>
-              <Button variant="pri" disabled={!loaded || busy} onClick={() => controlConsent(!voiceControlEnabled)} id="voice-home-control-consent">
-                {voiceControlEnabled ? "关闭家居语音控制" : "开启家居语音控制"}
-              </Button>
-            </div>
-          </div>
-        </details>
-      )}
 
       {(!section || section === "home/backup") && (
         <details className="m-vc-fold" open={recoveryOnly || Boolean(section)}>
@@ -336,7 +279,7 @@ export default function VoiceHomeCard({ active = true, section, go }) {
               <ul className="m-vc-list" aria-label="Home Assistant 已选设备的同步状态">
                 {discovery.map((entity) => (
                   <li key={entity.entity_id} className="m-vc-item">
-                    <strong>{entity.entity_id}</strong>：{entity.state}
+                    <strong>{deviceName(form.entities.find((item) => item.entity_id === entity.entity_id) || entity)}</strong>：{entity.state}
                     {entity.actions_available?.length ? ` · 可用服务：${entity.actions_available.join("、")}` : " · 无可用控制服务"}
                   </li>
                 ))}
@@ -344,6 +287,116 @@ export default function VoiceHomeCard({ active = true, section, go }) {
             )}
           </div>
         </details>
+      )}
+      {(!section || section === "home/devices") && (
+        <div className="home-devices">
+          {homeGroups(form.entities).map(({ label, items, fixed, next }) => {
+            const saved = (item) => baselineForm?.entities.find((old) => old.entity_id === item.entity_id);
+            const disabled = busy || !loaded || recoveryOnly;
+            return (
+              <Group key={label} label={
+                <div className="home-heading">
+                  <span>{label}</span>
+                  {fixed ? <span>固定每次问我</span> : items.length >= 2 && (
+                    <button className="home-action" disabled={disabled || items.some(({ entity }) => !saved(entity))}
+                      onClick={() => setPolicy(items.map(({ entity }) => saved(entity)), next)}>
+                      {next === "allow" ? "全部直接执行" : "全部改为每次问我"}
+                    </button>
+                  )}
+                </div>
+              }>
+                {items.map(({ entity, index }) => {
+                  const open = expanded === entity.entity_id;
+                  const original = saved(entity);
+                  return (
+                    <React.Fragment key={entity.entity_id}>
+                      <Row title={
+                        <button className="home-action home-name" aria-expanded={open}
+                          onClick={() => setExpanded(open ? "" : entity.entity_id)}>
+                          {deviceName(original || entity)}
+                        </button>
+                      } subtitle={!original ? "保存后可设置" : !entity.enabled ? "未启用" : null}
+                      trailing={fixed ? "每次问我" : <DevicePolicy entity={original || entity}
+                        disabled={disabled || !original} setPolicy={setPolicy} />} />
+                      {open && (
+                        <CardBlock className="m-vc-stack">
+                          <strong className="m-mono">{entity.entity_id}</strong>
+                          <Field
+                            label="语音别名（对小智说这个名字）"
+                            value={entity.alias}
+                            disabled={!loaded || busy}
+                            placeholder="例如 书桌灯"
+                            onChange={(val) => update(index, { alias: val })}
+                          />
+                          <Check
+                            checked={entity.enabled}
+                            disabled={!loaded || busy}
+                            onChange={(checked) => update(index, { enabled: checked })}
+                            label="允许小智使用这台设备"
+                          />
+                          {entity.entity_id.startsWith("media_player.") && (
+                            <Field
+                              type="textarea"
+                              label="本地音乐白名单，每行 library_ID|music 或 library_ID|playlist"
+                              value={entity.media_text ?? (entity.media || []).map((m) => `${m.id}|${m.media_type}`).join("\n")}
+                              disabled={!loaded || busy}
+                              onChange={(raw) => update(index, { media_text: raw, media: parseMediaLines(raw) })}
+                            />
+                          )}
+                          <Button variant="ghost" disabled={disabled} onClick={() => remove(index)}>移除设备</Button>
+                        </CardBlock>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </Group>
+            );
+          })}
+          <Group>
+            <Row title="添加设备" chevron aria-expanded={adding} disabled={!loaded || busy}
+              onClick={() => { setAdding(!adding); if (!adding) void listDevices(); }} />
+            {(adding || !section) && <CardBlock className="m-vc-stack">
+            {choices ? (
+              <EntityPicker
+                choices={choices}
+                selectedIds={selectedIds}
+                disabled={!loaded || busy}
+                full={form.entities.length >= MAX_HOME_ENTITIES}
+                onToggle={toggleChoice}
+              />
+            ) : (
+              <p className="m-vc-muted" id="voice-home-picker-hint">连接成功后，这里会列出 Home Assistant 里的设备供你勾选。</p>
+            )}
+
+            <details className="m-vc-fold m-vc-fold-flat" id="voice-home-manual">
+              <summary>
+                <ChevronRight size={15} className="m-vc-fold-chev" aria-hidden="true" />
+                <span>高级：手动输入设备 ID</span>
+              </summary>
+              <div className="m-vc-fold-body">
+                <p className="m-vc-muted">读取不到想要的设备时，可以手动补一个，形如 light.desk。</p>
+                <div className="m-vc-inline-form">
+                  <Field value={manualId} disabled={!loaded || busy} placeholder="例如 light.desk" aria-label="设备 ID" onChange={setManualId} />
+                  <Button variant="sec" disabled={!loaded || busy || !manualId.trim() || form.entities.length >= MAX_HOME_ENTITIES} onClick={addManual}>
+                    添加到已选设备
+                  </Button>
+                </div>
+              </div>
+            </details>
+
+            </CardBlock>}
+          </Group>
+          {(isDirty || !section) && <>
+            <p className="m-vc-muted">保存设备或详情后，需重新开启查询和语音控制。单独更改执行方式立即生效，不影响开关。</p>
+            <Button variant="sec" id="voice-home-save-entities" disabled={!loaded || busy} onClick={save}>
+              {busy ? "正在保存…" : "保存所选设备"}
+            </Button>
+          </>}
+          {(error || !section) && <Button variant="sec" disabled={busy} onClick={reload}>重新加载设备设置</Button>}
+          {!section && <Button variant="pri" disabled={!loaded || busy} onClick={() => controlConsent(!voiceControlEnabled)} id="voice-home-control-consent">
+            {voiceControlEnabled ? "关闭家居语音控制" : "开启家居语音控制"}
+          </Button>}
+        </div>
       )}
     </section>
   );
