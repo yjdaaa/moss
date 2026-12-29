@@ -1033,11 +1033,15 @@ impl BuiltinVoice {
         )?;
 
         let policy_provider = self.voice_cameras_policy_provider();
-        let verify_camera = |expected_plan: Option<&ResolvedVisionPlan>| {
+        let verify_view = || {
             session.verify_active()?;
             if let Some(expected_view_epoch) = start_view_epoch {
                 self.verify_debug_camera_view_epoch(session.auth(), expected_view_epoch)?;
             }
+            Ok(())
+        };
+        let verify_camera = |expected_plan: Option<&ResolvedVisionPlan>| {
+            verify_view()?;
             let (kind, usb_id) = match &chosen_source {
                 DebugCameraSource::Usb(id) => (HostCameraKind::Usb, Some(id.as_str())),
                 DebugCameraSource::Lan(_) => (HostCameraKind::Lan, None),
@@ -1076,11 +1080,7 @@ impl BuiltinVoice {
                     false,
                 ));
             }
-            session.verify_active()?;
-            if let Some(expected_view_epoch) = start_view_epoch {
-                self.verify_debug_camera_view_epoch(session.auth(), expected_view_epoch)?;
-            }
-            Ok(())
+            verify_view()
         };
 
         let vision_plan = if req.describe {
@@ -1131,8 +1131,8 @@ impl BuiltinVoice {
             }
         };
         drop(cancel_bridge);
-
-        verify_camera(None)?;
+        // 先只复核授权：抓拍本身失败（如途中拔线）要报真实原因，设备与来源在取到画面后再核对。
+        verify_view()?;
         if *cancel_rx.borrow() {
             return Err(DebugApiReject::new(
                 409,

@@ -2112,7 +2112,7 @@ async fn explain(
                 !simulated_upload && session_still_matches && ok.trusted_for_capability_probe,
             )
             .await;
-            if !permit.current().await {
+            if !auth.is_current().await {
                 shared.camera_preview.clear_device(&permit.device);
                 let _ = shared.vision_photos.take(&permit.device);
                 return fail(StatusCode::FORBIDDEN, "vision_revoked");

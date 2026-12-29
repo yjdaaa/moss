@@ -7,7 +7,7 @@
 ### AI 测试看照片由一次性许可改为长期开关「允许 AI 测试看照片」
 
 - **现象**：每次看图测试都要在桌面点一次「允许 AI 看下一张照片」，5 分钟未用或拍失败即作废，连续排查与模拟测试频繁中断。
-- **根因与修复**：**行为变更**（内置语音技术书 n270 / 融合技术书 r160，取代 n262 / n263 一次性许可）：新增持久设置 `builtin_local.debug_camera_view_enabled`（默认与升级后均为关），仅经来源校验的主窗口 `voice_local_save` 可开关，整套删除 `voice_debug_camera_view_grant`、`CameraViewGrant` 及旧按钮。开关依附于 `debug_text_inject_enabled`（调试关时置灰不可开，手动关调试连带关闭，退出重启保持）；打开前确认一次说明可能发往绑定的云端识图模型；入口关闭返 403 `camera_view_consent_required`（0 抓拍 0 外发），抓拍或识图途中手动关闭立即取消并返 409 `camera_view_revoked`（不列入外发前 0 计费白名单）。仅用已选外置 USB / 局域网与小智摄像头、不落盘、云端识图 `--accept-cost` 及小智 15 秒随机票据校验不变。
+- **根因与修复**：**行为变更**（内置语音技术书 n270 / 融合技术书 r160，取代 n262 / n263 一次性许可）：新增持久设置 `builtin_local.debug_camera_view_enabled`（默认与升级后均为关），仅经来源校验的主窗口 `voice_local_save` 可开关，整套删除 `voice_debug_camera_view_grant`、`CameraViewGrant` 及旧按钮。开关依附于 `debug_text_inject_enabled`（调试关时置灰不可开，手动关调试连带关闭，退出重启保持）；打开前确认一次说明可能发往绑定的云端识图模型；入口关闭返 403 `camera_view_consent_required`（0 抓拍 0 外发），抓拍或识图途中手动关闭立即取消并返 409 `camera_view_revoked`（不列入外发前 0 计费白名单）。仅用已选外置 USB / 局域网与小智摄像头，USB / 局域网照片不落盘、小智照片沿用过程记录设置，云端识图 `--accept-cost` 及小智 15 秒随机票据校验不变。
 - **验证**：新增 `ai_test_camera_view_tests` 并更新 `ai_test_senses_tests`、`simulated_inject`、`moss-desktop` ACL、`voiceState`、`voicePrivacyAcl`、`ai-test`、`ai-test-billable` 与语音中心浏览器回归（含手机 375px / 平板 768px & 1024px / 深色主题与 ≥44px 触控核验）。仅用假摄像头与假服务，未连真实摄像头或付费云端（`unverified`）。
 - **关联**：`moss-voice::settings::BuiltinLocal`、`moss-voice-host::builtin::{debug_inject,ai_test,ai_test_senses}`、`moss-voice-server::{sim_guard,vision}`、`AiBenchAssistantCard.jsx`、`scripts/ai-test/{runners,stats,registry.json}`。
 

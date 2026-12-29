@@ -473,7 +473,15 @@ impl BuiltinVoice {
                 s.builtin_local.debug_camera_view_enabled = false;
                 Ok(())
             })
-            .map_err(|msg| CenterError::new("voice_settings_write_failed", 500, msg))?;
+            .map_err(|msg| {
+                CenterError::new(
+                    "voice_settings_write_failed",
+                    500,
+                    format!(
+                        "看照片已停用，但设置没保存，重启 MOSS 后会恢复打开，请再关一次：{msg}"
+                    ),
+                )
+            })?;
             return Ok(());
         }
         if !self.debug_gate.is_enabled_valid()
