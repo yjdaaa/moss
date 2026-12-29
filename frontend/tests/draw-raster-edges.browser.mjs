@@ -2,7 +2,11 @@
 import assert from "node:assert/strict";
 import { openTestPage, registerFixtureMount } from "./_harness.mjs";
 
-const { page, fixtureUrl, close } = await openTestPage();
+// 不同尺寸画布的 GPU 分块会改变抗锯齿舍入，逐像素比对统一用软件栅格化。
+const { page, fixtureUrl, close } = await openTestPage({
+  browserWs: "",
+  launchOptions: { args: ["--disable-accelerated-2d-canvas"] },
+});
 try {
   await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
     const { useDrawBoardIO } = await import("/src/features/draw/useDrawBoardIO.js");

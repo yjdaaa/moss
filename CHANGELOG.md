@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### 回环 E2E 报告兼容 Node 的两种测试摘要
+
+- **现象**：Node 输出 spec 摘要时，41 项回环测试全部通过，AI 测试报告却显示零样本。
+- **根因与修复**：原先只识别 TAP 计数。现在按完整行读取 TAP 和 spec 的通过数、失败数，继续拒绝零样本和非零退出码。
+- **验证**：新增 1 项跨平台回归，覆盖两种摘要、失败退出、零样本和日志误匹配。回环使用模拟器。
+- **关联**：`scripts/ai-test/runners.mjs` 的 `ui_e2e`、`scripts/tests/test-e2e.test.mjs`。
+
+### 文字排版支持制表符，修复 Windows 测试环境与画板回归用例
+
+- **现象**：带制表符的文字可能报字体缺字。Windows 普通账户创建测试软链会失败，画板触控和像素比对也有误报。
+- **根因与修复**：选字体和换行前把制表符按一个空格处理。Windows 测试使用目录联接验证链接拒绝逻辑，调用本机 Python 和 Git Bash。手机测试在返回按钮出现后停止平移，材料板拖动停稳后再松手，逐像素比对使用独立的软件画布。
+- **验证**：新增制表符排版测试，复核展示名、链接拒绝和 3 项画板浏览器回归。另对滑杆测试增加触点可用性检查，预览测试按文字匹配新旧请求，未连接真实设备。
+- **关联**：`laser-core/src/font.rs`、`scripts/tests/{regression-replay,release-gates,xiaozhi-e2e}.test.mjs`、`frontend/tests/{phone-layout,draw-material-board,draw-raster-edges,parts-v7,make-sheet}.browser.mjs`。
+
 ### 移除未使用的前端和脚本导出，精简位图样本
 
 - **现象**：布局文档仍列出未使用的接口，测试目录里还有两张基准测试没有读取的位图。

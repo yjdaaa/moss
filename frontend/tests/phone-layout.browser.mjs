@@ -160,12 +160,14 @@ const drawScene = (vp) => scene(`画板 ${vp}`, { viewport: PHONES[vp] }, async 
   if (width <= 760) assert.ok(await hit(page, "#draw-more"), `${vp}：样式按钮可点`);
   // 图形移出屏幕后「滚动回到内容」不压任何操作；点回来再选中图形，入口仍可点
   if (vp !== "tablet") {
+    const backTo = page.locator("#draw-return");
     for (let round = 0; round < 3; round += 1) {
       await touch("touchStart", 0);
       for (let i = 1; i <= 10; i += 1) await touch("touchMove", i * 50);
       await touch("touchEnd");
+      // 小屏第一次平移就可能露出居中按钮，继续在原处起手会点中它。
+      if (await backTo.isVisible()) break;
     }
-    const backTo = page.locator("#draw-return");
     await backTo.waitFor();
     assert.ok(await hit(page, "#draw-return"), `${vp}：回到内容可点`);
     const r = await backTo.boundingBox();

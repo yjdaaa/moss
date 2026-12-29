@@ -845,14 +845,13 @@ try {
     const firstArrived = new Promise((resolve) => {
       firstArrivedResolve = resolve;
     });
-    let callIdx = 0;
     const { context, page, st } = await mountMakeShell(env, {
       initialTool: "text",
       debounceMs: 80,
-      routeHandler: async ({ path: p, json }) => {
+      routeHandler: async ({ path: p, body, json }) => {
         if (p !== "/api/text-task/generate") return false;
-        callIdx += 1;
-        if (callIdx === 2) {
+        // 初始化也可能重算预览，只拦截本场景输入的两段文字。
+        if (body.text === "旧响应") {
           firstArrivedResolve?.();
           await new Promise((resolve) => {
             releaseFirst = resolve;
@@ -878,7 +877,7 @@ try {
           });
           return true;
         }
-        if (callIdx === 3) {
+        if (body.text === "最新") {
           await json({
             workflow_id: "wf-fresh-new",
             status: "preview_ready",

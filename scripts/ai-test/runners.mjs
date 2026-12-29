@@ -1483,9 +1483,9 @@ const CHILD_TRANSLATORS = {
 
   ui_e2e: ({ childExitCode, stdout, combinedOut }) => {
     if (/找不到 moss-host/.test(combinedOut)) return childOut("not_tested", 3, "simulated", 0, 0, 0, "找不到 moss-host 可执行文件", "先运行 cargo build -p moss-host --release。");
-    const sumNums = (re) => (stdout.match(re) || []).reduce((s, m) => s + Number(m.replace(/\D+/g, "")), 0);
-    const passed = sumNums(/# pass (\d+)/g);
-    const failed = sumNums(/# fail (\d+)/g);
+    const sumCounts = (re) => Array.from(stdout.matchAll(re)).reduce((sum, match) => sum + Number(match[1]), 0);
+    const passed = sumCounts(/^[#ℹ] pass (\d+)$/gm);
+    const failed = sumCounts(/^[#ℹ] fail (\d+)$/gm);
     if (childExitCode !== 0 || failed > 0) return childOut("failed", 1, "simulated", passed + failed, passed, Math.max(failed, 1), `端到端测试失败（exit=${childExitCode}，通过 ${passed}，失败 ${failed}）`, "查看日志定位失败用例。");
     if (passed === 0) return childOut("error", 1, "simulated", 0, 0, 0, "端到端测试未解析到有效通过样本（passed=0），拒绝判为通过", "检查 E2E 测试输出。");
     return childOut("passed", 0, "simulated", passed, passed, 0);

@@ -940,7 +940,7 @@ test("VC2 背景噪声生成脚本（python3 -I asr_noise_mix.py --generate-nois
     for (const preset of ["fan", "pump"]) {
       const outWav = join(dir, `${preset}.wav`);
       execFileSync(
-        "python3",
+        process.platform === "win32" ? "python" : "python3",
         ["-I", "-B", NOISE_MIX_PY, "--generate-noise", preset, "--duration-secs", "1", "--gain", "0.25", "--output", outWav],
         { stdio: ["ignore", "pipe", "pipe"] },
       );

@@ -43,7 +43,7 @@
 | thickness_mm | float | 是 | >0，否则 400 `thickness_mm 必须是大于 0 的数字` |
 | engraving_mode | string | 否 | 只用于判断是否切割（`cut`）；不再决定文字刻法（此前写 `raster` 也只描轮廓） |
 | text_fill | string | 否 | `outline`（默认，2026-11-06 用户决定）只描字的轮廓，取材料库 outline 参数；`fill` 实心填充：2026-11-16 起改为矢量扫描线（线距 `pixel_size_mm`，从轮廓精确求交，不经过位图；扫描设置见 `fill_options`，默认一次填完、双向、过扫描自动；最后描一遍轮廓），取 raster 参数；`hatch` 排线填充，线距为 `pixel_size_mm` 的 3 倍并描边，取 outline 参数；切割（`laser_mode` / `engraving_mode` 为 `cut`）时闭合轮廓先内后外。填充按非零环绕规则，字内孔不填 |
-| text_align | string | 否 | `center`（默认）/ `left` / `right`；文字里的换行即分行 |
+| text_align | string | 否 | `center`（默认）/ `left` / `right`；换行即分行，选字体和排版时每个制表符按一个空格处理 |
 | origin | string | 否 | 2026-11-17 技术书 r48 起缺省时按全局对刀起点（§3.10c `/api/text-origin`，未设置为 `center`）；`center`（用户决定的默认）开刻前激光头对准木牌（图案）中心；`lower_left` 对准木牌左下角（无木牌为文字左下角）。只改开头 `G92` 声明的激光头位置，结束时关光回到起点；`origin` 不是字符串或非 `center` / `lower_left` 时返回 400（省略、`null` 或空串按全局对刀起点） |
 | width_mm / height_mm（别名 board_width_mm / board_height_mm） | float | 否 | 木牌尺寸，可只给一边；没给 `font_size_mm` 时自动取能放下的最大字号并居中，给了字号但放不下 400 `…放不进 … 的木牌` |
 | safe_margin_mm（别名 margin_mm） | float | 否 | 2；放进木牌时四周留边 |

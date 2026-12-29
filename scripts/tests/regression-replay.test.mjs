@@ -317,7 +317,8 @@ test("n151 loadRegressionCases 拒绝符号链接目录与损坏条目", () => {
     mkdirSync(outsideDir, { recursive: true });
     writeSyntheticWav(join(outsideDir, "audio.wav"));
     writeFileSync(join(outsideDir, "case.json"), JSON.stringify({ case_id: "sym_case" }), "utf8");
-    symlinkSync(outsideDir, join(runtimeDir, "voice-bench", "regression", "sym_case"));
+    symlinkSync(outsideDir, join(runtimeDir, "voice-bench", "regression", "sym_case"),
+      process.platform === "win32" ? "junction" : "dir");
 
     const loaded = loadRegressionCases(join(runtimeDir, "voice-bench", "regression"));
     assert.deepEqual(loaded.map((c) => c.case_id), ["case_ok"]);

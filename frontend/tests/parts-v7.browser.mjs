@@ -378,6 +378,8 @@ try {
       await page.getByTestId("material-purpose-outline").click();
       await page.getByTestId("material-recipe-sheet").waitFor();
       const powerInput = page.getByTestId("recipe-power-range");
+      // 等弹层动画结束且滑杆能接收触摸，再取坐标。trial 不会点击或改值。
+      await powerInput.tap({ trial: true });
       const beforeTouch = await powerInput.inputValue();
       const pBox = await powerInput.boundingBox();
       const cdp = await context.newCDPSession(page);
@@ -389,12 +391,14 @@ try {
       for (let i = 1; i <= 6; i += 1) {
         await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: sx + 1, y: sy - i * 18, id: 1 }] });
       }
+      // 停稳后抬手，避免竖向惯性滚动吞掉下一次横拖。
+      await page.waitForTimeout(150);
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       assert.equal(await powerInput.inputValue(), beforeTouch, "触屏竖着滑页面绝不能误改滑杆数值");
 
       // 滚回顶部露出滑杆后，触屏横向拖动到约 75% → 正确改值
       await page.locator('[data-testid="material-recipe-sheet"] .m-sheet-body').evaluate((el) => { el.scrollTop = 0; });
-      await powerInput.scrollIntoViewIfNeeded();
+      await powerInput.tap({ trial: true });
       const pBox2 = await powerInput.boundingBox();
       const hx = Math.round(pBox2.x + pBox2.width * 0.42);
       const hy = Math.round(pBox2.y + pBox2.height / 2);

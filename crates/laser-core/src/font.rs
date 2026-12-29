@@ -332,6 +332,7 @@ pub(crate) fn select_font_from_candidates(
         .unwrap_or("")
         .chars()
         .filter(|ch| !matches!(ch, '\n' | '\r'))
+        .map(|ch| if ch == '\t' { ' ' } else { ch })
         .collect();
     let mut first_valid: Option<std::path::PathBuf> = None;
 
@@ -545,7 +546,7 @@ pub fn wrap_text_lines(
 ) -> Vec<String> {
     let mut lines = Vec::new();
     for raw_line in text.split('\n') {
-        let trimmed = raw_line.trim_end();
+        let trimmed = raw_line.trim_end().replace('\t', " ");
         if trimmed.is_empty() {
             lines.push(String::new());
             continue;
@@ -576,7 +577,7 @@ pub fn wrap_text_lines(
             }
             continue;
         }
-        lines.push(trimmed.to_string());
+        lines.push(trimmed);
     }
     lines
 }
@@ -698,6 +699,16 @@ mod tests {
     fn invalid_font_and_dimensions_are_rejected() {
         assert!(glyph_outline(&[], 0, 'A', 10.0).is_err());
         assert!(layout_text(&[], 0, "A", 0.0, 1.0).is_err());
+    }
+
+    #[test]
+    fn tabs_use_space_advance_before_wrapping() {
+        let data = include_bytes!("../../../tests/fixtures/fonts/geometry.ttf");
+        let face = Face::parse(data, 0).unwrap();
+        for width in [None, Some(12.0)] {
+            let lines = |text| wrap_text_lines(&face, text, 0.01, 0.0, width);
+            assert_eq!(lines("A\tg\nA"), lines("A g\nA"));
+        }
     }
 
     #[test]

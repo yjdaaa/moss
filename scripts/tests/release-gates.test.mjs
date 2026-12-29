@@ -2,8 +2,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,11 @@ import { checkSidecarLicenseGate, EXPECTED_ORT_ROOT_SHA256, REQUIRED_NATIVE_LIBS
 import { resolveSuiteFiles } from "../test_e2e.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const python = process.platform === "win32" ? "python" : "python3";
+// WindowsApps 的 bash 可能是 WSL 启动器，使用当前 Git for Windows 自带的 Bash。
+const bash = process.platform === "win32"
+  ? resolve(execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim(), "../../../bin/bash.exe")
+  : "bash";
 const readRepo = (rel) => readFileSync(join(REPO_ROOT, rel), "utf8");
 
 function sha256Hex(buf) {
@@ -272,10 +277,19 @@ test("[#21] check-sidecar-license-gate.mjs 对完整审批与各类失败路径�
     // 4. 证据文件改为软链必须拒绝
     const licPath = join(tmp, "apps", "moss-voice-local", "native-license-evidence", "LICENSE.txt");
     rmSync(licPath);
-    symlinkSync(join(tmp, "apps", "moss-voice-local", "native-license-evidence", "src.tar.gz"), licPath);
+    try {
+      symlinkSync(join(dirname(licPath), "src.tar.gz"), licPath);
+    } catch (error) {
+      if (process.platform !== "win32" || error.code !== "EPERM") throw error;
+      // 普通 Windows 账户可能无权创建文件软链，改在同一证据路径放置真实的目录联接。
+      const outside = join(tmp, "outside");
+      mkdirSync(outside);
+      symlinkSync(outside, licPath, "junction");
+    }
+    assert.ok(lstatSync(licPath).isSymbolicLink());
     assert.ok(
       checkSidecarLicenseGate({ root: tmp, platform: "macos" }).blockers.some((b) =>
-        b.startsWith("native_source_evidence_file_missing:"),
+        b.startsWith("native_source_evidence_file_missing:") && b.endsWith(":license"),
       ),
     );
   } finally {
@@ -325,14 +339,14 @@ test("[#21] release.yml 的 latest.json 生成逻辑按真实构建产物发布�
       for (const [name, content] of Object.entries(distFiles)) {
         writeFileSync(join(dist, name), content);
       }
-      const res = spawnSync("python3", ["-", ver, tag, repo, sidecarReady], {
+      const res = spawnSync(python, ["-X", "utf8", "-", ver, tag, repo, sidecarReady], {
         cwd: work,
         input: pyCode,
         encoding: "utf8",
       });
       const latestPath = join(dist, "latest.json");
       const latest = res.status === 0 && readFileSyncSafe(latestPath);
-      return { status: res.status, stdout: res.stdout, stderr: res.stderr, latest, remainingFiles: readdirNames(dist) };
+      return { status: res.status, stdout: res.stdout, stderr: res.stderr, latest, remainingFiles: readdirSync(dist) };
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
@@ -344,9 +358,6 @@ test("[#21] release.yml 的 latest.json 生成逻辑按真实构建产物发布�
     } catch {
       return null;
     }
-  }
-  function readdirNames(dir) {
-    return spawnSync("ls", ["-A", dir], { encoding: "utf8" }).stdout.trim().split("\n").filter(Boolean);
   }
 
   // Case A: 普通包发布（sidecar_ready=false）：只生成 windows-x86_64-lite 与 android-aarch64，不生成 darwin-* 与 offline-voice
@@ -462,7 +473,7 @@ test("[#21/#22] 打包脚本、许可审计与 Android 正式签名门禁全部 
   assert.doesNotMatch(macosSh, /audit-native-licenses\.ps1/);
   assert.match(macosSh, /check-sidecar-license-gate\.mjs"? --platform macos --require-complete/);
   assert.match(macosSh, /Unexpected unaudited voice sidecar found/);
-  const bashSyntax = spawnSync("bash", ["-n", "scripts/build-macos-installer.sh"], { cwd: REPO_ROOT, encoding: "utf8" });
+  const bashSyntax = spawnSync(bash, ["-n", "scripts/build-macos-installer.sh"], { cwd: REPO_ROOT, encoding: "utf8" });
   assert.equal(bashSyntax.status, 0, bashSyntax.stderr);
 
   const releaseYml = readRepo(".github/workflows/release.yml");
@@ -528,7 +539,7 @@ test("[#26/#21] release-macos.yml 先解析绑定目标标签与版本再 checko
     const outFile = join(tmp, "gh_output.txt");
     writeFileSync(outFile, "", "utf8");
     try {
-      const res = spawnSync("bash", ["-euo", "pipefail", "-c", resolver], {
+      const res = spawnSync(bash, ["-euo", "pipefail", "-c", resolver], {
         env: { ...process.env, GITHUB_OUTPUT: outFile, MOSS_TEST_SKIP_GH_LOOKUP: "1", REPO: "yjdaaa/moss", ...env },
         encoding: "utf8",
       });
@@ -628,7 +639,7 @@ test("release.yml 的发布说明生成器对超长 CHANGELOG 自动按行截断
         writeFileSync(join(work, "docs", "changelog", "0.3.md"), archived);
       }
       writeFileSync(join(work, "dist", "SHA256SUMS.txt"), "deadbeef  MOSS_0.3.12_x64-lite-setup.exe\n");
-      return spawnSync("python3", ["-", ver, tag, sidecarReady, repo], {
+      return spawnSync(python, ["-X", "utf8", "-", ver, tag, sidecarReady, repo], {
         cwd: work,
         input: pyCode,
         encoding: "utf8",

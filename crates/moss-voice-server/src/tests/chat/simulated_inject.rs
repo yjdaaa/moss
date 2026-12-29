@@ -1078,17 +1078,15 @@ fn vc1_bench_window_auto_closes_on_timeout_disconnect_disable_and_token_expiry()
         .open_bench_window_for_test(DEVICE, Duration::from_millis(120))
         .unwrap();
     assert_eq!(server.bench_windows().len(), 1);
-    wait_until("测试时间窗超时自动关闭", || {
+    // 活跃列表按时间过滤，窗口消失时关闭事件可能尚未写入。
+    wait_until("超时关窗并写事件", || {
         server.bench_windows().is_empty()
+            && server
+                .status()
+                .events
+                .iter()
+                .any(|e| e.text.contains("测试时间窗已关闭（到达最长时长）"))
     });
-    assert!(
-        server
-            .status()
-            .events
-            .iter()
-            .any(|e| e.text.contains("测试时间窗已关闭（到达最长时长）")),
-        "超时关闭应写事件"
-    );
 
     // B. 时间窗内跑完一轮真实音频后设备断开：自动关闭且不写长期记忆
     server.open_bench_window(DEVICE, 30).unwrap();

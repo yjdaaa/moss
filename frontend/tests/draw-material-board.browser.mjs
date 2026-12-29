@@ -475,11 +475,6 @@ try {
   console.log("✓ 画板材料板桌面端验收通过");
 
   // 11. 手机端真实触控验收（CDP Input.dispatchTouchEvent）：390×844、360×740、844×390
-  const touchTap = async (cdp, x, y) => {
-    const pt = [{ x: Math.round(x), y: Math.round(y), id: 1 }];
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: pt });
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-  };
   const touchDrag = async (cdp, x0, y0, x1, y1, steps = 8) => {
     await cdp.send("Input.dispatchTouchEvent", {
       type: "touchStart",
@@ -492,6 +487,8 @@ try {
         touchPoints: [{ x: Math.round(x0 + (x1 - x0) * t), y: Math.round(y0 + (y1 - y0) * t), id: 1 }],
       });
     }
+    // 手指在目标位置停稳再松开，避免浏览器将连续 move 当成惯性甩动。
+    await new Promise((resolve) => setTimeout(resolve, 150));
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   };
   const touchPinch = async (cdp, cx, cy, r0, r1, steps = 8) => {
@@ -633,9 +630,9 @@ try {
         assert.ok(wAfter > wBefore, `手机拖角把手应增大板子宽度: ${wBefore} -> ${wAfter}`);
 
         // 真实触摸锁住 -> 拖不动 -> 解锁
-        const lk = await mp.locator("#draw-board-lock-btn").boundingBox();
-        await touchTap(cdp, lk.x + lk.width / 2, lk.y + lk.height / 2);
-        await mp.waitForTimeout(80);
+        const lock = mp.locator("#draw-board-lock-btn");
+        await lock.tap();
+        await mp.locator('#draw-board-lock-btn[aria-pressed="true"]').waitFor();
         assert.equal(await mp.locator("#draw-material-board").getAttribute("data-locked"), "true");
         const bLocked = await mp.locator("#draw-material-board").boundingBox();
         const hLocked = await mp.locator("#draw-board-handle").boundingBox();
@@ -644,9 +641,8 @@ try {
         if (await mp.locator("#draw-panel-close").isVisible()) await mp.click("#draw-panel-close");
         const bAfterLocked = await mp.locator("#draw-material-board").boundingBox();
         assert.ok(Math.abs(bAfterLocked.x - bLocked.x) < 1 && Math.abs(bAfterLocked.y - bLocked.y) < 1, "手机锁住后触摸拖不动");
-        const lk2 = await mp.locator("#draw-board-lock-btn").boundingBox();
-        await touchTap(cdp, lk2.x + lk2.width / 2, lk2.y + lk2.height / 2);
-        await mp.waitForTimeout(80);
+        await lock.tap();
+        await mp.locator('#draw-board-lock-btn[aria-pressed="false"]').waitFor();
         assert.equal(await mp.locator("#draw-material-board").getAttribute("data-locked"), "false");
 
         // 双指缩放：验证缩放后板子与图案相对屏幕位置误差 ≤ 1 px

@@ -6,6 +6,22 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { translateChildScriptOutcome } from "../ai-test/runners.mjs";
+
+test("ui.e2e 识别 Node TAP 与 spec 摘要，失败或零样本不得通过", () => {
+  const translate = (stdout, childExitCode = 0) =>
+    translateChildScriptOutcome({ kind: "ui_e2e", stdout, childExitCode });
+  for (const prefix of ["#", "ℹ"]) {
+    const result = translate(`${prefix} pass 41\r\n${prefix} fail 0\r\n`);
+    assert.equal(result.status, "passed");
+    assert.equal(result.valid_samples, 41);
+    assert.equal(result.evidence, "simulated");
+    assert.equal(translate(`${prefix} pass 2\n${prefix} fail 1`).status, "failed");
+    assert.equal(translate(`${prefix} pass 2\n${prefix} fail 0`, 1).status, "failed");
+    assert.equal(translate(`${prefix} pass 0\n${prefix} fail 0`).status, "error");
+  }
+  assert.equal(translate("日志 # pass 10\nℹ pass 1 个用例").status, "error");
+});
 
 const unixOnly = { skip: process.platform === "win32", timeout: 10000 };
 
