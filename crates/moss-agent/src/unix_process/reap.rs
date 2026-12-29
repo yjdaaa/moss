@@ -229,7 +229,7 @@ impl ProcessTreeTracker {
         self.refresh_from(&all);
     }
 
-    fn refresh_from(&mut self, all: &[ProcInfo]) {
+    pub(super) fn refresh_from(&mut self, all: &[ProcInfo]) {
         if self.protected_pids.contains(&self.root_pid) || self.root_pid <= 1 {
             return;
         }
@@ -422,6 +422,60 @@ impl ProcessTreeTracker {
             }
             thread::sleep(KILL_POLL);
         }
+    }
+
+    /// macOS 主路径将责任查询发现的后代或看守刚启动的 CLI（含其独立进程组）提前登记进跟踪器，
+    /// 保证后代主动 disclaim 或看守被外部杀掉时仍能按父链/私有组追回。
+    #[cfg(target_os = "macos")]
+    pub(super) fn note_descendant(
+        &mut self,
+        pid: libc::pid_t,
+        start: ProcStart,
+        pgid: libc::pid_t,
+    ) {
+        if pid <= 1 || pid == self.root_pid || self.protected_pids.contains(&pid) {
+            return;
+        }
+        self.tracked.insert(pid, start);
+        if pgid == pid && !self.protected_pgids.contains(&pgid) {
+            self.private_groups.insert(pid, start);
+        }
+    }
+
+    /// 返回当前跟踪器中所有仍存活（非僵尸、启动时间一致）的后代及根进程组成员。
+    #[cfg(target_os = "macos")]
+    pub(super) fn collect_living_targets(&self, all: &[ProcInfo]) -> Vec<(libc::pid_t, ProcStart)> {
+        let by_pid: HashMap<libc::pid_t, &ProcInfo> = all.iter().map(|p| (p.pid, p)).collect();
+        let mut out = Vec::new();
+        for (&pid, &start) in &self.tracked {
+            if let Some(info) = by_pid.get(&pid)
+                && !info.is_zombie
+                && info.start == start
+                && !self.protected_pids.contains(&pid)
+            {
+                out.push((pid, start));
+            }
+        }
+        if !self.root_reaped {
+            for info in all {
+                if info.pgid == self.root_pgid
+                    && info.pid > 1
+                    && info.pid != self.root_pid
+                    && !self.protected_pids.contains(&info.pid)
+                    && !info.is_zombie
+                {
+                    out.push((info.pid, info.start));
+                }
+            }
+        }
+        out
+    }
+
+    /// macOS 主路径由看守清理完成并 `waitpid` 后标记已回收，避免 `Drop` 重复发信号。
+    #[cfg(target_os = "macos")]
+    pub(super) fn mark_all_reaped(&mut self) {
+        self.root_reaped = true;
+        self.all_reaped = true;
     }
 
     /// 后备回收：当 macOS 责任看守进程本身被外部杀掉时，沿用扫描方案回收尚未 `waitpid` 的看守进程组及可追溯后代。

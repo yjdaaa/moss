@@ -4,7 +4,7 @@
 //! - 复用当前非苹果主程序 `moss-desktop` 的隐藏看守入口 `--moss-agent-supervisor` 作为责任根，
 //!   避免 macOS 对 `/bin/sh` 等 Apple 平台二进制把第三方 CLI 提升为独立责任根；
 //! - 启动前核对 `(dev, ino)` 与独立版本标记握手，异常/替换/握手失败立即终止并显式退回扫描；
-//! - 清理顺序：`SIGSTOP` 看守 → 连续 3 次查空并按内核启动时间复核后 `SIGKILL` 全部存活后代 → 杀看守并 `waitpid`。
+//! - 运行期同步维护 `ProcessTreeTracker`，清理时以责任归属为主、扫描结果为并集，两边都连续 3 次查空才算完成。
 
 #[cfg(test)]
 use super::supervisor::TEST_SUPERVISOR_ENV;
@@ -16,7 +16,7 @@ use super::{
     spawn_posix::{
         DescendantReapStatus, ResponsibilityApi, SpawnAttr, SpawnFileActions, cstring_os,
         make_cloexec_pipe, open_devnull_cloexec, posix_spawn_file_actions_addchdir_np,
-        reap_responsible_descendants, reap_suspended_pid, relocate_above, set_nonblocking,
+        reap_responsible_and_tracked_union, reap_suspended_pid, relocate_above, set_nonblocking,
         set_nosigpipe, write_all_raw,
     },
     supervisor::{
@@ -42,7 +42,7 @@ const SAFE_MIN_FD: libc::c_int = 10;
 // 首次启动新签名的大体积可执行文件时 macOS AMFI 校验可能耗时 1～3 秒；热启动约 5 ms。
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_POLL_MS: libc::c_int = 20;
-const MAX_CONTROL_LINE_BYTES: usize = 64;
+const MAX_CONTROL_BUF_BYTES: usize = 256;
 
 #[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -63,6 +63,21 @@ pub(super) enum SupervisorOverride {
     PathMissing,
     #[cfg(test)]
     ExeIdentityMismatch,
+}
+
+/// 挂起看守的 RAII 兜底守卫：`posix_spawn` 一成功即建立，任何提前返回或 panic 都会立即终止并回收。
+struct SuspendedGuard(Option<libc::pid_t>);
+impl SuspendedGuard {
+    fn disarm(&mut self) -> libc::pid_t {
+        self.0.take().unwrap_or(0)
+    }
+}
+impl Drop for SuspendedGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.take() {
+            reap_suspended_pid(pid);
+        }
+    }
 }
 
 pub(super) struct SupervisedPipes {
@@ -96,8 +111,10 @@ pub(super) struct ResponsibleSupervisor {
     sup_pid: libc::pid_t,
     sup_start: Option<ProcStart>,
     protected_pids: HashSet<libc::pid_t>,
+    tracker: ProcessTreeTracker,
     exit_read: OwnedFd,
     exit_buf: Vec<u8>,
+    terminal_exit: Option<ExitPoll>,
     hold_write: Option<OwnedFd>,
     reaped: bool,
 }
@@ -113,6 +130,11 @@ impl ResponsibleSupervisor {
         self.hold_write.take();
     }
 
+    pub(super) fn refresh_tracker(&mut self) {
+        let _ = self.drain_control_lines();
+        self.tracker.refresh();
+    }
+
     fn drain_exit_pipe(&mut self) -> Result<bool, ProcessFailure> {
         let mut buf = [0u8; 64];
         loop {
@@ -125,9 +147,9 @@ impl ResponsibleSupervisor {
             };
             if n > 0 {
                 let take =
-                    (n as usize).min(MAX_CONTROL_LINE_BYTES.saturating_sub(self.exit_buf.len()));
+                    (n as usize).min(MAX_CONTROL_BUF_BYTES.saturating_sub(self.exit_buf.len()));
                 self.exit_buf.extend_from_slice(&buf[..take]);
-                if self.exit_buf.contains(&b'\n') {
+                if self.exit_buf.len() >= MAX_CONTROL_BUF_BYTES {
                     return Ok(false);
                 }
             } else if n == 0 {
@@ -145,24 +167,60 @@ impl ResponsibleSupervisor {
         }
     }
 
-    fn parse_status_line(&self) -> Option<ExitPoll> {
-        let pos = self.exit_buf.iter().position(|&b| b == b'\n')?;
-        let text = std::str::from_utf8(&self.exit_buf[..pos]).ok()?.trim();
-        if let Some(code) = text.strip_prefix("EXIT ") {
-            return code.trim().parse::<u32>().ok().map(ExitPoll::CliExited);
+    fn consume_control_lines(&mut self) {
+        while let Some(pos) = self.exit_buf.iter().position(|&b| b == b'\n') {
+            let raw = self.exit_buf.drain(..=pos).collect::<Vec<u8>>();
+            let Ok(text) = std::str::from_utf8(&raw[..raw.len().saturating_sub(1)]) else {
+                self.terminal_exit
+                    .get_or_insert(ExitPoll::SupervisorDiedExternally);
+                continue;
+            };
+            let line = text.trim();
+            if let Some(rest) = line.strip_prefix("CLI ") {
+                let mut parts = rest.split_whitespace();
+                if let (Some(pid), Some(sec), Some(sub)) =
+                    (parts.next(), parts.next(), parts.next())
+                    && let (Ok(pid), Ok(sec), Ok(sub)) = (
+                        pid.parse::<libc::pid_t>(),
+                        sec.parse::<i64>(),
+                        sub.parse::<i64>(),
+                    )
+                {
+                    self.tracker
+                        .note_descendant(pid, ProcStart { sec, sub }, pid);
+                }
+                continue;
+            }
+            if self.terminal_exit.is_some() {
+                continue;
+            }
+            self.terminal_exit = Some(if let Some(code) = line.strip_prefix("EXIT ") {
+                code.trim()
+                    .parse::<u32>()
+                    .map(ExitPoll::CliExited)
+                    .unwrap_or(ExitPoll::SupervisorDiedExternally)
+            } else if let Some(sig) = line.strip_prefix("SIG ") {
+                sig.trim()
+                    .parse::<u32>()
+                    .map(ExitPoll::CliSignaled)
+                    .unwrap_or(ExitPoll::SupervisorDiedExternally)
+            } else if line.starts_with("SPAWN_ERR ") {
+                ExitPoll::CliSpawnFailed
+            } else {
+                ExitPoll::SupervisorDiedExternally
+            });
         }
-        if let Some(sig) = text.strip_prefix("SIG ") {
-            return sig.trim().parse::<u32>().ok().map(ExitPoll::CliSignaled);
-        }
-        if text.starts_with("SPAWN_ERR ") {
-            return Some(ExitPoll::CliSpawnFailed);
-        }
-        Some(ExitPoll::SupervisorDiedExternally)
+    }
+
+    fn drain_control_lines(&mut self) -> Result<bool, ProcessFailure> {
+        let eof = self.drain_exit_pipe()?;
+        self.consume_control_lines();
+        Ok(eof)
     }
 
     pub(super) fn poll_exit(&mut self) -> Result<ExitPoll, ProcessFailure> {
-        let eof = self.drain_exit_pipe()?;
-        if let Some(status) = self.parse_status_line() {
+        let eof = self.drain_control_lines()?;
+        if let Some(status) = self.terminal_exit {
             return Ok(status);
         }
         if eof {
@@ -170,9 +228,9 @@ impl ResponsibleSupervisor {
         }
         match wait_exited_without_reaping(self.sup_pid, true) {
             Ok(true) => {
-                let _ = self.drain_exit_pipe();
+                let _ = self.drain_control_lines();
                 Ok(self
-                    .parse_status_line()
+                    .terminal_exit
                     .unwrap_or(ExitPoll::SupervisorDiedExternally))
             }
             Ok(false) => Ok(ExitPoll::Running),
@@ -217,9 +275,9 @@ impl ResponsibleSupervisor {
     }
 
     fn fallback_reap(&mut self) -> ReapOutcome {
+        let _ = self.drain_control_lines();
         self.hold_write.take();
-        let mut tracker = ProcessTreeTracker::new(self.sup_pid);
-        let reaped = tracker.reap_raw_pid();
+        let reaped = self.tracker.reap_raw_pid();
         self.reaped = true;
         ReapOutcome {
             children_reaped: reaped,
@@ -234,23 +292,36 @@ impl ResponsibleSupervisor {
                 used_fallback: false,
             };
         }
+        let _ = self.drain_control_lines();
         if !self.supervisor_matches_and_alive()
             || unsafe { libc::kill(self.sup_pid, libc::SIGSTOP) } != 0
         {
             return self.fallback_reap();
         }
-        let status = reap_responsible_descendants(
+        let sup_pid = self.sup_pid;
+        let sup_start = self.sup_start;
+        let protected = &self.protected_pids;
+        let status = reap_responsible_and_tracked_union(
             self.api.get_responsible,
-            self.sup_pid,
-            &self.protected_pids,
+            sup_pid,
+            protected,
+            &mut self.tracker,
             REAP_DEADLINE,
-            &|| self.supervisor_matches_and_alive(),
+            &|| {
+                if sup_pid <= 1 || protected.contains(&sup_pid) {
+                    return false;
+                }
+                process_info(sup_pid).is_some_and(|live| {
+                    !live.is_zombie && sup_start.is_none_or(|s| live.start == s)
+                })
+            },
         );
         if matches!(status, DescendantReapStatus::RootLost) {
             return self.fallback_reap();
         }
         let descendants_reaped = matches!(status, DescendantReapStatus::Clean);
         let sup_reaped = self.kill_and_wait_supervisor();
+        self.tracker.mark_all_reaped();
         self.reaped = true;
         ReapOutcome {
             children_reaped: descendants_reaped && sup_reaped,
@@ -537,6 +608,8 @@ pub(super) fn spawn_supervised(
     if spawn_rc != 0 || sup_pid <= 1 {
         return Ok(SpawnOutcome::Fallback);
     }
+    // posix_spawn 成功后立刻挂载 RAII 保护对象：后续任意提前返回或 panic 都会立刻清理挂起看守。
+    let mut suspended = SuspendedGuard(Some(sup_pid));
 
     let all = snapshot_all();
     let (protected_pids, _) = collect_protected_pids(&all);
@@ -552,21 +625,23 @@ pub(super) fn spawn_supervised(
         responsible
     };
     if responsible != sup_pid {
-        reap_suspended_pid(sup_pid);
         return Ok(SpawnOutcome::Fallback);
     }
     if cancel.load(Ordering::Acquire) || !alive(true) {
-        reap_suspended_pid(sup_pid);
         return Ok(SpawnOutcome::Cancelled);
     }
 
+    let tracker = ProcessTreeTracker::new(sup_pid);
+    let sup_pid = suspended.disarm();
     let mut supervisor = ResponsibleSupervisor {
         api,
         sup_pid,
         sup_start,
         protected_pids,
+        tracker,
         exit_read,
-        exit_buf: Vec::with_capacity(MAX_CONTROL_LINE_BYTES),
+        exit_buf: Vec::with_capacity(MAX_CONTROL_BUF_BYTES),
+        terminal_exit: None,
         hold_write: Some(hold_write),
         reaped: false,
     };

@@ -8,19 +8,26 @@
 //!   看守被外部杀掉时的后备与提示，以及无控制管道直接调用看守核心必非零退出。
 
 use super::{
-    FALLBACK_NOTICE, Finish, RunOptions,
-    reap::process_info,
+    FALLBACK_NOTICE, Finish, ProcessError, ProcessFailure, ProcessResult, RunOptions,
+    reap::{process_info, snapshot_all},
     responsible::{SpawnOutcome, SupervisorOverride, spawn_supervised},
     run_process, run_process_with_override,
-    supervisor::{SUPERVISOR_PROTOCOL_TAG, run_supervisor_core},
+    spawn_posix::ResponsibilityApi,
+    supervisor::{SUPERVISOR_PROTOCOL_TAG, TEST_SUPERVISOR_ENV},
 };
+use crate::{AgentError, Provider, runners::map_unix_process_outcome};
 use std::{
     collections::BTreeMap,
+    ffi::CString,
     io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Barrier, atomic::AtomicBool},
+    ptr,
+    sync::{
+        Arc, Barrier,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -688,8 +695,503 @@ fn supervisor_self_reaps_non_apple_descendants_when_hold_pipe_reaches_eof() {
 
 #[test]
 fn supervisor_core_refuses_to_run_without_valid_control_pipes() {
-    // 无有效 fd 8 / 9 管道时直接返回非零退出码 64，不能被当成通用启动器。
-    assert_eq!(run_supervisor_core(), 64);
+    // 改在独立子进程中调用看守核心，避免污染测试进程自身的信号处理配置。
+    let status = Command::new(self_executable())
+        .args([
+            "--exact",
+            "unix_process::responsible::macos_supervisor_test_entry",
+            "--nocapture",
+        ])
+        .env(TEST_SUPERVISOR_ENV, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(
+        status.code(),
+        Some(64),
+        "无有效控制管道时看守子进程必须返回 64"
+    );
+}
+
+/// 夹具：在 CLI 内用 `posix_spawn` + `responsibility_spawnattrs_setdisclaim(1)` 主动脱离归属拉起 `node`
+/// （或回退非苹果二进制），验证责任查询与 ProcessTreeTracker 并集仍将其完全回收。
+#[test]
+fn disclaimed_descendant_cli_fixture() {
+    let Ok(mode) = std::env::var("NV13_PROCESS_FIXTURE") else {
+        return;
+    };
+    if !mode.starts_with("disclaim_") {
+        return;
+    }
+    let cwd = std::env::current_dir().unwrap();
+    let target = std::env::var("NV13_FIXTURE_MARKER").unwrap_or_default();
+    let api = ResponsibilityApi::resolve().expect("macOS responsibility API");
+    let sup_pid = unsafe { libc::getppid() };
+
+    let mut attr: libc::posix_spawnattr_t = ptr::null_mut();
+    assert_eq!(unsafe { libc::posix_spawnattr_init(&mut attr) }, 0);
+    assert_eq!(unsafe { (api.set_disclaim)(&mut attr, 1) }, 0);
+
+    let (exe_c, argv_c) = if !target.is_empty() && Path::new(&target).is_file() {
+        let exe = CString::new(target.as_str()).unwrap();
+        let js = r#"const fs=require("fs");fs.writeFileSync("child.pid",String(process.pid));let n=0;const t=setInterval(()=>{fs.appendFileSync("ticks","x\n");if(++n>=160){clearInterval(t);process.exit(0);}},50);"#;
+        (
+            exe.clone(),
+            vec![exe, CString::new("-e").unwrap(), CString::new(js).unwrap()],
+        )
+    } else {
+        let exe = CString::new(self_executable().to_str().unwrap()).unwrap();
+        (
+            exe.clone(),
+            vec![
+                exe,
+                CString::new("--exact").unwrap(),
+                CString::new("unix_process::responsible_tests::non_apple_bg_worker").unwrap(),
+                CString::new("--nocapture").unwrap(),
+            ],
+        )
+    };
+    let mut argv_ptrs: Vec<*mut libc::c_char> = argv_c
+        .iter()
+        .map(|s| s.as_ptr() as *mut libc::c_char)
+        .collect();
+    argv_ptrs.push(ptr::null_mut());
+
+    let mut env_c = vec![
+        CString::new("PATH=/usr/bin:/bin").unwrap(),
+        CString::new("NV13_PROCESS_FIXTURE=non_apple_bg").unwrap(),
+    ];
+    if let Ok(tmp) = std::env::var("TMPDIR") {
+        env_c.push(CString::new(format!("TMPDIR={tmp}")).unwrap());
+    }
+    let mut env_ptrs: Vec<*mut libc::c_char> = env_c
+        .iter()
+        .map(|s| s.as_ptr() as *mut libc::c_char)
+        .collect();
+    env_ptrs.push(ptr::null_mut());
+
+    let mut child_pid: libc::pid_t = 0;
+    let rc = unsafe {
+        libc::posix_spawn(
+            &mut child_pid,
+            exe_c.as_ptr(),
+            ptr::null(),
+            &attr,
+            argv_ptrs.as_ptr(),
+            env_ptrs.as_ptr(),
+        )
+    };
+    unsafe {
+        let _ = libc::posix_spawnattr_destroy(&mut attr);
+    }
+    assert_eq!(rc, 0, "posix_spawn disclaimed child failed: {rc}");
+    let child_resp = unsafe { (api.get_responsible)(child_pid) };
+    std::fs::write(
+        cwd.join("disclaim.info"),
+        format!("sup={sup_pid} child={child_pid} resp={child_resp}"),
+    )
+    .unwrap();
+
+    let wait = Instant::now();
+    while wait.elapsed() < Duration::from_secs(5) && !cwd.join("child.pid").exists() {
+        thread::sleep(Duration::from_millis(10));
+    }
+    // 给父侧 30ms 轮询窗口观测到这个主动 disclaim 的后代。
+    thread::sleep(Duration::from_millis(90));
+    std::fs::write(cwd.join("ready"), b"1").unwrap();
+    if mode == "disclaim_zero" {
+        unsafe { libc::_exit(0) };
+    }
+    thread::sleep(Duration::from_secs(8));
+}
+
+#[test]
+fn disclaimed_node_descendant_is_reaped_by_union_tracker() {
+    let node_str = find_signed_node()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    for (mode, exit_case) in [
+        ("disclaim_cancel", ExitCase::Cancel),
+        ("disclaim_timeout", ExitCase::Timeout),
+        ("disclaim_zero", ExitCase::NormalZero),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let ready = cwd.join("ready");
+        let mut env = base_env(cwd);
+        env.insert("NV13_PROCESS_FIXTURE".into(), mode.into());
+        if !node_str.is_empty() {
+            env.insert("NV13_FIXTURE_MARKER".into(), node_str.clone());
+        }
+        let res = run_process(
+            &self_executable(),
+            &[
+                "--exact".into(),
+                "unix_process::responsible_tests::disclaimed_descendant_cli_fixture".into(),
+                "--nocapture".into(),
+            ],
+            cwd,
+            &env,
+            b"",
+            &|_| !matches!(exit_case, ExitCase::Cancel) || !ready.exists(),
+            &AtomicBool::new(false),
+            if matches!(exit_case, ExitCase::Timeout) {
+                Duration::from_millis(900)
+            } else {
+                Duration::from_secs(10)
+            },
+            RunOptions::default(),
+        )
+        .unwrap();
+        assert!(ready.exists(), "{mode}: {res:?}");
+        assert!(res.children_reaped && !res.pipe_timed_out && res.fallback_notice.is_none());
+        let info = std::fs::read_to_string(cwd.join("disclaim.info")).unwrap();
+        let mut vals = info
+            .split_whitespace()
+            .filter_map(|kv| kv.split_once('='))
+            .collect::<BTreeMap<_, _>>();
+        let sup = vals.remove("sup").unwrap();
+        let child = vals.remove("child").unwrap();
+        let resp = vals.remove("resp").unwrap();
+        assert_eq!(resp, child, "{mode}: 子进程应真正脱离归属 ({info})");
+        assert_ne!(resp, sup, "{mode}: 子进程归属应不同于看守 ({info})");
+
+        let pid: libc::pid_t = std::fs::read_to_string(cwd.join("child.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            process_info(pid).is_none_or(|p| p.is_zombie),
+            "{mode}: 主动 setdisclaim 脱离的后代 {pid} 必须由并集跟踪回收"
+        );
+        let ticks_before = std::fs::read(cwd.join("ticks")).unwrap_or_default();
+        thread::sleep(Duration::from_millis(120));
+        assert_eq!(
+            ticks_before,
+            std::fs::read(cwd.join("ticks")).unwrap_or_default(),
+            "{mode}: 主动 disclaim 后代回收后仍在写入"
+        );
+    }
+}
+
+/// 夹具：模拟中间父进程把看守 SIGSTOP 后在清理途中被 SIGKILL 杀死，验证看守忽略 SIGHUP 并完成清理。
+#[test]
+fn sigstop_parent_crash_helper() {
+    if std::env::var("NV13_PROCESS_FIXTURE").ok().as_deref() != Some("sigstop_parent_crash") {
+        return;
+    }
+    let cwd = std::env::current_dir().unwrap();
+    let mut env = base_env(&cwd);
+    env.insert("NV13_PROCESS_FIXTURE".into(), "non_apple_zsh_cancel".into());
+    let cancel = AtomicBool::new(false);
+    let SpawnOutcome::Spawned(sup, _pipes) = spawn_supervised(
+        &self_executable(),
+        &[
+            "--exact".into(),
+            "unix_process::responsible_tests::non_apple_cli_fixture".into(),
+            "--nocapture".into(),
+        ],
+        &cwd,
+        &env,
+        &|_| true,
+        &cancel,
+        &SupervisorOverride::Default,
+    )
+    .unwrap() else {
+        panic!("expected spawned supervisor");
+    };
+    let sup_pid = sup.sup_pid();
+    let wait = Instant::now();
+    while wait.elapsed() < Duration::from_secs(5) && !cwd.join("ready").exists() {
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(cwd.join("ready").exists());
+    // 冻结看守，模拟 MOSS 正在 reap() 清理途中突然崩溃被 SIGKILL。
+    assert_eq!(unsafe { libc::kill(sup_pid, libc::SIGSTOP) }, 0);
+    std::fs::write(cwd.join("sup.pid"), sup_pid.to_string()).unwrap();
+    std::fs::write(cwd.join("stopped"), b"1").unwrap();
+    // 保持 hold_write 打开并阻塞，等待外层测试 SIGKILL 本中间父进程。
+    std::mem::forget(sup);
+    thread::sleep(Duration::from_secs(20));
+}
+
+#[test]
+fn supervisor_survives_sighup_when_parent_killed_during_sigstop_and_reaps_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let mut mid = Command::new(self_executable())
+        .args([
+            "--exact",
+            "unix_process::responsible_tests::sigstop_parent_crash_helper",
+            "--nocapture",
+        ])
+        .current_dir(cwd)
+        .env("NV13_PROCESS_FIXTURE", "sigstop_parent_crash")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let wait = Instant::now();
+    while wait.elapsed() < Duration::from_secs(8) && !cwd.join("stopped").exists() {
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        cwd.join("stopped").exists(),
+        "中间父进程未到达 SIGSTOP 阶段"
+    );
+    let sup_pid: libc::pid_t = std::fs::read_to_string(cwd.join("sup.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let bg_pid: libc::pid_t = std::fs::read_to_string(cwd.join("child.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(process_info(sup_pid).is_some_and(|p| !p.is_zombie));
+    assert!(process_info(bg_pid).is_some_and(|p| !p.is_zombie));
+
+    // 直接 SIGKILL 中间父进程：内核会向孤儿停止进程组中的看守发 SIGHUP+SIGCONT 并关闭 fd 9。
+    let _ = mid.kill();
+    let _ = mid.wait();
+
+    let wait_reap = Instant::now();
+    while wait_reap.elapsed() < Duration::from_secs(5)
+        && (process_info(sup_pid).is_some_and(|p| !p.is_zombie)
+            || process_info(bg_pid).is_some_and(|p| !p.is_zombie))
+    {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        process_info(sup_pid).is_none_or(|p| p.is_zombie),
+        "看守 {sup_pid} 应在清理完成后退出"
+    );
+    assert!(
+        process_info(bg_pid).is_none_or(|p| p.is_zombie),
+        "SIGSTOP 期间父进程被杀后，看守必须忽略 SIGHUP 并把后台非苹果进程 {bg_pid} 清理干净"
+    );
+    let ticks_before = std::fs::read(cwd.join("ticks")).unwrap_or_default();
+    thread::sleep(Duration::from_millis(120));
+    assert_eq!(
+        ticks_before,
+        std::fs::read(cwd.join("ticks")).unwrap_or_default()
+    );
+}
+
+/// 夹具：CLI 后台起非苹果进程后执行 `kill(0, SIGTERM)`，验证 CLI 单独进程组不会误杀看守。
+#[test]
+fn cli_kill_zero_fixture() {
+    if std::env::var("NV13_PROCESS_FIXTURE").ok().as_deref() != Some("kill_zero_sigterm") {
+        return;
+    }
+    let cwd = std::env::current_dir().unwrap();
+    let self_exe = self_executable();
+    let bg_cmd = format!(
+        "NV13_PROCESS_FIXTURE=non_apple_bg {} --exact unix_process::responsible_tests::non_apple_bg_worker --nocapture >/dev/null 2>&1 &",
+        shell_single_quote(&self_exe.display().to_string()),
+    );
+    assert!(
+        Command::new("/bin/zsh")
+            .args(["-c", &bg_cmd])
+            .current_dir(&cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let wait = Instant::now();
+    while wait.elapsed() < Duration::from_secs(5) && !cwd.join("child.pid").exists() {
+        thread::sleep(Duration::from_millis(10));
+    }
+    unsafe {
+        let _ = libc::kill(0, libc::SIGTERM);
+    }
+    thread::sleep(Duration::from_secs(2));
+}
+
+#[test]
+fn cli_kill_zero_sigterm_keeps_supervisor_alive_and_reaps_background() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let mut env = base_env(cwd);
+    env.insert("NV13_PROCESS_FIXTURE".into(), "kill_zero_sigterm".into());
+    let res = run_process(
+        &self_executable(),
+        &[
+            "--exact".into(),
+            "unix_process::responsible_tests::cli_kill_zero_fixture".into(),
+            "--nocapture".into(),
+        ],
+        cwd,
+        &env,
+        b"",
+        &|_| true,
+        &AtomicBool::new(false),
+        Duration::from_secs(10),
+        RunOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(res.finish, Finish::ExitFailure(128 + 15), "{res:?}");
+    assert_eq!(
+        res.fallback_notice, None,
+        "CLI 执行 kill(0, SIGTERM) 时看守必须存活且不触发后备"
+    );
+    assert!(res.children_reaped && !res.pipe_timed_out);
+    let pid: libc::pid_t = std::fs::read_to_string(cwd.join("child.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        process_info(pid).is_none_or(|p| p.is_zombie),
+        "后台进程 {pid} 必须被看守清理干净"
+    );
+}
+
+/// 夹具：在独立单线程子进程里验证第二次 `alive` 检查 panic 后不残留任何挂起看守，
+/// 避免 `cargo test` 同进程并行测试线程的子进程干扰 `ppid == self_pid` 断言。
+#[test]
+fn panic_in_second_alive_check_helper() {
+    if std::env::var("NV13_PROCESS_FIXTURE").ok().as_deref() != Some("panic_second_alive") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let self_pid = unsafe { libc::getpid() };
+
+    let calls = AtomicUsize::new(0);
+    let cancel = AtomicBool::new(false);
+    let env = base_env(cwd);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = spawn_supervised(
+            Path::new("/bin/sh"),
+            &["-c".into(), "true".into()],
+            cwd,
+            &env,
+            &|_| {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                if n == 1 {
+                    panic!("simulated panic in second alive check");
+                }
+                true
+            },
+            &cancel,
+            &SupervisorOverride::Default,
+        );
+    }));
+    assert!(caught.is_err(), "第二次 alive 检查必须触发预期 panic");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    let leaked: Vec<_> = snapshot_all()
+        .into_iter()
+        .filter(|p| p.ppid == self_pid)
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "第二次 alive 检查 panic 后绝不能残留挂起或僵尸看守进程: {leaked:?}"
+    );
+}
+
+#[test]
+fn panic_in_second_alive_check_leaves_no_suspended_supervisor() {
+    let out = Command::new(self_executable())
+        .args([
+            "--exact",
+            "unix_process::responsible_tests::panic_in_second_alive_check_helper",
+            "--nocapture",
+        ])
+        .env("NV13_PROCESS_FIXTURE", "panic_second_alive")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "panic 守卫子进程失败: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn auto_downgrade_and_error_paths_preserve_fallback_notice_in_runner() {
+    // 1. 真实执行：自动档握手后 CLI 报告降级并杀死看守，任务记录仍包含后备提示。
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let script = r#"read -r init
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"moss-init"}}'
+read -r mode
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"moss-auto","response":{"mode":"auto"}}}'
+read -r prompt || exit 1
+echo '{"type":"system","permissionMode":"default"}'
+kill -9 $PPID
+sleep 2"#;
+    let outcome = run_process(
+        Path::new("/bin/sh"),
+        &["-c".into(), script.into()],
+        cwd,
+        &base_env(cwd),
+        b"task",
+        &|_| true,
+        &AtomicBool::new(false),
+        Duration::from_secs(6),
+        RunOptions {
+            auto: true,
+            ..Default::default()
+        },
+    );
+    let mapped = map_unix_process_outcome(Provider::ClaudeCode, outcome);
+    let Err((err_kind, detail)) = mapped else {
+        panic!("expected AutoUnavailable error");
+    };
+    assert_eq!(err_kind, AgentError::AutoUnavailable);
+    assert!(
+        detail.contains(FALLBACK_NOTICE),
+        "自动档降级且看守被杀时记录必须保留后备提示，实际: {detail:?}"
+    );
+
+    // 2. 启动失败 / 等待失败 / 管道失败等错误路径在走过后备时同样保留后备提示。
+    for failure in [
+        ProcessFailure::StartFailed,
+        ProcessFailure::WaitFailed,
+        ProcessFailure::PipeFailed,
+        ProcessFailure::ReadFailed,
+    ] {
+        let Err((kind, msg)) = map_unix_process_outcome(
+            Provider::ClaudeCode,
+            Err(ProcessError {
+                failure,
+                fallback_notice: Some(FALLBACK_NOTICE),
+            }),
+        ) else {
+            panic!("expected Err");
+        };
+        assert_eq!(kind, AgentError::RunFailed);
+        assert!(msg.contains(FALLBACK_NOTICE), "{failure:?}: {msg:?}");
+    }
+
+    // 3. 未走后备的纯自动档拒绝仍保持空输出。
+    let Err((kind, msg)) = map_unix_process_outcome(
+        Provider::ClaudeCode,
+        Ok(ProcessResult {
+            finish: Finish::AutoUnavailable,
+            output: String::new(),
+            truncated: false,
+            children_reaped: true,
+            pipe_timed_out: false,
+            fallback_notice: None,
+        }),
+    ) else {
+        panic!("expected AutoUnavailable");
+    };
+    assert_eq!(kind, AgentError::AutoUnavailable);
+    assert!(msg.is_empty());
 }
 
 #[test]

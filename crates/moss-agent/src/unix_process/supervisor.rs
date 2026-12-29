@@ -1,14 +1,17 @@
 //! macOS 隐藏看守入口（Scheme A）：由 `moss-desktop` 在 `main()` 首行进入，
-//! 不初始化 Tauri、日志、数据库、单实例锁或配置；仅做控制管道校验、版本标记握手、
-//! `posix_spawn` 启动目标 CLI、回传真实退出/信号状态并在 fd 9 保持存活至清理完成。
+//! 不初始化 Tauri、日志、数据库、单实例锁或配置；仅做控制管道校验、父进程同可执行文件 `(dev, ino)`
+//! 与启动时间核对、版本标记握手、`posix_spawn` 独立进程组启动目标 CLI、回传真实退出/信号状态，
+//! 并在 fd 9 保持存活至清理完成（忽略 SIGHUP，MOSS 崩溃或退出时主动按责任归属与父链并集回收后代）。
 
 use super::{
-    reap::{collect_protected_pids, snapshot_all},
+    reap::{ProcInfo, ProcStart, collect_protected_pids, process_info, snapshot_all},
     spawn_posix::{
-        ResponsibilityApi, SpawnAttr, SpawnFileActions, reap_responsible_descendants, write_all_raw,
+        ResponsibilityApi, SpawnAttr, SpawnFileActions, reap_suspended_pid,
+        signal_verified_targets, write_all_raw,
     },
 };
 use std::{
+    collections::{HashMap, HashSet},
     ffi::{CString, OsStr},
     io,
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
@@ -35,6 +38,7 @@ const SPEC_MAGIC: [u8; 4] = *b"MSUP";
 const MAX_SPEC_BYTES: usize = 64 * 1024;
 const MAX_SPEC_ARGC: usize = 65; // executable + up to 64 args
 const SELF_REAP_DEADLINE: Duration = Duration::from_secs(3);
+const EMPTY_SCANS_REQUIRED: u8 = 3;
 
 #[cfg(test)]
 pub(super) const TEST_SUPERVISOR_ENV: &str = "MOSS_AGENT_SUPERVISOR_TEST";
@@ -93,6 +97,64 @@ pub fn maybe_run_macos_supervisor_and_exit() {
     let code = run_supervisor_core();
     // SAFETY: terminates immediately without running GUI/atexit handlers.
     unsafe { libc::_exit(code) };
+}
+
+struct VerifiedParent {
+    ppid: libc::pid_t,
+    start: ProcStart,
+}
+
+fn pid_exec_path(pid: libc::pid_t) -> Option<PathBuf> {
+    if pid <= 1 {
+        return None;
+    }
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: proc_pidpath fills buf with NUL-terminated kernel vnode path and returns byte count.
+    let rc = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if rc <= 0 || (rc as usize) >= buf.len() {
+        return None;
+    }
+    buf.truncate(rc as usize);
+    Some(PathBuf::from(OsStr::from_bytes(&buf)))
+}
+
+/// 握手前核对父进程与自身来自同一可执行文件 `(dev, ino)`，且父进程启动时间在核对前后未变；
+/// 提高无关程序借 MOSS 隐藏入口执行命令的门槛（不依赖易复制的口令或环境变量）。
+fn verify_parent_same_exe() -> Option<VerifiedParent> {
+    let self_pid = unsafe { libc::getpid() };
+    let ppid = unsafe { libc::getppid() };
+    if ppid <= 1 || ppid == self_pid {
+        return None;
+    }
+    let before = process_info(ppid)?;
+    if before.is_zombie {
+        return None;
+    }
+    let parent_path = pid_exec_path(ppid)?;
+    let self_path = pid_exec_path(self_pid)?;
+    let parent_id = read_exe_identity(&parent_path)?;
+    let self_id = read_exe_identity(&self_path)?;
+    if parent_id.dev != self_id.dev || parent_id.ino != self_id.ino {
+        return None;
+    }
+    if unsafe { libc::getppid() } != ppid {
+        return None;
+    }
+    let after = process_info(ppid)?;
+    if after.is_zombie || after.start != before.start {
+        return None;
+    }
+    Some(VerifiedParent {
+        ppid,
+        start: before.start,
+    })
+}
+
+fn parent_still_verified(parent: &VerifiedParent) -> bool {
+    let ppid = unsafe { libc::getppid() };
+    ppid == parent.ppid
+        && process_info(parent.ppid)
+            .is_some_and(|live| !live.is_zombie && live.start == parent.start)
 }
 
 pub(super) fn encode_launch_spec(executable: &Path, args: &[String]) -> Option<Vec<u8>> {
@@ -200,31 +262,130 @@ fn close_cli_stdio_fds() {
     }
 }
 
-/// 当 MOSS 意外退出或崩溃（fd 9 出现 EOF）时，由看守主动按自身责任根回收全部存活后代，
-/// 保证不会留下比原扫描方案更多的孤儿进程。
-fn self_reap_on_parent_death(cli_pid: Option<libc::pid_t>) {
-    let self_pid = unsafe { libc::getpid() };
-    let all = snapshot_all();
-    let (protected_pids, _) = collect_protected_pids(&all);
-    if let Some(pid) = cli_pid
+fn collect_self_reap_union(
+    all: &[ProcInfo],
+    self_pid: libc::pid_t,
+    cli_pid: Option<(libc::pid_t, Option<ProcStart>)>,
+    protected_pids: &HashSet<libc::pid_t>,
+    api: Option<ResponsibilityApi>,
+    known: &mut HashMap<libc::pid_t, ProcStart>,
+    private_groups: &mut HashMap<libc::pid_t, ProcStart>,
+    protected_pgids: &HashSet<libc::pid_t>,
+) -> HashMap<libc::pid_t, ProcStart> {
+    let by_pid: HashMap<libc::pid_t, &ProcInfo> = all.iter().map(|p| (p.pid, p)).collect();
+    known.retain(|pid, start| by_pid.get(pid).is_some_and(|info| info.start == *start));
+    let occupied: HashSet<_> = all.iter().map(|p| p.pgid).collect();
+    private_groups.retain(|group, birth| {
+        occupied.contains(group)
+            && by_pid
+                .get(group)
+                .is_none_or(|leader| leader.start == *birth && leader.pgid == *group)
+    });
+    if let Some((pid, Some(start))) = cli_pid
         && pid > 1
-        && pid != self_pid
         && !protected_pids.contains(&pid)
     {
-        unsafe {
-            let _ = libc::kill(pid, libc::SIGKILL);
+        if by_pid.get(&pid).is_some_and(|info| info.start == start) {
+            known.insert(pid, start);
+        }
+        if !protected_pgids.contains(&pid) && occupied.contains(&pid) {
+            private_groups.entry(pid).or_insert(start);
         }
     }
-    if let Some(api) = ResponsibilityApi::resolve() {
-        let _ = reap_responsible_descendants(
-            api.get_responsible,
-            self_pid,
-            &protected_pids,
-            SELF_REAP_DEADLINE,
-            &|| true,
-        );
+    if let Some(api) = api {
+        for info in all {
+            if info.pid <= 1
+                || info.pid == self_pid
+                || protected_pids.contains(&info.pid)
+                || info.is_zombie
+            {
+                continue;
+            }
+            if unsafe { (api.get_responsible)(info.pid) } == self_pid {
+                known.insert(info.pid, info.start);
+                if info.pid == info.pgid && !protected_pgids.contains(&info.pgid) {
+                    private_groups.insert(info.pid, info.start);
+                }
+            }
+        }
     }
-    if let Some(pid) = cli_pid
+    loop {
+        let mut added = false;
+        for info in all {
+            if info.pid <= 1
+                || info.pid == self_pid
+                || protected_pids.contains(&info.pid)
+                || known.contains_key(&info.pid)
+            {
+                continue;
+            }
+            let matched = info.ppid == self_pid
+                || known.contains_key(&info.ppid)
+                || private_groups.contains_key(&info.pgid);
+            if matched {
+                known.insert(info.pid, info.start);
+                if info.pid == info.pgid && !protected_pgids.contains(&info.pgid) {
+                    private_groups.insert(info.pid, info.start);
+                }
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    let mut targets = HashMap::new();
+    for (&pid, &start) in known.iter() {
+        if by_pid
+            .get(&pid)
+            .is_some_and(|info| !info.is_zombie && info.start == start)
+        {
+            targets.insert(pid, start);
+        }
+    }
+    targets
+}
+
+/// 当 MOSS 意外退出或崩溃（含清理期被 SIGSTOP 后收到 SIGHUP+SIGCONT 与 fd 9 EOF）时，
+/// 由看守主动按“责任归属 + 父链/私有组”并集回收全部存活后代，保证不残留孤儿进程。
+fn self_reap_on_parent_death(cli_pid: Option<(libc::pid_t, Option<ProcStart>)>) {
+    let self_pid = unsafe { libc::getpid() };
+    let initial = snapshot_all();
+    let (protected_pids, protected_pgids) = collect_protected_pids(&initial);
+    let api = ResponsibilityApi::resolve();
+    let mut known = HashMap::new();
+    let mut private_groups = HashMap::new();
+    let started = Instant::now();
+    let mut empty = 0u8;
+    loop {
+        let all = snapshot_all();
+        let targets = collect_self_reap_union(
+            &all,
+            self_pid,
+            cli_pid,
+            &protected_pids,
+            api,
+            &mut known,
+            &mut private_groups,
+            &protected_pgids,
+        );
+        if targets.is_empty() {
+            empty += 1;
+            if empty >= EMPTY_SCANS_REQUIRED {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        } else {
+            empty = 0;
+            signal_verified_targets(&targets, &protected_pids, libc::SIGSTOP);
+            signal_verified_targets(&targets, &protected_pids, libc::SIGKILL);
+            if started.elapsed() >= SELF_REAP_DEADLINE {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    if let Some((pid, _)) = cli_pid
         && pid > 1
     {
         let mut status: libc::c_int = 0;
@@ -251,17 +412,24 @@ fn block_until_hold_eof() {
     }
 }
 
-fn spawn_cli_posix(argv_c: &[CString]) -> Result<libc::pid_t, libc::c_int> {
+/// 以独立进程组（`POSIX_SPAWN_SETPGROUP`, `pgroup=0`）挂起创建 CLI，
+/// 恢复 `SIGPIPE`/`SIGHUP` 为默认处理，CLI 侧自动关闭 fd 5~9。
+fn spawn_cli_posix_suspended(argv_c: &[CString]) -> Result<libc::pid_t, libc::c_int> {
     let mut attr = SpawnAttr::new().map_err(|_| libc::ENOMEM)?;
     let mut actions = SpawnFileActions::new().map_err(|_| libc::ENOMEM)?;
-    let flags = (libc::POSIX_SPAWN_CLOEXEC_DEFAULT | libc::POSIX_SPAWN_SETSIGDEF) as libc::c_short;
+    let flags = (libc::POSIX_SPAWN_SETPGROUP
+        | libc::POSIX_SPAWN_CLOEXEC_DEFAULT
+        | libc::POSIX_SPAWN_START_SUSPENDED
+        | libc::POSIX_SPAWN_SETSIGDEF) as libc::c_short;
     let mut sigdef: libc::sigset_t = 0;
     unsafe {
         libc::sigemptyset(&mut sigdef);
         libc::sigaddset(&mut sigdef, libc::SIGPIPE);
+        libc::sigaddset(&mut sigdef, libc::SIGHUP);
     }
     let setup_ok = unsafe {
         libc::posix_spawnattr_setflags(&mut attr.0, flags) == 0
+            && libc::posix_spawnattr_setpgroup(&mut attr.0, 0) == 0
             && libc::posix_spawnattr_setsigdefault(&mut attr.0, &sigdef) == 0
             && libc::posix_spawn_file_actions_adddup2(
                 &mut actions.0,
@@ -410,8 +578,11 @@ fn wait_cli_or_parent_eof(cli_pid: libc::pid_t) -> WaitOutcome {
 
 /// 看守核心逻辑：生产 `moss-desktop` 隐藏入口与单测二进制内置入口共用同一份实现。
 pub(super) fn run_supervisor_core() -> libc::c_int {
+    // 忽略 SIGPIPE 与 SIGHUP：前者防止父进程先退时写 fd 8 异常终止，后者防止 MOSS 在看守处于
+    // SIGSTOP 状态时崩溃导致内核发送孤儿停止组 SIGHUP 直接杀死看守而跳过后代清理。
     unsafe {
         let _ = libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+        let _ = libc::signal(libc::SIGHUP, libc::SIG_IGN);
     }
     if !is_pipe_fd(EXIT_CODE_FD)
         || !is_pipe_fd(HOLD_OPEN_FD)
@@ -421,18 +592,43 @@ pub(super) fn run_supervisor_core() -> libc::c_int {
     {
         return 64;
     }
+    let Some(parent) = verify_parent_same_exe() else {
+        close_cli_stdio_fds();
+        return 68;
+    };
     if !write_all_raw(EXIT_CODE_FD, HANDSHAKE_READY_LINE.as_bytes()) {
+        close_cli_stdio_fds();
         return 66;
     }
     let Some(argv_c) = read_launch_spec(HOLD_OPEN_FD) else {
         close_cli_stdio_fds();
         return 67;
     };
+    if !parent_still_verified(&parent) {
+        close_cli_stdio_fds();
+        return 69;
+    }
 
-    let cli_pid = match spawn_cli_posix(&argv_c) {
+    let (cli_pid, cli_start) = match spawn_cli_posix_suspended(&argv_c) {
         Ok(pid) => {
             close_cli_stdio_fds();
-            pid
+            let start = process_info(pid).map(|p| p.start);
+            if let Some(st) = start {
+                let msg = format!("CLI {} {} {}\n", pid, st.sec, st.sub);
+                let _ = write_all_raw(EXIT_CODE_FD, msg.as_bytes());
+            }
+            if !parent_still_verified(&parent) {
+                reap_suspended_pid(pid);
+                return 69;
+            }
+            if unsafe { libc::kill(pid, libc::SIGCONT) } != 0 {
+                reap_suspended_pid(pid);
+                let msg = format!("SPAWN_ERR {}\n", libc::EIO);
+                let _ = write_all_raw(EXIT_CODE_FD, msg.as_bytes());
+                block_until_hold_eof();
+                return 0;
+            }
+            (pid, start)
         }
         Err(errno) => {
             close_cli_stdio_fds();
@@ -445,7 +641,7 @@ pub(super) fn run_supervisor_core() -> libc::c_int {
 
     match wait_cli_or_parent_eof(cli_pid) {
         WaitOutcome::ParentDied => {
-            self_reap_on_parent_death(Some(cli_pid));
+            self_reap_on_parent_death(Some((cli_pid, cli_start)));
             1
         }
         WaitOutcome::CliExited(status) => {
@@ -459,7 +655,7 @@ pub(super) fn run_supervisor_core() -> libc::c_int {
             if write_all_raw(EXIT_CODE_FD, line.as_bytes()) {
                 block_until_hold_eof();
             }
-            self_reap_on_parent_death(None);
+            self_reap_on_parent_death(Some((cli_pid, cli_start)));
             0
         }
     }

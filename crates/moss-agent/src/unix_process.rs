@@ -55,6 +55,7 @@ use std::{
 const POLL_INTERVAL: Duration = Duration::from_millis(30);
 const REAP_DEADLINE: Duration = Duration::from_secs(5);
 const DRAIN_AFTER_EXIT_TIMEOUT: Duration = Duration::from_secs(1);
+#[cfg(target_os = "macos")]
 pub(super) const FALLBACK_NOTICE: &str = "个别后台命令可能停不掉";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +88,27 @@ pub(super) enum ProcessFailure {
     PipeFailed,
     WaitFailed,
     ReadFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ProcessError {
+    pub failure: ProcessFailure,
+    pub fallback_notice: Option<&'static str>,
+}
+
+impl ProcessError {
+    fn plain(failure: ProcessFailure) -> Self {
+        Self {
+            failure,
+            fallback_notice: None,
+        }
+    }
+    fn with_notice(failure: ProcessFailure, fallback_notice: Option<&'static str>) -> Self {
+        Self {
+            failure,
+            fallback_notice,
+        }
+    }
 }
 
 pub(super) fn validate_environment(env: &BTreeMap<String, String>) -> Result<(), ProcessFailure> {
@@ -201,6 +223,7 @@ pub(super) fn run_fixture_process(
         timeout,
         RunOptions::default(),
     )
+    .map_err(|err| err.failure)
 }
 
 enum ManagedChild {
@@ -215,8 +238,10 @@ enum ManagedChild {
 
 enum LoopOutcome {
     Early(Finish),
+    #[cfg(target_os = "macos")]
     CliExited(u32),
     ScannedExited,
+    #[cfg(target_os = "macos")]
     StartFailed,
     WaitFailed,
 }
@@ -306,7 +331,7 @@ pub(super) fn run_process(
     cancel: &AtomicBool,
     timeout: Duration,
     options: RunOptions<'_>,
-) -> Result<ProcessResult, ProcessFailure> {
+) -> Result<ProcessResult, ProcessError> {
     run_process_inner(
         executable,
         args,
@@ -334,7 +359,7 @@ fn run_process_with_override(
     timeout: Duration,
     options: RunOptions<'_>,
     override_cfg: &responsible::SupervisorOverride,
-) -> Result<ProcessResult, ProcessFailure> {
+) -> Result<ProcessResult, ProcessError> {
     run_process_inner(
         executable,
         args,
@@ -417,7 +442,7 @@ fn run_process_inner(
     options: RunOptions<'_>,
     #[cfg(all(target_os = "macos", any(test, feature = "test-fixtures")))]
     override_cfg: &responsible::SupervisorOverride,
-) -> Result<ProcessResult, ProcessFailure> {
+) -> Result<ProcessResult, ProcessError> {
     if !executable.is_absolute()
         || !executable.is_file()
         || !cwd.is_absolute()
@@ -428,9 +453,9 @@ fn run_process_inner(
         || args.iter().any(|arg| arg.contains('\0'))
         || cancel.load(Ordering::Acquire)
     {
-        return Err(ProcessFailure::InvalidInput);
+        return Err(ProcessError::plain(ProcessFailure::InvalidInput));
     }
-    validate_environment(env)?;
+    validate_environment(env).map_err(ProcessError::plain)?;
 
     let (mut managed, stdin_file, stdout_file, stderr_file) = {
         #[cfg(target_os = "macos")]
@@ -444,7 +469,9 @@ fn run_process_inner(
                 cancel,
                 #[cfg(any(test, feature = "test-fixtures"))]
                 override_cfg,
-            )? {
+            )
+            .map_err(ProcessError::plain)?
+            {
                 SpawnOutcome::Spawned(supervisor, pipes) => (
                     ManagedChild::Responsible(supervisor),
                     pipes.stdin,
@@ -470,7 +497,9 @@ fn run_process_inner(
                         alive,
                         cancel,
                         Some(FALLBACK_NOTICE),
-                    )? {
+                    )
+                    .map_err(|failure| ProcessError::with_notice(failure, Some(FALLBACK_NOTICE)))?
+                    {
                         Ok(parts) => parts,
                         Err(cancelled) => return Ok(cancelled),
                     }
@@ -479,7 +508,9 @@ fn run_process_inner(
         }
         #[cfg(not(target_os = "macos"))]
         {
-            match spawn_scanned(executable, args, cwd, env, alive, cancel, None)? {
+            match spawn_scanned(executable, args, cwd, env, alive, cancel, None)
+                .map_err(ProcessError::plain)?
+            {
                 Ok(parts) => parts,
                 Err(cancelled) => return Ok(cancelled),
             }
@@ -504,8 +535,10 @@ fn run_process_inner(
     let deadline = timeout.min(Duration::from_secs(MAX_RUN_SECONDS));
 
     let loop_outcome = loop {
-        if let ManagedChild::Scanned { tracker, .. } = &mut managed {
-            tracker.refresh();
+        match &mut managed {
+            #[cfg(target_os = "macos")]
+            ManagedChild::Responsible(sup) => sup.refresh_tracker(),
+            ManagedChild::Scanned { tracker, .. } => tracker.refresh(),
         }
         if cancel.load(Ordering::Acquire) || !alive(false) {
             break LoopOutcome::Early(Finish::Cancelled);
@@ -577,22 +610,37 @@ fn run_process_inner(
     *drain_stop_at.lock().unwrap_or_else(|e| e.into_inner()) =
         Some(Instant::now() + DRAIN_AFTER_EXIT_TIMEOUT);
 
-    let read_out = stdout.join().map_err(|_| ProcessFailure::ReadFailed)?;
-    let read_err = stderr.join().map_err(|_| ProcessFailure::ReadFailed)?;
-    let out_timed_out = read_out.map_err(|_| ProcessFailure::ReadFailed)?;
-    let err_timed_out = read_err.map_err(|_| ProcessFailure::ReadFailed)?;
+    let read_out = stdout
+        .join()
+        .map_err(|_| ProcessError::with_notice(ProcessFailure::ReadFailed, fallback_notice))?;
+    let read_err = stderr
+        .join()
+        .map_err(|_| ProcessError::with_notice(ProcessFailure::ReadFailed, fallback_notice))?;
+    let out_timed_out = read_out
+        .map_err(|_| ProcessError::with_notice(ProcessFailure::ReadFailed, fallback_notice))?;
+    let err_timed_out = read_err
+        .map_err(|_| ProcessError::with_notice(ProcessFailure::ReadFailed, fallback_notice))?;
     let pipe_timed_out = out_timed_out || err_timed_out;
 
+    #[cfg(target_os = "macos")]
     if matches!(loop_outcome, LoopOutcome::StartFailed) {
-        return Err(ProcessFailure::StartFailed);
+        return Err(ProcessError::with_notice(
+            ProcessFailure::StartFailed,
+            fallback_notice,
+        ));
     }
     if matches!(loop_outcome, LoopOutcome::WaitFailed) {
-        return Err(ProcessFailure::WaitFailed);
+        return Err(ProcessError::with_notice(
+            ProcessFailure::WaitFailed,
+            fallback_notice,
+        ));
     }
 
     let finish = match loop_outcome {
         LoopOutcome::Early(f) => f,
+        #[cfg(target_os = "macos")]
         LoopOutcome::CliExited(0) => Finish::Completed,
+        #[cfg(target_os = "macos")]
         LoopOutcome::CliExited(code) => Finish::ExitFailure(code),
         LoopOutcome::ScannedExited => match scanned_status {
             Some(status) => match status.code() {
@@ -607,7 +655,9 @@ fn run_process_inner(
             },
             None => Finish::ExitFailure(128),
         },
-        LoopOutcome::StartFailed | LoopOutcome::WaitFailed => unreachable!(),
+        #[cfg(target_os = "macos")]
+        LoopOutcome::StartFailed => unreachable!(),
+        LoopOutcome::WaitFailed => unreachable!(),
     };
     let finish = if !input.confirmed() && !matches!(finish, Finish::TimedOut | Finish::Cancelled) {
         Finish::AutoUnavailable
@@ -620,7 +670,10 @@ fn run_process_inner(
         notify(Err(AgentError::AutoUnavailable));
     }
     if !input.wrote() && finish == Finish::Completed {
-        return Err(ProcessFailure::PipeFailed);
+        return Err(ProcessError::with_notice(
+            ProcessFailure::PipeFailed,
+            fallback_notice,
+        ));
     }
     let mut collected = collector.lock().unwrap_or_else(|e| e.into_inner());
     if pipe_timed_out {

@@ -116,6 +116,67 @@ impl engine::AgentRunner for JobRunner {
     }
 }
 
+/// 将 Unix/macOS 进程执行结果（含错误路径）统一转换为 Agent 任务结果，保证任何退回扫描或看守失效的路径
+/// 都不丢失“个别后台命令可能停不掉”提示与日志记录。
+#[cfg(unix)]
+pub(crate) fn map_unix_process_outcome(
+    provider: Provider,
+    outcome: Result<unix_process::ProcessResult, unix_process::ProcessError>,
+) -> Result<String, (AgentError, String)> {
+    let prepend_notice = |notice: Option<&'static str>, body: String| -> String {
+        let Some(notice) = notice else {
+            return body;
+        };
+        laser_runtime::app_log::warn(
+            "moss-agent",
+            format!("本机 Agent 退回进程扫描模式：{notice}"),
+        );
+        if body.is_empty() {
+            format!("[提示：{notice}]")
+        } else {
+            format!("[提示：{notice}]\n{body}")
+        }
+    };
+    let result = match outcome {
+        Ok(result) => result,
+        Err(err) => {
+            return Err((
+                AgentError::RunFailed,
+                prepend_notice(err.fallback_notice, String::new()),
+            ));
+        }
+    };
+    let output = prepend_notice(
+        result.fallback_notice,
+        final_answer(provider, &result.output),
+    );
+    if result.pipe_timed_out {
+        return Err((
+            AgentError::RunFailed,
+            format!("[输出管道在结束时限内未关闭，已强制结束读取]\n{output}"),
+        ));
+    }
+    if !result.children_reaped {
+        return Err((
+            AgentError::RunFailed,
+            format!("[未能确认所有已跟踪进程退出]\n{output}"),
+        ));
+    }
+    match result.finish {
+        unix_process::Finish::AutoUnavailable => Err((
+            AgentError::AutoUnavailable,
+            result
+                .fallback_notice
+                .map(|notice| format!("[提示：{notice}]"))
+                .unwrap_or_default(),
+        )),
+        unix_process::Finish::Completed => Ok(output),
+        unix_process::Finish::Cancelled => Err((AgentError::PermissionExpired, output)),
+        unix_process::Finish::TimedOut => Err((AgentError::TimedOut, output)),
+        unix_process::Finish::ExitFailure(_) => Err((AgentError::RunFailed, output)),
+    }
+}
+
 /// 生产执行器：Unix / macOS 上用独立进程组 + 后代进程树安全回收启动 CLI，结束/取消/超时时回收整棵后代树。
 #[cfg(unix)]
 struct UnixGroupRunner;
@@ -136,7 +197,7 @@ impl engine::AgentRunner for UnixGroupRunner {
         on_launched: Option<&dyn Fn(Result<(), AgentError>)>,
     ) -> Result<String, (AgentError, String)> {
         let never = std::sync::atomic::AtomicBool::new(false);
-        let result = unix_process::run_process(
+        let outcome = unix_process::run_process(
             &plan.executable,
             &plan.argv,
             &plan.workspace,
@@ -151,41 +212,8 @@ impl engine::AgentRunner for UnixGroupRunner {
                 max_processes: job_process_limit(plan.provider, plan.mode),
                 on_launched,
             },
-        )
-        .map_err(|_| (AgentError::RunFailed, String::new()))?;
-        let mut output = final_answer(plan.provider, &result.output);
-        if let Some(notice) = result.fallback_notice {
-            laser_runtime::app_log::warn(
-                "moss-agent",
-                format!("本机 Agent 退回进程扫描模式：{notice}"),
-            );
-            output = if output.is_empty() {
-                format!("[提示：{notice}]")
-            } else {
-                format!("[提示：{notice}]\n{output}")
-            };
-        }
-        if result.pipe_timed_out {
-            return Err((
-                AgentError::RunFailed,
-                format!("[输出管道在结束时限内未关闭，已强制结束读取]\n{output}"),
-            ));
-        }
-        if !result.children_reaped {
-            return Err((
-                AgentError::RunFailed,
-                format!("[未能确认所有已跟踪进程退出]\n{output}"),
-            ));
-        }
-        match result.finish {
-            unix_process::Finish::AutoUnavailable => {
-                Err((AgentError::AutoUnavailable, String::new()))
-            }
-            unix_process::Finish::Completed => Ok(output),
-            unix_process::Finish::Cancelled => Err((AgentError::PermissionExpired, output)),
-            unix_process::Finish::TimedOut => Err((AgentError::TimedOut, output)),
-            unix_process::Finish::ExitFailure(_) => Err((AgentError::RunFailed, output)),
-        }
+        );
+        map_unix_process_outcome(plan.provider, outcome)
     }
 }
 

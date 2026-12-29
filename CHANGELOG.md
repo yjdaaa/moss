@@ -7,8 +7,8 @@
 ### 小智调用 Claude Code 和 Codex 可共用五档权限模式
 
 - **现象**：原来每次都得回电脑批准；直接运行时 macOS 轮询进程表可能漏掉瞬时退出的 `命令 &` 后台进程，自动档降级或终态写库失败也可能留尾巴。
-- **根因与修复**：主窗口切换五档（默认逐次批准，完全访问须二次确认，全局限同时运行 1 个任务，探测后与写正文前复核授权并持续校验自动档）。macOS 改用 `moss-desktop --moss-agent-supervisor` 隐藏看守入口配 `posix_spawn` 与系统责任进程（`responsibility_*`）及协议握手回收全部后代，异常/替换/看守被杀时显式退回扫描并提示“个别后台命令可能停不掉”（与 MOSS 共用 macOS 隐私授权）；`quick-update-desktop.sh` 排除看守进程（Windows 用 Job Object 无需同步 `.ps1`）；前端补齐 `result_unknown`（结果未知）。
-- **验证**：`moss-agent` 59 项与 `moss-desktop` 50 项（含非苹果与苹果 320 次回收、第三方签名 `node`、真实 `moss-desktop` ad-hoc/hardened 看守集成测试、全部回退与握手失败路径）、前端/脚本单测、全量浏览器交互及回环 E2E 全部通过。未用真实账号，macOS 正式签名及 Windows/Linux 分支待 CI。
+- **根因与修复**：主窗口切换五档（默认逐次批准，完全访问须二次确认，全局限同时运行 1 个任务，探测后与写正文前复核授权并持续校验自动档）。macOS 改用 `moss-desktop --moss-agent-supervisor` 隐藏看守入口（握手前与启动前核对父进程同 `(dev, ino)` 与启动时间以提高滥用门槛，看守忽略 `SIGHUP`、CLI 独立进程组），以 `responsibility_*` 为主并与 `ProcessTreeTracker` 取并集回收全部后代，异常或看守失效时全部返回路径均提示“个别后台命令可能停不掉”（与 MOSS 共用 macOS 隐私授权）；`quick-update-desktop.sh` 排除看守（Windows 用 Job Object 无需同步 `.ps1`）；前端补齐 `result_unknown`。
+- **验证**：`moss-agent` 68 项与 `moss-desktop` 47 项（含非苹果与苹果 320 次回收、第三方签名 `node`、主动 `setdisclaim` 并集回收、`SIGSTOP` 期间父进程被杀、CLI `kill(0, SIGTERM)`、`alive` panic 守卫、无关 Python 父进程拒绝及真实 `moss-desktop` 集成测试）、前端/脚本单测、浏览器与回环 E2E 全部通过。未用真实账号，macOS 正式签名及 Windows/Linux 分支待 CI。
 - **关联**：`moss-agent::unix_process::{responsible,supervisor,spawn_posix}`、`apps/desktop/src-tauri/src/main.rs`、`scripts/quick-update-desktop.sh`、`AgentCoordinator`、`VoiceAgentCard`、`frontend/src/voiceState/agent.js`。
 
 ### AI 测试看照片由一次性许可改为长期开关「允许 AI 测试看照片」

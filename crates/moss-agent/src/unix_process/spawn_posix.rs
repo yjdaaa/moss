@@ -3,10 +3,10 @@
 
 use super::{
     ProcessFailure, REAP_DEADLINE,
-    reap::{list_all_pids, process_info},
+    reap::{ProcStart, ProcessTreeTracker, process_info, snapshot_all},
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::{CString, OsStr},
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
@@ -204,18 +204,40 @@ pub(super) fn reap_suspended_pid(pid: libc::pid_t) {
     }
 }
 
+pub(super) fn signal_verified_targets(
+    targets: &HashMap<libc::pid_t, ProcStart>,
+    protected_pids: &HashSet<libc::pid_t>,
+    sig: libc::c_int,
+) {
+    for (&pid, &expected) in targets {
+        if pid <= 1 || protected_pids.contains(&pid) {
+            continue;
+        }
+        if let Some(live) = process_info(pid)
+            && live.start == expected
+            && !live.is_zombie
+        {
+            // SAFETY: pid verified against kernel start time and protected set right before signaling.
+            unsafe {
+                let _ = libc::kill(pid, sig);
+            }
+        }
+    }
+}
+
 pub(super) enum DescendantReapStatus {
     Clean,
     TimedOut,
     RootLost,
 }
 
-/// 反复扫描并 `SIGKILL` 归属 `root_pid` 的全部存活后代，连续 3 次查空才结束；
-/// 发信号前二次核对内核启动时间并排除受保护 PID（MOSS 自身及祖先），杜绝 PID 复用误杀。
-pub(super) fn reap_responsible_descendants(
+/// 以责任进程归属为主、`ProcessTreeTracker`（父链与私有组）为并集反复回收存活后代，
+/// 两边都连续 3 次查空才算完成；既覆盖瞬时退出的 `命令 &`/双重 fork，也覆盖主动 `setdisclaim` 脱离归属的后代。
+pub(super) fn reap_responsible_and_tracked_union(
     get_responsible: GetResponsibleFn,
     root_pid: libc::pid_t,
     protected_pids: &HashSet<libc::pid_t>,
+    tracker: &mut ProcessTreeTracker,
     deadline: Duration,
     root_still_alive: &dyn Fn() -> bool,
 ) -> DescendantReapStatus {
@@ -225,35 +247,34 @@ pub(super) fn reap_responsible_descendants(
         if !root_still_alive() {
             return DescendantReapStatus::RootLost;
         }
-        let mut found_living = false;
-        for pid in list_all_pids() {
-            if pid <= 1 || pid == root_pid || protected_pids.contains(&pid) {
-                continue;
-            }
-            let Some(before) = process_info(pid) else {
-                continue;
-            };
-            if before.is_zombie {
+        let all = snapshot_all();
+        tracker.refresh_from(&all);
+        let mut targets = HashMap::new();
+        let mut fed_new = false;
+        for info in &all {
+            if info.pid <= 1
+                || info.pid == root_pid
+                || protected_pids.contains(&info.pid)
+                || info.is_zombie
+            {
                 continue;
             }
             // SAFETY: read-only kernel responsibility query for existing pid.
-            if unsafe { get_responsible(pid) } != root_pid {
-                continue;
-            }
-            found_living = true;
-            // 二次核对启动时间，避免两次查询之间 PID 复用导致误杀无关进程。
-            if let Some(after) = process_info(pid)
-                && after.start == before.start
-                && !after.is_zombie
-                && !protected_pids.contains(&pid)
-            {
-                // SAFETY: pid verified twice against kernel start time and protected set.
-                unsafe {
-                    let _ = libc::kill(pid, libc::SIGKILL);
-                }
+            if unsafe { get_responsible(info.pid) } == root_pid {
+                tracker.note_descendant(info.pid, info.start, info.pgid);
+                targets.insert(info.pid, info.start);
+                fed_new = true;
             }
         }
-        if !found_living {
+        if fed_new {
+            tracker.refresh_from(&all);
+        }
+        for (pid, start) in tracker.collect_living_targets(&all) {
+            if pid > 1 && pid != root_pid && !protected_pids.contains(&pid) {
+                targets.entry(pid).or_insert(start);
+            }
+        }
+        if targets.is_empty() {
             empty_scans += 1;
             if empty_scans >= EMPTY_SCANS_REQUIRED {
                 return DescendantReapStatus::Clean;
@@ -261,6 +282,16 @@ pub(super) fn reap_responsible_descendants(
             thread::sleep(CLEAN_SCAN_INTERVAL);
         } else {
             empty_scans = 0;
+            signal_verified_targets(&targets, protected_pids, libc::SIGSTOP);
+            // 先冻结再补扫一次，防止主动 disclaim 的父进程在 SIGSTOP 前夕又派生新后代。
+            let after_stop = snapshot_all();
+            tracker.refresh_from(&after_stop);
+            for (pid, start) in tracker.collect_living_targets(&after_stop) {
+                if pid > 1 && pid != root_pid && !protected_pids.contains(&pid) {
+                    targets.entry(pid).or_insert(start);
+                }
+            }
+            signal_verified_targets(&targets, protected_pids, libc::SIGKILL);
             if started.elapsed() >= deadline {
                 return DescendantReapStatus::TimedOut;
             }
