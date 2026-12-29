@@ -3,10 +3,14 @@
 //! 2026-10-25 用户决定：开通 macOS / Unix 进程组隔离运行器，并支持本机自动读取已安装的 Codex / Claude Code（换设备或升级版本自动适配）。
 use serde::{Deserialize, Serialize};
 mod plan;
+mod runners;
 pub use laser_runtime::agent_store::AgentPermissionMode as Mode;
-pub use plan::{AgentPlan, build_plan, intent_digest};
+pub use plan::{AgentPlan, build_plan, intent_digest, job_process_limit};
 #[cfg(any(unix, windows))]
 mod cli_io;
+#[cfg(any(unix, windows))]
+use runners::RunOptions;
+pub(crate) use runners::production_runner;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -861,6 +865,9 @@ fn run_probe_with_timeout(
 
     let started = std::time::Instant::now();
     let exited = loop {
+        if !laser_contracts::request_scope::is_live() {
+            break false;
+        }
         #[cfg(unix)]
         let poll_done = unix_process::wait_exited_without_reaping(confined.pgid(), true);
         #[cfg(not(unix))]
@@ -921,119 +928,6 @@ pub fn final_answer(provider: Provider, raw: &str) -> String {
     found
         .filter(|text| !text.trim().is_empty())
         .unwrap_or_else(|| raw.to_owned())
-}
-
-/// 生产执行器：Windows 上用 Job Object 启动 CLI（挂起创建 → 加入 Job → 恢复；结束时整棵进程树一起结束）。
-#[cfg(windows)]
-struct JobRunner;
-#[cfg(windows)]
-impl engine::AgentRunner for JobRunner {
-    fn run(
-        &self,
-        plan: &AgentPlan,
-        alive: &dyn Fn() -> bool,
-    ) -> Result<String, (AgentError, String)> {
-        self.run_with_progress(plan, alive, None)
-    }
-    fn run_with_progress(
-        &self,
-        plan: &AgentPlan,
-        alive: &dyn Fn() -> bool,
-        progress: Option<std::sync::Arc<AgentLiveProgress>>,
-    ) -> Result<String, (AgentError, String)> {
-        let never = std::sync::atomic::AtomicBool::new(false);
-        let result = windows_process::run_fixture_process_with_progress(
-            &plan.executable,
-            &plan.argv,
-            &plan.workspace,
-            &plan.env,
-            plan.stdin.as_bytes(),
-            alive,
-            &never,
-            std::time::Duration::from_secs(MAX_RUN_SECONDS),
-            progress,
-            plan.provider == Provider::ClaudeCode && plan.mode == Mode::Auto,
-        )
-        .map_err(|_| (AgentError::RunFailed, String::new()))?;
-        let output = final_answer(plan.provider, &result.output);
-        match result.finish {
-            windows_process::Finish::AutoUnavailable => {
-                Err((AgentError::AutoUnavailable, String::new()))
-            }
-            windows_process::Finish::Completed => Ok(output),
-            windows_process::Finish::Cancelled => Err((AgentError::PermissionExpired, output)),
-            windows_process::Finish::TimedOut => Err((AgentError::TimedOut, output)),
-            windows_process::Finish::ExitFailure(_) => Err((AgentError::RunFailed, output)),
-        }
-    }
-}
-
-/// 生产执行器：Unix / macOS 上用独立进程组 + pre-exec 门禁管道启动 CLI，结束/取消/超时时 `kill(-pgid, SIGKILL)` 整组收口。
-#[cfg(unix)]
-struct UnixGroupRunner;
-#[cfg(unix)]
-impl engine::AgentRunner for UnixGroupRunner {
-    fn run(
-        &self,
-        plan: &AgentPlan,
-        alive: &dyn Fn() -> bool,
-    ) -> Result<String, (AgentError, String)> {
-        self.run_with_progress(plan, alive, None)
-    }
-    fn run_with_progress(
-        &self,
-        plan: &AgentPlan,
-        alive: &dyn Fn() -> bool,
-        progress: Option<std::sync::Arc<AgentLiveProgress>>,
-    ) -> Result<String, (AgentError, String)> {
-        let never = std::sync::atomic::AtomicBool::new(false);
-        let result = unix_process::run_fixture_process_with_progress(
-            &plan.executable,
-            &plan.argv,
-            &plan.workspace,
-            &plan.env,
-            plan.stdin.as_bytes(),
-            alive,
-            &never,
-            std::time::Duration::from_secs(MAX_RUN_SECONDS),
-            progress,
-            plan.provider == Provider::ClaudeCode && plan.mode == Mode::Auto,
-        )
-        .map_err(|_| (AgentError::RunFailed, String::new()))?;
-        let output = final_answer(plan.provider, &result.output);
-        match result.finish {
-            unix_process::Finish::AutoUnavailable => {
-                Err((AgentError::AutoUnavailable, String::new()))
-            }
-            unix_process::Finish::Completed => Ok(output),
-            unix_process::Finish::Cancelled => Err((AgentError::PermissionExpired, output)),
-            unix_process::Finish::TimedOut => Err((AgentError::TimedOut, output)),
-            unix_process::Finish::ExitFailure(_) => Err((AgentError::RunFailed, output)),
-        }
-    }
-}
-
-#[cfg(not(any(windows, unix)))]
-struct UnsupportedRunner;
-#[cfg(not(any(windows, unix)))]
-impl engine::AgentRunner for UnsupportedRunner {
-    fn run(&self, _: &AgentPlan, _: &dyn Fn() -> bool) -> Result<String, (AgentError, String)> {
-        Err((AgentError::SandboxUnverified, String::new()))
-    }
-}
-pub(crate) fn production_runner() -> std::sync::Arc<dyn engine::AgentRunner> {
-    #[cfg(windows)]
-    {
-        std::sync::Arc::new(JobRunner)
-    }
-    #[cfg(unix)]
-    {
-        std::sync::Arc::new(UnixGroupRunner)
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        std::sync::Arc::new(UnsupportedRunner)
-    }
 }
 
 #[cfg(test)]

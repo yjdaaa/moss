@@ -36,6 +36,16 @@ pub trait ToolHost: Send + Sync {
     /// MCP `tools/list` 格式：`{"tools":[{"name","description","inputSchema"}]}`
     fn list(&self) -> Value;
     fn call(&self, context: &ToolContext, name: &str, arguments: &Value) -> ToolHostResult;
+    /// 带实时轮次有效性校验的工具调用入口（默认退回 `call`；防打断抢跑的工具如本机 Agent 在此接入）。
+    fn call_with_live(
+        &self,
+        context: &ToolContext,
+        name: &str,
+        arguments: &Value,
+        _live: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    ) -> ToolHostResult {
+        self.call(context, name, arguments)
+    }
     /// 只读读取最近的加工任务（加工结束播报轮询）。默认不支持，返回 `None` 即不轮询。
     /// 这条通道**不走工具分发**，因此不计入工具调用统计，也不对模型暴露。
     fn recent_workflows(&self, _device_id: &str, _session_id: &str) -> Option<Value> {
@@ -300,12 +310,42 @@ impl ToolExecutor for HostTools {
                     "调用 {name} 的参数不是合法的 JSON，请重新生成参数"
                 ));
             };
+            let running = Arc::new(());
+            let live: Option<Arc<dyn Fn() -> bool + Send + Sync>> =
+                if crate::conversation::is_agent_tool(name) {
+                    let Ok(turn) = crate::conversation::RELEASED_TURN.try_with(Clone::clone) else {
+                        return ToolOutcome::Reply(
+                            "本轮语音未放行或已取消，未启动 Agent 任务".into(),
+                        );
+                    };
+                    if !turn.live() {
+                        return ToolOutcome::Reply(
+                            "本轮语音已打断或取消，未启动 Agent 任务".into(),
+                        );
+                    }
+                    let active = crate::conversation::ActiveCall::new(turn, &running);
+                    Some(Arc::new(move || active.live()))
+                } else {
+                    None
+                };
             let host = self.host.clone();
             let context = context.clone();
             let name_owned = name.to_owned();
-            let joined =
-                tokio::task::spawn_blocking(move || host.call(&context, &name_owned, &arguments))
-                    .await;
+            let live_for_worker = live.clone();
+            let joined = tokio::task::spawn_blocking(move || {
+                if let Some(check) = &live_for_worker
+                    && !check()
+                {
+                    return ToolHostResult {
+                        success: false,
+                        result: "本轮语音已打断或取消，未启动 Agent 任务".into(),
+                        detail: None,
+                    };
+                }
+                host.call_with_live(&context, &name_owned, &arguments, live_for_worker)
+            })
+            .await;
+            drop(running);
             let result = match joined {
                 Ok(result) => result,
                 Err(_) => return ToolOutcome::Reply(format!("工具 {name} 执行失败")),
@@ -614,5 +654,96 @@ mod tests {
         let detail_trunc = outer_trunc["detail"].as_str().unwrap();
         assert!(detail_trunc.ends_with("…（已截断）"), "{detail_trunc}");
         assert!(!detail_trunc.contains("workflows_total"), "{detail_trunc}");
+    }
+
+    /// 审查 #3：未放行轮次拒绝 Agent；放行后在 CLI 探测（阻塞线程）期间若异步调用被中止或轮次暂停，
+    /// `call_with_live` 收到的实时有效性回调立即转 false，后续 0 次启动。
+    #[tokio::test]
+    async fn agent_tool_requires_live_released_turn_and_detects_abort_during_probe() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        struct ProbeHost {
+            entered: tokio::sync::Notify,
+            release: Arc<std::sync::Barrier>,
+            saw_live_after_probe: Arc<AtomicBool>,
+            calls: Arc<AtomicUsize>,
+        }
+        impl ToolHost for ProbeHost {
+            fn list(&self) -> Value {
+                json!({"tools": [{"name": "agent_codex"}]})
+            }
+            fn call(&self, _: &ToolContext, _: &str, _: &Value) -> ToolHostResult {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                ToolHostResult {
+                    success: true,
+                    result: "unexpected".into(),
+                    detail: None,
+                }
+            }
+            fn call_with_live(
+                &self,
+                _: &ToolContext,
+                _: &str,
+                _: &Value,
+                live: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+            ) -> ToolHostResult {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.entered.notify_one();
+                self.release.wait();
+                let still_live = live.is_some_and(|check| check());
+                self.saw_live_after_probe
+                    .store(still_live, Ordering::Release);
+                ToolHostResult {
+                    success: still_live,
+                    result: if still_live { "ok" } else { "cancelled" }.into(),
+                    detail: None,
+                }
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let saw_live = Arc::new(AtomicBool::new(true));
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let host = Arc::new(ProbeHost {
+            entered: tokio::sync::Notify::new(),
+            release: barrier.clone(),
+            saw_live_after_probe: saw_live.clone(),
+            calls: calls.clone(),
+        });
+        let tools = Arc::new(HostTools::new(host.clone()));
+
+        // 1. 不在 RELEASED_TURN 作用域内直接被拒，不进宿主
+        let denied = tools
+            .call(&context(), "agent_codex", r#"{"task":"ls"}"#)
+            .await;
+        assert!(matches!(denied, ToolOutcome::Reply(msg) if msg.contains("未放行")));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // 2. 放行后进入探测，期间中止异步调用：running 强引用释放，live() 立即转 false
+        let (_tx, release) = tokio::sync::watch::channel(true);
+        let latch = Arc::new(crate::conversation::ToolLatch::default());
+        assert!(latch.enter_tools());
+        let turn = crate::conversation::ReleasedTurn::for_test(release, latch, None);
+        let tools_task = tools.clone();
+        let task = tokio::spawn(async move {
+            crate::conversation::RELEASED_TURN
+                .scope(
+                    turn,
+                    tools_task.call(&context(), "agent_codex", r#"{"task":"ls"}"#),
+                )
+                .await
+        });
+        host.entered.notified().await;
+        task.abort();
+        let _ = task.await;
+        barrier.wait();
+        // 给阻塞线程极短时间写回结果
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while saw_live.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            !saw_live.load(Ordering::Acquire),
+            "调用方放弃后 live() 必须立即返回 false"
+        );
     }
 }

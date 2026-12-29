@@ -330,9 +330,45 @@ impl ApprovalService {
         if !db.voice_device(device)?.is_some_and(|row| row.is_allowed()) {
             return Err(ApprovalError::Expired);
         }
+        let mut rejected_busy = false;
         db.with_transaction(|db| -> Result<(), ApprovalError> {
             if !live_permit.load(Ordering::Acquire) {
                 return Err(ApprovalError::Expired);
+            }
+            if db.has_running_agent_run()? {
+                let outcome = ApprovalOutcome {
+                    success: false,
+                    message: ApprovalError::AgentBusy.message(),
+                    job_id: None,
+                    error_code: Some(ApprovalError::AgentBusy.code().into()),
+                    phase: Some(ApprovalPhase::Failed),
+                };
+                if !db.transition_approval(
+                    approval_id,
+                    ApprovalStatus::Approved,
+                    ApprovalStatus::Failed,
+                    now,
+                    Some(&outcome),
+                )? {
+                    return Err(ApprovalError::Consumed);
+                }
+                audit_best_effort(
+                    db,
+                    &audit_entry(
+                        now,
+                        SYSTEM_CLIENT,
+                        AuditAction::ApprovalFailed,
+                        AuditResult::Failed,
+                        &record,
+                        AuditDetail {
+                            error_code: outcome.error_code.clone(),
+                            reason: Some(ApprovalError::AgentBusy.message()),
+                            ..AuditDetail::default()
+                        },
+                    ),
+                );
+                rejected_busy = true;
+                return Ok(());
             }
             if !db.consume_approval(approval_id, now)? {
                 return Err(ApprovalError::Consumed);
@@ -364,7 +400,60 @@ impl ApprovalService {
             .map_err(audit_failed)?;
             Ok(())
         })?;
+        if rejected_busy {
+            return Err(ApprovalError::AgentBusy);
+        }
         db.get_approval(approval_id)?.ok_or(ApprovalError::NotFound)
+    }
+
+    /// 作废尚未消费的已批准 AgentRun（例如免批准路径在启动前被轮次打断或配置变更拦截），确保绝不留下可复用的已批准记录。
+    pub fn fail_unused_agent_approval(
+        &self,
+        approval_id: &str,
+        error_code: &str,
+        message: &str,
+    ) -> Result<(), ApprovalError> {
+        let db = self.lock()?;
+        let now = self.now();
+        let Some(record) = db.get_approval(approval_id)? else {
+            return Ok(());
+        };
+        if record.kind != ApprovalKind::AgentRun || record.status != ApprovalStatus::Approved {
+            return Ok(());
+        }
+        let outcome = ApprovalOutcome {
+            success: false,
+            message: message.to_owned(),
+            job_id: None,
+            error_code: Some(error_code.to_owned()),
+            phase: Some(ApprovalPhase::Failed),
+        };
+        db.with_transaction(|db| -> Result<(), ApprovalError> {
+            if db.transition_approval(
+                approval_id,
+                ApprovalStatus::Approved,
+                ApprovalStatus::Failed,
+                now,
+                Some(&outcome),
+            )? {
+                audit_best_effort(
+                    db,
+                    &audit_entry(
+                        now,
+                        SYSTEM_CLIENT,
+                        AuditAction::ApprovalFailed,
+                        AuditResult::Failed,
+                        &record,
+                        AuditDetail {
+                            error_code: outcome.error_code.clone(),
+                            reason: Some(message.to_owned()),
+                            ..AuditDetail::default()
+                        },
+                    ),
+                );
+            }
+            Ok(())
+        })
     }
 
     /// NV13: finish one consumed AgentRun and its approval together.

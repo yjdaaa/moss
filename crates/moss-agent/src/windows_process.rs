@@ -10,12 +10,12 @@
 #[cfg(test)]
 mod tests;
 
+use super::{
+    AgentError, MAX_RUN_SECONDS, RunOptions,
+    cli_io::{Advance, Input, Output, drain},
+};
 #[cfg(test)]
 use super::{MAX_OUTPUT_BYTES, MAX_OUTPUT_LINE_BYTES};
-use super::{
-    MAX_RUN_SECONDS,
-    cli_io::{Input, Output, drain},
-};
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, c_void},
@@ -53,6 +53,7 @@ use windows_sys::Win32::{
 
 /// Never bypassed even in the fixture path. Does not constrain filesystem/network.
 const MAX_JOB_PROCESSES: u32 = 8;
+const MAX_COMMAND_JOB_PROCESSES: u32 = 256;
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
 const REAP_DEADLINE: Duration = Duration::from_secs(5);
 
@@ -122,6 +123,9 @@ impl Drop for Handle {
 struct Job(Handle);
 impl Job {
     fn new() -> Result<Self, ProcessFailure> {
+        Self::new_with_limit(MAX_JOB_PROCESSES)
+    }
+    fn new_with_limit(max_processes: u32) -> Result<Self, ProcessFailure> {
         // SAFETY: unnamed job and valid zero-initialized limit information.
         unsafe {
             let job = Self(
@@ -131,7 +135,8 @@ impl Job {
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             info.BasicLimitInformation.LimitFlags =
                 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-            info.BasicLimitInformation.ActiveProcessLimit = MAX_JOB_PROCESSES;
+            info.BasicLimitInformation.ActiveProcessLimit =
+                max_processes.clamp(1, MAX_COMMAND_JOB_PROCESSES);
             if SetInformationJobObject(
                 job.0.0,
                 JobObjectExtendedLimitInformation,
@@ -407,22 +412,32 @@ pub(super) fn run_fixture_process(
     cancel: &AtomicBool,
     timeout: Duration,
 ) -> Result<ProcessResult, ProcessFailure> {
-    run_fixture_process_with_progress(
-        executable, args, cwd, env, stdin, alive, cancel, timeout, None, false,
+    run_process(
+        executable,
+        args,
+        cwd,
+        env,
+        stdin,
+        &|_| alive(),
+        cancel,
+        timeout,
+        RunOptions {
+            max_processes: MAX_JOB_PROCESSES,
+            ..RunOptions::default()
+        },
     )
 }
 
-pub(super) fn run_fixture_process_with_progress(
+pub(super) fn run_process(
     executable: &Path,
     args: &[String],
     cwd: &Path,
     env: &BTreeMap<String, String>,
     stdin: &[u8],
-    alive: &dyn Fn() -> bool,
+    alive: &dyn Fn(bool) -> bool,
     cancel: &AtomicBool,
     timeout: Duration,
-    progress: Option<Arc<super::AgentLiveProgress>>,
-    auto: bool,
+    options: RunOptions<'_>,
 ) -> Result<ProcessResult, ProcessFailure> {
     if !executable.is_absolute()
         || !executable.is_file()
@@ -431,8 +446,8 @@ pub(super) fn run_fixture_process_with_progress(
         || timeout.is_zero()
         || stdin.len() > 128 * 1024
         || args.len() > 64
-        || !alive()
         || cancel.load(std::sync::atomic::Ordering::Acquire)
+        || !alive(true)
     {
         return Err(ProcessFailure::InvalidInput);
     }
@@ -440,7 +455,7 @@ pub(super) fn run_fixture_process_with_progress(
     let cwd_wide = wide(cwd.as_os_str());
     let mut command_line = make_command_line(executable, args)?;
     let env_block = environment_block(env)?;
-    let job = Job::new()?;
+    let job = Job::new_with_limit(options.max_processes)?;
     let (stdin_read, stdin_write) = pipe(false)?;
     let (stdout_read, stdout_write) = pipe(true)?;
     let (stderr_read, stderr_write) = pipe(true)?;
@@ -489,7 +504,7 @@ pub(super) fn run_fixture_process_with_progress(
         return Err(ProcessFailure::JobFailed);
     }
     // Re-check just before resumption. Cancellation never starts an unbound process.
-    if !alive() || cancel.load(std::sync::atomic::Ordering::Acquire) {
+    if cancel.load(std::sync::atomic::Ordering::Acquire) || !alive(true) {
         job.reap()?;
         return Ok(ProcessResult {
             finish: Finish::Cancelled,
@@ -512,21 +527,36 @@ pub(super) fn run_fixture_process_with_progress(
     let stdout_file = stdout_read.file();
     let stderr_file = stderr_read.file();
     let stdin_file = stdin_write.file();
-    let mut input = Input::new(stdin_file, stdin, auto);
+    let mut input = Input::new(stdin_file, stdin, options.auto);
     let check = input.auto.clone();
-    let out_progress = progress.clone();
-    let err_progress = progress;
+    let out_progress = options.progress.clone();
+    let err_progress = options.progress;
     let stdout = thread::spawn(move || drain(stdout_file, check, out, out_progress));
     let stderr = thread::spawn(move || drain(stderr_file, None, err, err_progress));
+    if !options.auto
+        && let Some(notify) = options.on_launched
+    {
+        notify(Ok(()));
+    }
     let initialized = input.start().is_ok();
     let started = Instant::now();
     let deadline = timeout.min(Duration::from_secs(MAX_RUN_SECONDS));
     let finish = loop {
-        if cancel.load(std::sync::atomic::Ordering::Acquire) || !alive() {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) || !alive(false) {
             break Finish::Cancelled;
         }
-        if !initialized || !input.advance() {
+        if !initialized {
             break Finish::AutoUnavailable;
+        }
+        match input.advance(&|| !cancel.load(std::sync::atomic::Ordering::Acquire) && alive(true)) {
+            Advance::Continue => {}
+            Advance::Sent => {
+                if let Some(notify) = options.on_launched {
+                    notify(Ok(()));
+                }
+            }
+            Advance::Cancelled => break Finish::Cancelled,
+            Advance::AutoUnavailable => break Finish::AutoUnavailable,
         }
         if started.elapsed() >= deadline {
             break Finish::TimedOut;
@@ -555,6 +585,7 @@ pub(super) fn run_fixture_process_with_progress(
     // Even when the parent exits normally, descendants must not survive.
     // This also ensures that inherited stdout/stderr pipes eventually close.
     job.reap()?;
+    input.abort_write();
     let read_out = stdout.join().map_err(|_| ProcessFailure::ReadFailed)?;
     let read_err = stderr.join().map_err(|_| ProcessFailure::ReadFailed)?;
     if read_out.is_err() || read_err.is_err() {
@@ -565,6 +596,11 @@ pub(super) fn run_fixture_process_with_progress(
     } else {
         finish
     };
+    if finish == Finish::AutoUnavailable
+        && let Some(notify) = options.on_launched
+    {
+        notify(Err(AgentError::AutoUnavailable));
+    }
     if !input.wrote() && finish == Finish::Completed {
         return Err(ProcessFailure::PipeFailed);
     }

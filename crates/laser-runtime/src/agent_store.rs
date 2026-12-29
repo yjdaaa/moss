@@ -98,6 +98,13 @@ impl RuntimeDb {
         )?;
         Ok(())
     }
+    pub fn has_running_agent_run(&self) -> Result<bool, SchemaError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM voice_agent_runs WHERE status='running')",
+            [],
+            |row| row.get::<_, i64>(0),
+        )? != 0)
+    }
     pub fn find_agent_run(&self, id: &str) -> Result<Option<AgentRunRecord>, SchemaError> {
         self.connection
             .query_row(

@@ -182,6 +182,9 @@ impl ApprovalService {
             outcome: None,
         };
         db.with_transaction(|db| -> Result<(), ApprovalError> {
+            if request.kind == ApprovalKind::AgentRun && db.has_running_agent_run()? {
+                return Err(ApprovalError::AgentBusy);
+            }
             db.insert_approval(&record)?;
             db.append_audit(&audit_entry(
                 now,

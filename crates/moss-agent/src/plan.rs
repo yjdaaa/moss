@@ -155,6 +155,14 @@ pub fn build_plan(
         config_revision: format!("{:x}", hash.finalize()),
     })
 }
+/// Windows Job Object 每任务进程上限：可执行命令的档位（Codex 全档及 Claude 自动/完全访问）放宽到 256，
+/// 其余仅读写文件的受限档位维持 8；关闭即结束整个进程树的约束不变。
+pub fn job_process_limit(provider: Provider, mode: Mode) -> u32 {
+    match (provider, mode) {
+        (Provider::Codex, _) | (Provider::ClaudeCode, Mode::Auto | Mode::FullAccess) => 256,
+        (Provider::ClaudeCode, Mode::Ask | Mode::AcceptEdits | Mode::Plan) => 8,
+    }
+}
 pub fn intent_digest(plan: &AgentPlan) -> String {
     let mut sha = Sha256::new();
     for value in [
@@ -309,6 +317,26 @@ mod tests {
         }
         assert_eq!(codex_revs.len(), 5, "五档各自生成独立配置修订");
         assert_eq!(claude_revs.len(), 5, "五档各自生成独立配置修订");
+        for mode in [
+            Mode::Ask,
+            Mode::AcceptEdits,
+            Mode::Plan,
+            Mode::Auto,
+            Mode::FullAccess,
+        ] {
+            assert_eq!(job_process_limit(Provider::Codex, mode), 256);
+        }
+        assert_eq!(job_process_limit(Provider::ClaudeCode, Mode::Ask), 8);
+        assert_eq!(
+            job_process_limit(Provider::ClaudeCode, Mode::AcceptEdits),
+            8
+        );
+        assert_eq!(job_process_limit(Provider::ClaudeCode, Mode::Plan), 8);
+        assert_eq!(job_process_limit(Provider::ClaudeCode, Mode::Auto), 256);
+        assert_eq!(
+            job_process_limit(Provider::ClaudeCode, Mode::FullAccess),
+            256
+        );
     }
 
     #[cfg(unix)]

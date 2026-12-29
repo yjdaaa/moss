@@ -258,7 +258,7 @@
     },
     "crates/moss-agent/src/lib.rs": {
       "kind": "prod",
-      "max_lines": 1038
+      "max_lines": 932
     },
     "crates/moss-ai-protocol/src/capability.rs": {
       "kind": "prod",
@@ -502,7 +502,7 @@
     },
     "crates/moss-voice-server/src/tests/chat/turns.rs": {
       "kind": "test",
-      "max_lines": 4227
+      "max_lines": 4182
     },
     "crates/moss-voice-server/src/vision.rs": {
       "kind": "prod",

@@ -3,6 +3,7 @@
 use super::*;
 use std::{
     io::{Read, Write},
+    path::PathBuf,
     process::Command,
     sync::atomic::Ordering,
 };
@@ -96,16 +97,71 @@ fn fixture_worker() {
             println!("NV13_GRANDCHILD_PID={}", child.id());
             std::thread::sleep(Duration::from_secs(18));
         }
+        "detached_wait" | "detached_exit" => {
+            // 模拟 Claude Code 为 Bash 命令另建独立会话/进程组（setsid），并继承输出管道持续写文件。
+            let mut cmd = Command::new(self_executable());
+            cmd.args(command_args("unix_process::tests::fixture_grandchild"))
+                .env("NV13_PROCESS_FIXTURE", "detached_tick")
+                .env("NV13_FIXTURE_MARKER", &marker);
+            // SAFETY: pre_exec runs only async-signal-safe setsid() before exec.
+            unsafe {
+                cmd.pre_exec(|| {
+                    let _ = libc::setsid();
+                    Ok(())
+                });
+            }
+            #[expect(
+                clippy::zombie_processes,
+                reason = "脱离进程组的后代由进程树回收负责终止"
+            )]
+            let child = cmd.spawn().unwrap();
+            std::fs::write(format!("{marker}.pid"), child.id().to_string()).unwrap();
+            println!("NV13_DETACHED_PID={}", child.id());
+            if mode == "detached_exit" {
+                // 等待短暂时间让孙进程启动并被父跟踪器观测到，再让 CLI 正常退出 0。
+                std::thread::sleep(Duration::from_millis(120));
+            } else {
+                std::thread::sleep(Duration::from_secs(18));
+            }
+        }
+        "pipe_holder" => {
+            // 模拟刻意双 fork 且中间父进程立刻退出的极端场景：孤儿进程继续占着 stdout 写端。
+            // 回收可能无法追溯该孤儿，但输出管道必须在有限时限内结束等待且不泄漏读线程。
+            let script = format!(
+                "python3 -c 'import os,time,sys; pid=os.fork()\nif pid>0: os._exit(0)\nos.setsid()\npid2=os.fork()\nif pid2>0: os._exit(0)\nopen(sys.argv[1],\"w\").write(str(os.getpid()))\ntime.sleep(8)\n' {}",
+                marker
+            );
+            let status = Command::new("/bin/sh")
+                .args(["-c", &script])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            println!("NV13_PARENT_DONE");
+        }
         _ => panic!("invalid internal fixture mode"),
     }
 }
 
 #[test]
 fn fixture_grandchild() {
-    if std::env::var("NV13_PROCESS_FIXTURE").ok().as_deref() != Some("grandchild") {
-        return;
+    match std::env::var("NV13_PROCESS_FIXTURE").ok().as_deref() {
+        Some("grandchild") => {
+            std::thread::sleep(Duration::from_secs(18));
+        }
+        Some("detached_tick") => {
+            let marker = std::env::var("NV13_FIXTURE_MARKER").unwrap_or_default();
+            let tick_file = format!("{marker}.ticks");
+            for i in 0..400 {
+                let _ = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&tick_file)
+                    .and_then(|mut f| writeln!(f, "{i}"));
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+        _ => {}
     }
-    std::thread::sleep(Duration::from_secs(18));
 }
 
 #[test]
@@ -271,4 +327,108 @@ fn permission_change_before_stdin_delivery_cancels_without_sending_task() {
         !marker.exists(),
         "revoked run unexpectedly delivered task stdin"
     );
+}
+
+#[test]
+fn detached_session_descendants_are_reaped_on_cancel_timeout_and_normal_exit() {
+    for case in ["cancel", "timeout", "normal"] {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("agent-workspace");
+        std::fs::create_dir(&cwd).unwrap();
+        let marker = root.path().join(format!("detached-{case}"));
+        let pid_path = PathBuf::from(format!("{}.pid", marker.display()));
+        let ticks_path = PathBuf::from(format!("{}.ticks", marker.display()));
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        let watcher = if case == "cancel" {
+            let cancel_worker = cancel.clone();
+            let pid_watch = pid_path.clone();
+            let ticks_watch = ticks_path.clone();
+            Some(std::thread::spawn(move || {
+                for _ in 0..300 {
+                    if pid_watch.exists() && ticks_watch.exists() {
+                        cancel_worker.store(true, Ordering::Release);
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }))
+        } else {
+            None
+        };
+
+        let (mode, timeout) = match case {
+            "cancel" => ("detached_wait", Duration::from_secs(10)),
+            "timeout" => ("detached_wait", Duration::from_millis(450)),
+            _ => ("detached_exit", Duration::from_secs(10)),
+        };
+        let started = Instant::now();
+        let result = run_mode(&cwd, mode, &marker, b"", &cancel, timeout).unwrap();
+        if let Some(handle) = watcher {
+            handle.join().unwrap();
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "{case}: 不得被脱离进程组的子进程拖住管道"
+        );
+        let expected_finish = match case {
+            "cancel" => Finish::Cancelled,
+            "timeout" => Finish::TimedOut,
+            _ => Finish::Completed,
+        };
+        assert_eq!(result.finish, expected_finish, "{case}: {result:?}");
+        assert!(result.children_reaped, "{case}: 后代必须被确认回收");
+        assert!(!result.pipe_timed_out, "{case}: 管道应在回收后正常关闭");
+
+        let detached_pid: libc::pid_t = std::fs::read_to_string(&pid_path)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let probe = unsafe { libc::kill(detached_pid, 0) };
+        assert_eq!(
+            probe, -1,
+            "{case}: 脱离进程组的后代 PID {detached_pid} 仍在存活"
+        );
+        let before = std::fs::read_to_string(&ticks_path).unwrap_or_default();
+        std::thread::sleep(Duration::from_millis(150));
+        let after = std::fs::read_to_string(&ticks_path).unwrap_or_default();
+        assert_eq!(before, after, "{case}: 回收后后代仍在继续写文件");
+    }
+}
+
+#[test]
+fn lingering_pipe_holder_finishes_within_drain_deadline_without_hanging() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().join("agent-workspace");
+    std::fs::create_dir(&cwd).unwrap();
+    let marker = root.path().join("orphan-pid");
+    let started = Instant::now();
+    let result = run_mode(
+        &cwd,
+        "pipe_holder",
+        &marker,
+        b"",
+        &AtomicBool::new(false),
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    let elapsed = started.elapsed();
+    // 清理测试中刻意构造的双 fork 孤儿，避免测试残留后台进程
+    if let Ok(raw) = std::fs::read_to_string(&marker)
+        && let Ok(pid) = raw.trim().parse::<libc::pid_t>()
+        && pid > 1
+    {
+        unsafe {
+            let _ = libc::kill(pid, libc::SIGKILL);
+        }
+    }
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "孤儿占着输出管道时任务必须按时限结束，实际耗时 {elapsed:?}"
+    );
+    assert_eq!(result.finish, Finish::Completed, "{result:?}");
+    assert!(result.pipe_timed_out, "必须如实标记输出管道等待超时");
+    assert!(result.truncated);
+    assert!(result.output.contains("输出管道在结束时限内未关闭"));
 }

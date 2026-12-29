@@ -38,7 +38,7 @@ pub trait AgentRunner: Send + Sync {
         alive: &dyn Fn() -> bool,
     ) -> Result<String, (AgentError, String)>;
 
-    /// Optional progress-aware entry point wired by production runners.
+    /// Optional progress-aware entry point wired by tests.
     fn run_with_progress(
         &self,
         plan: &AgentPlan,
@@ -46,6 +46,24 @@ pub trait AgentRunner: Send + Sync {
         _progress: Option<Arc<super::AgentLiveProgress>>,
     ) -> Result<String, (AgentError, String)> {
         self.run(plan, alive)
+    }
+
+    /// Production entry point: `alive(true)` forces an uncached live check before spawn and
+    /// immediately before writing task stdin; `on_launched` fires once task submission settles.
+    fn run_with_hooks(
+        &self,
+        plan: &AgentPlan,
+        alive: &dyn Fn(bool) -> bool,
+        progress: Option<Arc<super::AgentLiveProgress>>,
+        on_launched: Option<&dyn Fn(Result<(), AgentError>)>,
+    ) -> Result<String, (AgentError, String)> {
+        if !alive(true) {
+            return Err((AgentError::PermissionExpired, String::new()));
+        }
+        if let Some(notify) = on_launched {
+            notify(Ok(()));
+        }
+        self.run_with_progress(plan, &|| alive(false), progress)
     }
 }
 /// 读取 CLI 的版本与帮助文本（只运行 --version / --help，不执行任务）。
@@ -66,6 +84,9 @@ struct RunningAgent {
 }
 
 mod preparation;
+#[cfg(test)]
+mod review_tests;
+mod worker;
 
 #[derive(Default)]
 pub struct AgentSettingsEpoch {
@@ -305,6 +326,9 @@ impl AgentRuns for AgentCoordinator {
         if (self.bench_active)(device_id) {
             return ToolCallResult::err("测试时间窗内不运行本机 Agent");
         }
+        if !laser_contracts::request_scope::is_live() {
+            return ToolCallResult::err("本轮语音已打断或取消，未启动 Agent 任务");
+        }
         if arguments.as_object().is_none_or(|object| object.len() != 1) {
             return ToolCallResult::err("Agent 只接受任务描述");
         }
@@ -312,6 +336,9 @@ impl AgentRuns for AgentCoordinator {
             Ok(value) => value,
             Err(e) => return ToolCallResult::err(Self::err_code(e)),
         };
+        if !laser_contracts::request_scope::is_live() {
+            return ToolCallResult::err("本轮语音已打断或取消，未启动 Agent 任务");
+        }
         let Some(service) = api.agent_approvals() else {
             return ToolCallResult::err("桌面审批服务不可用");
         };
@@ -337,6 +364,13 @@ impl AgentRuns for AgentCoordinator {
         .as_object()
         .cloned()
         .unwrap_or_default();
+        let mode_label = match plan.mode {
+            Mode::Ask => "可修改该目录的文件",
+            Mode::AcceptEdits => "接受编辑",
+            Mode::Plan => "仅计划",
+            Mode::Auto => "自动",
+            Mode::FullAccess => "完全访问",
+        };
         let summary = format!(
             "请求 {} 在工作目录 {} 执行任务（{}）：{}；使用本机 CLI 账户，可能产生费用",
             provider.as_str(),
@@ -344,7 +378,7 @@ impl AgentRuns for AgentCoordinator {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or(""),
-            plan.mode.as_str(),
+            mode_label,
             task.chars().take(110).collect::<String>()
         );
         let record = match service.create_agent_run(
@@ -402,20 +436,33 @@ impl AgentRuns for AgentCoordinator {
         ))
     }
     fn execute(&self, record: &ApprovalRecord) -> (u16, Value) {
-        let (plan, ctx, permit) = match self.prepare_record(record) {
-            Ok(p) => p,
-            Err(e) => return Self::response(e.http_status(), &e.message(), e.code()),
-        };
         let Some(api) = self.api.upgrade() else {
             return Self::response(503, "MOSS 已停止", "agent_unavailable");
         };
-        if api.agent_approvals().is_none() {
+        let Some(approvals) = api.agent_approvals() else {
             return Self::response(503, "审批服务不可用", "agent_unavailable");
+        };
+        let fail_unused = |code: &str, msg: &str| {
+            let _ = approvals.fail_unused_agent_approval(&record.approval_id, code, msg);
+        };
+        if !laser_contracts::request_scope::is_live() {
+            let msg = "本轮语音已打断或取消，未启动 Agent 任务";
+            fail_unused("agent_permission_expired", msg);
+            return Self::response(409, msg, "agent_permission_expired");
         }
+        let (plan, ctx, permit) = match self.prepare_record(record) {
+            Ok(p) => p,
+            Err(e) => {
+                fail_unused(e.code(), &e.message());
+                return Self::response(e.http_status(), &e.message(), e.code());
+            }
+        };
         let Some(me) = self.me.upgrade() else {
+            fail_unused("agent_unavailable", "Agent 服务不可用");
             return Self::response(503, "Agent 服务不可用", "agent_unavailable");
         };
         let Some(request) = record.request.as_ref() else {
+            fail_unused("approval_mismatch", "审批缺少执行参数");
             return Self::response(409, "审批缺少执行参数", "approval_mismatch");
         };
         let digest = approval_digest(
@@ -446,12 +493,7 @@ impl AgentRuns for AgentCoordinator {
             finished_at: None,
             error_code: None,
         };
-        if let Err(e) = api
-            .agent_approvals()
-            .map_or(Err(ApprovalError::Mismatch), |approvals| {
-                approvals.consume_agent_run(&record.approval_id, &digest, &run, &permit)
-            })
-        {
+        if let Err(e) = approvals.consume_agent_run(&record.approval_id, &digest, &run, &permit) {
             return Self::response(e.http_status(), &e.message(), e.code());
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -465,123 +507,20 @@ impl AgentRuns for AgentCoordinator {
                 },
             );
         }
-        // 批准后在后台运行，审批卡不必等最长 5 分钟；结果写进运行记录，在语音中心 Agent 卡查看。
-        // spawn 失败时闭包被丢弃，api 句柄不归还，先克隆一份用于失败收口。
-        let api_on_spawn_failure = api.clone();
-        let id_on_spawn_failure = id.clone();
-        let spawned = std::thread::Builder::new()
-            .name(format!("agent-{id}"))
-            .spawn(move || {
-                // 停止与语音授权是原子位，每次轮询立即检查；会话、严格模式与配置（工作目录、CLI、开关）
-                // 每秒核对一次，改了就停。核对全部收进这 1 秒窗口，避免运行器 40ms 轮询反复抢全局 DB 锁
-                // （2026-10-17 审查发现；首次调用立即做全套核对）。
-                let checked_at = std::cell::Cell::new(None::<std::time::Instant>);
-                let checks_ok = std::cell::Cell::new(false);
-                let startup_checks = std::cell::Cell::new(0);
-                let alive = || {
-                    if stop.load(Ordering::Acquire) || !permit.load(Ordering::Acquire) {
-                        return false;
-                    }
-                    // 进程创建前及提交 stdin 前都重新核对，启动阶段不复用 1 秒缓存。
-                    let checks = startup_checks.get();
-                    startup_checks.set(checks + 1);
-                    if checks >= 4
-                        && checked_at.get().is_some_and(|checked| {
-                            checked.elapsed() < std::time::Duration::from_secs(1)
-                        })
-                    {
-                        return checks_ok.get();
-                    }
-                    checked_at.set(Some(std::time::Instant::now()));
-                    let ok = api.voice_session_allowed(&ctx_device(&ctx), &ctx_session(&ctx))
-                        && api.strict_mode()
-                        && !(me.bench_active)(&ctx_device(&ctx))
-                        && me
-                            .prepare_cached(plan.provider, &plan.stdin)
-                            .is_ok_and(|current| current.config_revision == plan.config_revision);
-                    checks_ok.set(ok);
-                    ok
-                };
-                let result = if alive() {
-                    me.runner
-                        .run_with_progress(&plan, &alive, Some(progress.clone()))
-                } else {
-                    Err((AgentError::PermissionExpired, String::new()))
-                };
-                let stopped = stop.load(Ordering::Acquire);
-                let (status, output, code) = match result {
-                    Ok(output) if alive() => ("completed", output, None),
-                    Ok(output) => (
-                        "cancelled",
-                        output,
-                        Some(if stopped {
-                            "agent_stopped"
-                        } else {
-                            "agent_permission_expired"
-                        }),
-                    ),
-                    Err((error, output)) => (
-                        if stopped {
-                            "cancelled"
-                        } else if error == AgentError::TimedOut {
-                            "timed_out"
-                        } else {
-                            "failed"
-                        },
-                        output,
-                        Some(if stopped {
-                            "agent_stopped"
-                        } else {
-                            error.code()
-                        }),
-                    ),
-                };
-                let final_lines = progress
-                    .output_lines()
-                    .max(u64::try_from(output.lines().count()).unwrap_or(0));
-                let final_elapsed = progress.elapsed_secs();
-                let (truncated, output) = bounded_text(&output, 256 * 1024);
-                if let Ok(mut metrics) = me.finished_metrics.lock() {
-                    if metrics.len() >= MAX_RUN_RECORDS {
-                        metrics.clear();
-                    }
-                    metrics.insert(id.clone(), (final_elapsed, final_lines));
-                }
-                if let Some(approvals) = api.agent_approvals() {
-                    let _ = approvals.finish_agent_run(&id, status, &output, truncated, code);
-                }
-                if let Ok(mut last) = me.last_finish.lock() {
-                    *last = Some(std::time::Instant::now());
-                }
-                if let Ok(mut running) = me.running.lock() {
-                    running.remove(&id);
-                }
-            });
-        if spawned.is_err() {
-            // 运行记录已经以 running 写入：必须当场收口，否则本次进程内既停不了也永远显示运行中
-            // （2026-10-17 审查发现；此前只返回 500，把记录留在 running）。
-            if let Ok(mut running) = self.running.lock() {
-                running.remove(&id_on_spawn_failure);
-            }
-            if let Some(approvals) = api_on_spawn_failure.agent_approvals() {
-                let _ = approvals.finish_agent_run(
-                    &id_on_spawn_failure,
-                    "failed",
-                    "",
-                    false,
-                    Some("agent_thread_spawn_failed"),
-                );
-            }
-            return Self::response(
-                500,
-                "无法启动 Agent 任务线程，已记为失败",
-                "agent_thread_spawn_failed",
-            );
-        }
-        (
-            200,
-            json!({"success":true,"result":"已开始运行 Agent 任务；完成后在语音中心的 Agent 卡查看结果，运行中可以随时停止"}),
-        )
+        let launch_live = laser_contracts::request_scope::current_live_check();
+        let wait_launch = launch_live.is_some() || plan.mode != Mode::Ask;
+        worker::spawn_worker(worker::WorkerLaunch {
+            me,
+            api,
+            id,
+            plan,
+            ctx,
+            permit,
+            stop,
+            progress,
+            launch_live,
+            wait_launch,
+        })
     }
     fn stop(&self, run_id: &str) -> bool {
         AgentCoordinator::stop(self, run_id)

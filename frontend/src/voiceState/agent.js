@@ -4,6 +4,7 @@
 
 const AGENT_ERROR_TEXT = {
   agent_auto_unavailable: "Claude Code 版本或账号未能确认自动模式，任务已拒绝",
+  agent_busy: "已有一个 Agent 任务在运行，等它结束或先停止",
   agent_config_changed: "配置已更改，请重新发起任务",
   agent_disabled: "未开启",
   agent_strict_mode_required: "需要先开启严格模式",

@@ -76,6 +76,87 @@ impl ToolLatch {
     }
 }
 
+/// 已放行语音轮次的实时有效性句柄，由家居（`HomeTurn`）与本机 Agent 工具共用：
+/// 快照本批放行时刻的 `release`、`tool_latch` 与测试时间窗；一旦本轮被打断、撤回、重新暂停
+/// （`release` 变化或发送端丢弃）或进入测试时间窗，立刻失效。
+#[derive(Clone)]
+pub struct ReleasedTurn {
+    release: tokio::sync::watch::Receiver<bool>,
+    latch: Arc<ToolLatch>,
+    bench: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl ReleasedTurn {
+    pub(crate) fn snapshot(
+        gate: Option<&TurnGate>,
+        simulated: bool,
+        bench: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    ) -> Option<Self> {
+        let gate = gate?;
+        if simulated {
+            return None;
+        }
+        // Snapshot this release. A pause followed by resume invalidates old workers too.
+        let mut release = gate.release.clone();
+        if !*release.borrow_and_update() || !gate.tool_latch.tools_started() {
+            return None;
+        }
+        Some(Self {
+            release,
+            latch: gate.tool_latch.clone(),
+            bench,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        release: tokio::sync::watch::Receiver<bool>,
+        latch: Arc<ToolLatch>,
+        bench: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    ) -> Self {
+        Self {
+            release,
+            latch,
+            bench,
+        }
+    }
+
+    pub fn live(&self) -> bool {
+        self.latch.tools_started()
+            && matches!(self.release.has_changed(), Ok(false))
+            && !self.bench.as_ref().is_some_and(|check| check())
+    }
+}
+
+/// 绑定单次异步工具调用生命周期的实时校验句柄：异步调用方被中止/放弃丢弃 `running` 后，
+/// `spawn_blocking` 后台线程立即感知并取消启动。
+#[derive(Clone)]
+pub struct ActiveCall {
+    turn: ReleasedTurn,
+    running: Weak<()>,
+}
+
+impl ActiveCall {
+    pub fn new(turn: ReleasedTurn, running: &Arc<()>) -> Self {
+        Self {
+            turn,
+            running: Arc::downgrade(running),
+        }
+    }
+
+    pub fn live(&self) -> bool {
+        self.turn.live() && self.running.upgrade().is_some()
+    }
+}
+
+tokio::task_local! {
+    pub(crate) static RELEASED_TURN: ReleasedTurn;
+}
+
+pub(crate) fn is_agent_tool(name: &str) -> bool {
+    matches!(name, "agent_codex" | "agent_claude_code")
+}
+
 impl Turn {
     pub(super) async fn wait_release(&self) {
         if let Some(mut release) = self.gate.as_ref().map(|gate| gate.release.clone())
@@ -108,12 +189,12 @@ impl Turn {
     ) -> impl std::future::Future<Output = Vec<(ToolCall, ToolOutcome)>> + Send + 'static {
         let mut set = tokio::task::JoinSet::new();
         let trace_on = self.trace_on();
-        let home_batch = crate::home_tools::HomeTurn::batch(
-            &calls,
+        let released_batch = ReleasedTurn::snapshot(
             self.gate.as_ref(),
             self.simulated,
             self.live_bench_window.clone(),
         );
+        let home_batch = crate::home_tools::HomeTurn::batch(&calls, released_batch.as_ref());
         for (index, call) in calls.iter().cloned().enumerate() {
             let description = if trace_on {
                 self.tool_descriptions
@@ -124,6 +205,7 @@ impl Turn {
                 None
             };
             let home_turn = home_batch.clone();
+            let agent_turn = released_batch.clone();
             let tools = self.conversation.tools.clone();
             let device = self.device.clone();
             let context = self.context.clone();
@@ -271,6 +353,14 @@ impl Turn {
                                         &call.function.name, &call.function.arguments)).await
                                 } else {
                                     crate::home_tools::rejected_batch(&call.function.name, &call.function.arguments)
+                                }
+                            }
+                            None if is_agent_tool(&call.function.name) => {
+                                if let Some(turn) = agent_turn {
+                                    RELEASED_TURN.scope(turn, tools.call(&context,
+                                        &call.function.name, &call.function.arguments)).await
+                                } else {
+                                    ToolOutcome::Reply("本轮语音未放行或已取消，未启动 Agent 任务".into())
                                 }
                             }
                             None => {

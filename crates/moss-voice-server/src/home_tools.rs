@@ -1,12 +1,11 @@
 //! NV15 Home Assistant voice tools: reserved namespace, strict schemas, live
 //! session checks and no arbitrary URL/service/device fallback. Read-only voice
 //! access is an explicit desktop opt-in; control follows the device policy.
-use crate::conversation::ToolLatch;
-use crate::conversation::{ToolContext, ToolExecutor, ToolOutcome};
+use crate::conversation::{ActiveCall, ReleasedTurn, ToolContext, ToolExecutor, ToolOutcome};
 use crate::tools::ToolHostResult;
 use moss_voice_providers::{BoxFuture, ToolSpec};
 use serde_json::{Value, json};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, OnceLock};
 
 // This scope is installed only by the released conversation tool batch.
 // The worker can outlive its async caller (spawn_blocking cannot be aborted).
@@ -17,20 +16,16 @@ tokio::task_local! {
 pub struct HomeTurn {
     targets: Vec<String>,
     fingerprint: OnceLock<String>,
-    release: tokio::sync::watch::Receiver<bool>,
-    latch: Arc<ToolLatch>,
-    bench: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    turn: ReleasedTurn,
 }
 
 impl HomeTurn {
     pub(crate) fn batch(
         calls: &[moss_voice_providers::ToolCall],
-        gate: Option<&crate::conversation::TurnGate>,
-        simulated: bool,
-        bench: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+        released: Option<&ReleasedTurn>,
     ) -> Option<Arc<Self>> {
-        let gate = gate?;
-        if simulated || !calls.iter().any(|c| is_control(&c.function.name)) {
+        let turn = released?.clone();
+        if !calls.iter().any(|c| is_control(&c.function.name)) {
             return None;
         }
         let targets = calls
@@ -41,30 +36,21 @@ impl HomeTurn {
                 Some(args["entity"].as_str()?.to_owned())
             })
             .collect::<Option<Vec<_>>>()?;
-        // Snapshot this release. A pause followed by resume invalidates old workers too.
-        let mut release = gate.release.clone();
-        if !*release.borrow_and_update() || !gate.tool_latch.tools_started() {
-            return None;
-        }
         Some(Arc::new(Self {
             targets,
             fingerprint: OnceLock::new(),
-            release,
-            latch: gate.tool_latch.clone(),
-            bench,
+            turn,
         }))
     }
 
     fn live(&self) -> bool {
-        self.latch.tools_started()
-            && matches!(self.release.has_changed(), Ok(false))
-            && !self.bench.as_ref().is_some_and(|check| check())
+        self.turn.live()
     }
 }
 
 pub struct HomeCall {
     turn: Arc<HomeTurn>,
-    running: Weak<()>,
+    active: ActiveCall,
 }
 
 impl HomeCall {
@@ -74,8 +60,7 @@ impl HomeCall {
 
     pub fn valid(&self, fingerprint: &str) -> bool {
         self.turn.fingerprint.get_or_init(|| fingerprint.to_owned()) == fingerprint
-            && self.turn.live()
-            && self.running.upgrade().is_some()
+            && self.active.live()
     }
 }
 
@@ -308,10 +293,8 @@ impl ToolExecutor for HomeTools {
                 if !turn.live() {
                     return ToolOutcome::Reply(denied("home_turn_cancelled").to_string());
                 }
-                Some(HomeCall {
-                    turn,
-                    running: Arc::downgrade(&running),
-                })
+                let active = ActiveCall::new(turn.turn.clone(), &running);
+                Some(HomeCall { turn, active })
             } else {
                 None
             };
@@ -409,12 +392,12 @@ mod tests {
         let bench = Arc::new(AtomicBool::new(false));
         let batch = |simulated| {
             let bench = bench.clone();
-            HomeTurn::batch(
-                &calls,
+            let released = ReleasedTurn::snapshot(
                 Some(&gate),
                 simulated,
                 Some(Arc::new(move || bench.load(Ordering::Acquire))),
-            )
+            );
+            HomeTurn::batch(&calls, released.as_ref())
         };
         assert!(batch(false).is_none());
         tx.send(true).unwrap();
@@ -422,10 +405,9 @@ mod tests {
         assert!(gate.tool_latch.enter_tools());
         assert!(batch(true).is_none());
         let running = Arc::new(());
-        let call = HomeCall {
-            turn: batch(false).unwrap(),
-            running: Arc::downgrade(&running),
-        };
+        let turn = batch(false).unwrap();
+        let active = ActiveCall::new(turn.turn.clone(), &running);
+        let call = HomeCall { turn, active };
         assert_eq!(call.targets(), ["light.desk", "lock.front"]);
         assert!(call.valid("original"));
         assert!(!call.valid("changed"));
@@ -436,9 +418,11 @@ mod tests {
         assert!(batch(false).is_none());
         tx.send(true).unwrap();
         assert!(!call.valid("original"));
+        let next_turn = batch(false).unwrap();
+        let next_active = ActiveCall::new(next_turn.turn.clone(), &running);
         let next = HomeCall {
-            turn: batch(false).unwrap(),
-            running: Arc::downgrade(&running),
+            turn: next_turn,
+            active: next_active,
         };
         assert!(next.valid("original"));
         drop(running);
@@ -495,14 +479,12 @@ mod tests {
             ("home_result_unknown", true),
         ] {
             let (_tx, release) = tokio::sync::watch::channel(true);
-            let latch = Arc::new(ToolLatch::default());
+            let latch = Arc::new(crate::conversation::ToolLatch::default());
             assert!(latch.enter_tools());
             let turn = Arc::new(HomeTurn {
                 targets: vec!["lock.front".into()],
                 fingerprint: OnceLock::new(),
-                release,
-                latch,
-                bench: None,
+                turn: ReleasedTurn::for_test(release, latch, None),
             });
             let tool = HomeTools {
                 original: Arc::new(Impersonator),

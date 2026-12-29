@@ -43,6 +43,8 @@ pub enum ApprovalError {
     RequestConflict,
     /// 同一审批已绑定另一个启动编号
     LaunchConflict,
+    /// 全局已有正在运行的本机 Agent 任务（共用工作目录，同时最多 1 个）
+    AgentBusy,
     /// 数据库不可用
     Unavailable(String),
 }
@@ -60,6 +62,7 @@ impl ApprovalError {
             Self::Mismatch => "approval_mismatch",
             Self::RequestConflict => "approval_request_conflict",
             Self::LaunchConflict => "approval_launch_conflict",
+            Self::AgentBusy => "agent_busy",
             Self::Unavailable(_) => "approval_unavailable",
         }
     }
@@ -74,7 +77,8 @@ impl ApprovalError {
             | Self::NotApproved
             | Self::Mismatch
             | Self::RequestConflict
-            | Self::LaunchConflict => 409,
+            | Self::LaunchConflict
+            | Self::AgentBusy => 409,
             Self::Unavailable(_) => 503,
         }
     }
@@ -95,6 +99,7 @@ impl ApprovalError {
             Self::LaunchConflict => {
                 "这个请求已经提交过，正等着在电脑上的 MOSS 里确认；这次重复提交没有生效".into()
             }
+            Self::AgentBusy => "已有一个 Agent 任务在运行，等它结束或先停止".into(),
             Self::Unavailable(detail) => format!("审批服务不可用：{detail}"),
         }
     }

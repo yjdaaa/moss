@@ -265,8 +265,19 @@ impl ToolHost for DesktopToolHost {
     }
 
     fn call(&self, context: &ToolContext, name: &str, arguments: &Value) -> ToolHostResult {
-        // 从这一轮对话开始算起：模型思考、等用户把话说完期间按的急停，都要拦住随后的运动请求
-        let _request_scope = laser_contracts::request_scope::enter(context.requested_at);
+        self.call_with_live(context, name, arguments, None)
+    }
+
+    fn call_with_live(
+        &self,
+        context: &ToolContext,
+        name: &str,
+        arguments: &Value,
+        live: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    ) -> ToolHostResult {
+        // 从这一轮对话开始算起：模型思考、等用户把话说完期间按的急停，以及探测期间的打断，都要拦住随后的动作
+        let _request_scope =
+            laser_contracts::request_scope::enter_with_live(context.requested_at, live);
         let result = if matches!(name, "agent_codex" | "agent_claude_code") {
             let caller = laser_contracts::CallerContext::Voice {
                 device_id: context.device_id.clone(),

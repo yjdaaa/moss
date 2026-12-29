@@ -1,29 +1,29 @@
 //! NV13 Unix / macOS process-lifetime harness.
 //!
-//! Mirrors `windows_process`: spawns the CLI inside a dedicated process group
-//! (`process_group(0)` / `setpgid(0, 0)` before `exec`), re-checks revocation
-//! before delivering task `stdin`, enforces the exact `CLI_ENV_KEYS` environment
-//! whitelist, drains and redacts bounded `stdout`/`stderr`, and kills + reaps
-//! the entire process group (`kill(-pgid, SIGKILL)` until `ESRCH`) on exit,
-//! cancellation, revocation, or timeout.
-//! Like Windows Job Objects, process groups bound process-tree lifetime only and
-//! do not restrict filesystem reads or network access outside the CLI's own sandbox.
+//! Spawns the CLI inside a dedicated process group (`process_group(0)` / `setpgid(0, 0)`),
+//! tracks all descendant processes (including commands spawned in their own process group or
+//! session), verifies kernel start time before signaling to avoid PID-reuse mis-kills, drains
+//! `stdout`/`stderr` with bounded non-blocking `poll` so orphaned pipe holders never hang or
+//! leak reader threads, and re-checks live authorization immediately before spawn and task
+//! body delivery.
 
+mod reap;
 #[cfg(test)]
 mod tests;
 
+use super::{
+    AgentError, MAX_RUN_SECONDS, RunOptions,
+    cli_io::{Advance, Input, Output, drain_unix},
+};
 #[cfg(test)]
 use super::{MAX_OUTPUT_BYTES, MAX_OUTPUT_LINE_BYTES};
-use super::{
-    MAX_RUN_SECONDS,
-    cli_io::{Input, Output, drain},
-};
+use reap::ProcessTreeTracker;
 use std::{
     collections::BTreeMap,
     io,
     os::unix::process::CommandExt,
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -32,8 +32,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const POLL_INTERVAL: Duration = Duration::from_millis(40);
+const POLL_INTERVAL: Duration = Duration::from_millis(30);
 const REAP_DEADLINE: Duration = Duration::from_secs(5);
+const DRAIN_AFTER_EXIT_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Finish {
@@ -58,6 +59,11 @@ pub(super) struct ProcessResult {
         expect(dead_code, reason = "audited by process-harness unit tests")
     )]
     pub children_reaped: bool,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "audited by process-harness unit tests")
+    )]
+    pub pipe_timed_out: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +73,6 @@ pub(super) enum ProcessFailure {
     PipeFailed,
     WaitFailed,
     ReadFailed,
-    ReapUnconfirmed,
 }
 
 pub(super) fn validate_environment(env: &BTreeMap<String, String>) -> Result<(), ProcessFailure> {
@@ -100,8 +105,7 @@ pub(super) fn validate_environment(env: &BTreeMap<String, String>) -> Result<(),
     Ok(())
 }
 
-/// Guard for a dedicated Unix process group (`pgid > 1`). Dropping an unreaped
-/// guard sends `SIGKILL` to `-pgid` so descendants do not survive panics/timeouts.
+/// Guard for a dedicated Unix probe process group (`pgid > 1`).
 pub(super) struct ProcessGroupGuard {
     pgid: libc::pid_t,
     reaped: bool,
@@ -131,7 +135,7 @@ pub(super) fn confine_running_group(pid: u32) -> ProcessGroupGuard {
 }
 
 /// Check whether the group leader `pgid` has exited without reaping its zombie (`WNOWAIT`),
-/// keeping the kernel PID/PGID pinned until `kill(-pgid, SIGKILL)` finishes.
+/// keeping the kernel PID/PGID pinned until group signals finish.
 pub(super) fn wait_exited_without_reaping(pgid: libc::pid_t, nohang: bool) -> io::Result<bool> {
     if pgid <= 1 {
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
@@ -155,36 +159,6 @@ pub(super) fn wait_exited_without_reaping(pgid: libc::pid_t, nohang: bool) -> io
     }
 }
 
-fn reap_group(
-    guard: &mut ProcessGroupGuard,
-    child: &mut Child,
-) -> Result<Option<std::process::ExitStatus>, ProcessFailure> {
-    if guard.pgid <= 1 {
-        return Err(ProcessFailure::ReapUnconfirmed);
-    }
-    // SAFETY: leader has not been waitpid-reaped yet, so kill(-pgid, SIGKILL) cannot hit a recycled PID.
-    unsafe {
-        let _ = libc::kill(-guard.pgid, libc::SIGKILL);
-    }
-    let exit_status = child.wait().ok();
-    let started = Instant::now();
-    loop {
-        // SAFETY: signal 0 probes whether any member remains in process group `pgid`.
-        let probe = unsafe { libc::kill(-guard.pgid, 0) };
-        if probe == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-            guard.reaped = true;
-            return Ok(exit_status);
-        }
-        if started.elapsed() > REAP_DEADLINE {
-            return Err(ProcessFailure::ReapUnconfirmed);
-        }
-        unsafe {
-            let _ = libc::kill(-guard.pgid, libc::SIGKILL);
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-}
-
 #[cfg_attr(
     not(test),
     expect(
@@ -202,22 +176,29 @@ pub(super) fn run_fixture_process(
     cancel: &AtomicBool,
     timeout: Duration,
 ) -> Result<ProcessResult, ProcessFailure> {
-    run_fixture_process_with_progress(
-        executable, args, cwd, env, stdin, alive, cancel, timeout, None, false,
+    run_process(
+        executable,
+        args,
+        cwd,
+        env,
+        stdin,
+        &|_| alive(),
+        cancel,
+        timeout,
+        RunOptions::default(),
     )
 }
 
-pub(super) fn run_fixture_process_with_progress(
+pub(super) fn run_process(
     executable: &Path,
     args: &[String],
     cwd: &Path,
     env: &BTreeMap<String, String>,
     stdin: &[u8],
-    alive: &dyn Fn() -> bool,
+    alive: &dyn Fn(bool) -> bool,
     cancel: &AtomicBool,
     timeout: Duration,
-    progress: Option<Arc<super::AgentLiveProgress>>,
-    auto: bool,
+    options: RunOptions<'_>,
 ) -> Result<ProcessResult, ProcessFailure> {
     if !executable.is_absolute()
         || !executable.is_file()
@@ -227,8 +208,8 @@ pub(super) fn run_fixture_process_with_progress(
         || stdin.len() > 128 * 1024
         || args.len() > 64
         || args.iter().any(|arg| arg.contains('\0'))
-        || !alive()
         || cancel.load(Ordering::Acquire)
+        || !alive(true)
     {
         return Err(ProcessFailure::InvalidInput);
     }
@@ -246,27 +227,24 @@ pub(super) fn run_fixture_process_with_progress(
         .process_group(0);
 
     let mut child = command.spawn().map_err(|_| ProcessFailure::StartFailed)?;
-
-    let pgid = i32::try_from(child.id()).map_err(|_| ProcessFailure::StartFailed)?;
-    if pgid <= 1 {
+    let root_pid = i32::try_from(child.id()).map_err(|_| ProcessFailure::StartFailed)?;
+    if root_pid <= 1 {
         let _ = child.kill();
         let _ = child.wait();
         return Err(ProcessFailure::StartFailed);
     }
-    let mut group = ProcessGroupGuard {
-        pgid,
-        reaped: false,
-    };
+    let mut tracker = ProcessTreeTracker::new(root_pid);
 
-    // Re-check immediately after spawn before writing task stdin; kill entire group if revoked.
-    if !alive() || cancel.load(Ordering::Acquire) {
+    // Re-check live authorization immediately after spawn before writing task stdin.
+    if cancel.load(Ordering::Acquire) || !alive(true) {
         drop(child.stdin.take());
-        reap_group(&mut group, &mut child)?;
+        let (_, children_reaped) = tracker.reap(&mut child, true);
         return Ok(ProcessResult {
             finish: Finish::Cancelled,
             output: String::new(),
             truncated: false,
-            children_reaped: true,
+            children_reaped,
+            pipe_timed_out: false,
         });
     }
 
@@ -275,39 +253,76 @@ pub(super) fn run_fixture_process_with_progress(
     let child_stderr = child.stderr.take().ok_or(ProcessFailure::PipeFailed)?;
 
     let collector = Arc::new(Mutex::new(Output::default()));
+    let drain_stop_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     let out = Arc::clone(&collector);
     let err = Arc::clone(&collector);
-    let mut input = Input::new(child_stdin, stdin, auto);
+    let mut input = Input::new(child_stdin, stdin, options.auto);
     let check = input.auto.clone();
-    let out_progress = progress.clone();
-    let err_progress = progress;
-    let stdout = thread::spawn(move || drain(child_stdout, check, out, out_progress));
-    let stderr = thread::spawn(move || drain(child_stderr, None, err, err_progress));
-    let initialized = input.start().is_ok();
+    let out_progress = options.progress.clone();
+    let err_progress = options.progress;
+    let out_stop = Arc::clone(&drain_stop_at);
+    let err_stop = Arc::clone(&drain_stop_at);
+    let stdout =
+        thread::spawn(move || drain_unix(child_stdout, check, out, out_progress, out_stop));
+    let stderr = thread::spawn(move || drain_unix(child_stderr, None, err, err_progress, err_stop));
 
+    if !options.auto
+        && let Some(notify) = options.on_launched
+    {
+        notify(Ok(()));
+    }
+
+    let initialized = input.start().is_ok();
     let started = Instant::now();
     let deadline = timeout.min(Duration::from_secs(MAX_RUN_SECONDS));
+    let mut wait_failed = false;
+
     let early_finish = loop {
-        if cancel.load(Ordering::Acquire) || !alive() {
+        tracker.refresh();
+        if cancel.load(Ordering::Acquire) || !alive(false) {
             break Some(Finish::Cancelled);
         }
-        if !initialized || !input.advance() {
+        if !initialized {
             break Some(Finish::AutoUnavailable);
+        }
+        match input.advance(&|| !cancel.load(Ordering::Acquire) && alive(true)) {
+            Advance::Continue => {}
+            Advance::Sent => {
+                if let Some(notify) = options.on_launched {
+                    notify(Ok(()));
+                }
+            }
+            Advance::Cancelled => break Some(Finish::Cancelled),
+            Advance::AutoUnavailable => break Some(Finish::AutoUnavailable),
         }
         if started.elapsed() >= deadline {
             break Some(Finish::TimedOut);
         }
-        match wait_exited_without_reaping(group.pgid, true) {
+        match wait_exited_without_reaping(tracker.pgid(), true) {
             Ok(true) => break None,
             Ok(false) => thread::sleep(POLL_INTERVAL),
             Err(_) => {
-                let _ = reap_group(&mut group, &mut child)?;
-                return Err(ProcessFailure::WaitFailed);
+                wait_failed = true;
+                break Some(Finish::Cancelled);
             }
         }
     };
 
-    let exit_status = reap_group(&mut group, &mut child)?;
+    let (exit_status, children_reaped) = tracker.reap(&mut child, early_finish.is_some());
+    input.abort_write();
+    *drain_stop_at.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(Instant::now() + DRAIN_AFTER_EXIT_TIMEOUT);
+
+    let read_out = stdout.join().map_err(|_| ProcessFailure::ReadFailed)?;
+    let read_err = stderr.join().map_err(|_| ProcessFailure::ReadFailed)?;
+    let out_timed_out = read_out.map_err(|_| ProcessFailure::ReadFailed)?;
+    let err_timed_out = read_err.map_err(|_| ProcessFailure::ReadFailed)?;
+    let pipe_timed_out = out_timed_out || err_timed_out;
+
+    if wait_failed {
+        return Err(ProcessFailure::WaitFailed);
+    }
+
     let finish = match early_finish {
         Some(f) => f,
         None => match exit_status.and_then(|s| s.code()) {
@@ -316,24 +331,31 @@ pub(super) fn run_fixture_process_with_progress(
             None => Finish::ExitFailure(128),
         },
     };
-    let read_out = stdout.join().map_err(|_| ProcessFailure::ReadFailed)?;
-    let read_err = stderr.join().map_err(|_| ProcessFailure::ReadFailed)?;
-    if read_out.is_err() || read_err.is_err() {
-        return Err(ProcessFailure::ReadFailed);
-    }
     let finish = if !input.confirmed() && !matches!(finish, Finish::TimedOut | Finish::Cancelled) {
         Finish::AutoUnavailable
     } else {
         finish
     };
+    if finish == Finish::AutoUnavailable
+        && let Some(notify) = options.on_launched
+    {
+        notify(Err(AgentError::AutoUnavailable));
+    }
     if !input.wrote() && finish == Finish::Completed {
         return Err(ProcessFailure::PipeFailed);
     }
-    let collected = collector.lock().unwrap_or_else(|e| e.into_inner());
+    let mut collected = collector.lock().unwrap_or_else(|e| e.into_inner());
+    if pipe_timed_out {
+        collected.add_line(
+            "[输出管道在结束时限内未关闭，已强制结束读取]".as_bytes(),
+            false,
+        );
+    }
     Ok(ProcessResult {
         finish,
         output: collected.buffer.clone(),
         truncated: collected.truncated,
-        children_reaped: true,
+        children_reaped: children_reaped && !pipe_timed_out,
+        pipe_timed_out,
     })
 }
