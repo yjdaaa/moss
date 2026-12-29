@@ -460,16 +460,14 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                     initial_llm_web_search,
                 )),
                 chat_log_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                debug_inject: Arc::new(Mutex::new(DebugInjectRuntime::default())),
                 debug_gate: Arc::new(moss_voice_server::debug_api::DebugApiGate::new()),
                 debug_listener: Arc::new(Mutex::new(None)),
                 debug_listener_gen_seq: std::sync::atomic::AtomicU64::new(0),
                 debug_listener_live_ports: Arc::new(Mutex::new(std::collections::HashMap::new())),
                 ai_test_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 active_ai_test_cancels: Mutex::new(Vec::new()),
-                debug_quota_lock: Arc::new(Mutex::new(())),
-                debug_quota_high_water: Mutex::new(None),
-                debug_camera_view_grant: Mutex::new(None),
+                debug_camera_view_enabled: std::sync::atomic::AtomicBool::new(false),
+                debug_camera_view_epoch: std::sync::atomic::AtomicU64::new(0),
                 last_error: Mutex::new(None),
                 diagnostics,
                 scheme_latencies,
@@ -818,7 +816,7 @@ impl BuiltinVoice {
             };
             let active_job_api = self.host.api_service.clone();
             let weak_for_wake_word = self.self_weak.clone();
-            let weak_for_camera_consent = self.self_weak.clone();
+            let weak_cam = self.self_weak.clone();
             let debug_trace_control = Arc::new(DesktopProcessTraceControl {
                 settings_file: self.settings_file(),
                 trace: self.host.api_service.process_trace().cloned(),
@@ -883,10 +881,8 @@ impl BuiltinVoice {
                 debug_process_trace: Some(debug_trace_control),
                 debug_tts_bench: Some(debug_tts_bench),
                 debug_gate: Some(self.debug_gate.clone()),
-                simulated_camera_consent: Some(Arc::new(move || {
-                    weak_for_camera_consent.upgrade().is_some_and(|builtin| {
-                        builtin.consume_debug_camera_view_grant_for_simulated_turn()
-                    })
+                simulated_camera_allowance: Some(Arc::new(move || {
+                    weak_cam.upgrade()?.active_debug_camera_view_epoch(None)
                 })),
                 timers,
                 bind_retry_attempts,

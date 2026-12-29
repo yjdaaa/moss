@@ -495,7 +495,6 @@ pub fn run() {
             voice_builtin::voice_camera_devices,
             voice_builtin::voice_camera_request_permission,
             voice_builtin::voice_camera_test,
-            voice_builtin::voice_debug_camera_view_grant,
             voice_builtin::voice_plugins_status,
             voice_builtin::voice_plugins_save,
             voice_context::voice_context_manage,
@@ -1021,13 +1020,22 @@ mod tests {
             "allow-voice-camera-devices",
             "allow-voice-camera-request-permission",
             "allow-voice-camera-test",
-            "allow-voice-debug-camera-view-grant",
         ] {
             assert!(
                 permissions.iter().any(|item| item == required),
                 "voice-vision.json 缺少 {required}"
             );
         }
+        assert!(
+            !permissions
+                .iter()
+                .any(|item| item == "allow-voice-debug-camera-view-grant"),
+            "旧一次性看图许可权限必须彻底移除"
+        );
+        assert!(
+            !include_str!("../build.rs").contains("voice_debug_camera_view_grant"),
+            "build.rs 不得残留旧命令 voice_debug_camera_view_grant"
+        );
         for value in permissions {
             assert!(!default.contains(value.as_str().unwrap()));
         }
@@ -1088,7 +1096,6 @@ mod tests {
                     "voice_camera_devices",
                     "voice_camera_request_permission",
                     "voice_camera_test",
-                    "voice_debug_camera_view_grant",
                 ][..],
             ),
         ];
@@ -1294,6 +1301,8 @@ mod tests {
             ("voice-private", "http://127.0.0.1:19666/"),
             ("main", "http://127.0.0.1:8003/"),
             ("main", "http://localhost:19666/"),
+            ("main", "http://192.168.1.10:19666/"),
+            ("main", "https://evil.example/"),
             ("main", "http://tauri.localhost/"),
             ("main", "https://127.0.0.1:19666/"),
             ("main", "http://u@127.0.0.1:19666/"),

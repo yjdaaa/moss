@@ -31,7 +31,7 @@
   - 测试时间窗进行中持续刷新，到期或刷新失败在平铺警告条 `#voice-ai-bench-active-banner` 立刻由「物理动作已锁定」改为「测试状态待确认」（`benchWindowsUnconfirmed`），不依赖折叠栏：
   - **桌面端且为内置语音链路**（`isVoiceCenterAvailable()` 为真且语音模式为 `builtin`）：
     - 挂载内层子组件复用 `useVoiceBuiltin()`；状态尚未返回或拉取失败时显式展示 `#voice-ai-bench-voice-loading` / `#voice-ai-bench-voice-error`（附 `#voice-ai-bench-retry` 重试按钮）而非静默隐去语音联调；
-    - 就绪后平铺展示「小智语音联调」（① `#voice-ai-bench-checklist` 3 项状态行含 `Switch` `#voice-debug-inject-switch`、确认框与 `#voice-debug-inject-meta`；② `#voice-ai-bench-prompt-actions` 手动问题说明 `#voice-ai-bench-issue-input` 与 `#voice-ai-bench-copy-analyze` / `#voice-ai-bench-copy-audit` / `#voice-ai-bench-copy-replay`；③ 默认折叠 `Disclosure` `#voice-ai-bench-advanced-fold` 含 `#voice-ai-bench-copy-e2e` 与 `#voice-bench-recordings-box`，收起立即停麦）与下方的「空跑」「复制测试说明」。
+    - 就绪后平铺展示「小智语音联调」（① `#voice-ai-bench-checklist` 3 项状态行含 `Switch` `#voice-debug-inject-switch`、确认框、依附其下的「允许 AI 测试看照片」开关行 `#voice-debug-camera-view-row` / `#voice-debug-camera-view-switch`［调试关时置灰禁用，打开前确认一次说明可能发给绑定的云端识图模型，关调试开关连带关闭］与 `#voice-debug-inject-meta`；② `#voice-ai-bench-prompt-actions` 手动问题说明 `#voice-ai-bench-issue-input` 与 `#voice-ai-bench-copy-analyze` / `#voice-ai-bench-copy-audit` / `#voice-ai-bench-copy-replay`；③ 默认折叠 `Disclosure` `#voice-ai-bench-advanced-fold` 含 `#voice-ai-bench-copy-e2e` 与 `#voice-bench-recordings-box`，收起立即停麦）与下方的「空跑」「复制测试说明」。
     - 卡片内“去连接 / 去标记”按钮仍调用 `gotoVoiceGroup`，经路由跳到 `/device/voice` 对应分组。
   - **非桌面端（网页 / 手机）或官方语音链路**：
     - 不渲染小智语音联调提示词与录音台（桌面官方模式保留「本机 AI 联调」开关），仅展示平铺的「空跑」「复制测试说明」与「实机验收清单」：

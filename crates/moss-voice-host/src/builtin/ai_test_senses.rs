@@ -4,7 +4,7 @@
 //! - `POST /debug/v1/memory/check`：临时目录新库真实迁移/写入/检索/隔离/删除与可选真实提取，正式库纯只读。
 //!
 //! 全部经由 `ai_test.rs` 的 `VerifiedDebugBytes` 与 `DebugTestSession` 公共入口统一完成令牌代次核对、
-//! 单飞锁、激光/对话互斥、取消登记与配额预扣。
+//! 单飞锁、激光/对话互斥、取消登记与授权复核。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -43,13 +43,10 @@ use serde_json::{Value, json};
 
 use super::ai_test::{
     CancelOnDrop, DebugApiReject, DebugTestSession, HostAiTestState, VerifiedDebugBytes,
-    scrub_and_truncate_debug_text, slot_may_bill_and_reserve, token_fingerprint_hex,
-    url_is_loopback,
+    scrub_and_truncate_debug_text, slot_may_bill_and_max_requests, url_is_loopback,
 };
 use super::*;
 
-/// 桌面主窗口「允许 AI 看下一张照片」一次性许可有效期（5 分钟）。
-pub(super) const CAMERA_VIEW_GRANT_TTL_SECS: u64 = 300;
 const MAX_CAMERA_QUESTION_CHARS: usize = 200;
 const DEFAULT_CAMERA_DESCRIBE_QUESTION: &str = "请简洁描述画面里的主要物体、文字和光线情况。";
 const TEMP_CLEANUP_RETRY_BUDGET: Duration = Duration::from_millis(1000);
@@ -191,16 +188,6 @@ impl Drop for IsolatedTempDir {
             }
         }
     }
-}
-
-/// 桌面主窗口「允许 AI 看下一张照片」签发的内存态一次性许可。
-/// 绑定当前调试令牌代次与指纹：关开关、24 小时到期、重开开关、重启或满 5 分钟均自动作废；使用一次立即消耗且失败不退。
-#[derive(Debug, Clone)]
-pub(super) struct CameraViewGrant {
-    pub(super) generation: u64,
-    pub(super) token_sha256: String,
-    pub(super) granted_at: u64,
-    pub(super) expires_at: u64,
 }
 
 #[derive(PartialEq)]
@@ -493,7 +480,7 @@ enum ResolvedVisionPlan {
         model: String,
         key: Option<String>,
         may_bill: &'static str,
-        reserve: u32,
+        max_requests: u32,
     },
 }
 
@@ -505,7 +492,7 @@ struct ResolvedMemoryExtractPlan {
     model: String,
     provider_name: Option<String>,
     may_bill: &'static str,
-    reserve: u32,
+    max_requests: u32,
 }
 
 enum MemoryTempOutcome {
@@ -661,136 +648,81 @@ pub(super) async fn post_memory_check(
     }
 }
 
-// ---------- 一次性看图许可（仅桌面主窗口签发，绑定当前调试令牌代次） ----------
+// ---------- 「允许 AI 测试看照片」长期开关门禁（仅桌面主窗口可开关，依附于本机 AI 调试开关） ----------
+
+pub(super) fn camera_view_disabled_reject(message: impl Into<String>) -> DebugApiReject {
+    DebugApiReject::new(
+        403,
+        "camera_view_consent_required",
+        message,
+        "请用户在 MOSS 桌面端「设置 → 高级 › AI 测试与验收」打开「允许 AI 测试看照片」开关后再重试。",
+        false,
+    )
+}
 
 impl BuiltinVoice {
-    fn active_debug_token_identity(&self) -> Option<(u64, String, u64)> {
-        if self.debug_gate.check_expiry() {
-            return None;
-        }
+    /// 查询当前是否允许 AI 测试看照片：要求本机调试开关有效（若给 `expected_auth` 则代次必须一致）
+    /// 且「允许 AI 测试看照片」开关开启；满足时返回当前单调代次。
+    pub(super) fn active_debug_camera_view_epoch(
+        &self,
+        expected_auth: Option<DebugAuthGrant>,
+    ) -> Option<u64> {
         let snap = self.debug_gate.snapshot();
         if !snap.enabled || snap.generation == 0 {
             return None;
         }
-        let token = snap.token.as_deref().filter(|t| !t.is_empty())?;
-        if snap.expires_at <= unix_now_secs() {
+        if snap.token.as_deref().is_none_or(str::is_empty) {
             return None;
         }
-        Some((
-            snap.generation,
-            token_fingerprint_hex(token),
-            snap.expires_at,
-        ))
-    }
-
-    pub(super) fn clear_debug_camera_view_grant(&self) {
-        if let Ok(mut slot) = self.debug_camera_view_grant.lock() {
-            *slot = None;
-        }
-    }
-
-    /// 仅供桌面主窗口 Tauri 命令 `voice_debug_camera_view_grant` 调用：签发 5 分钟一次性内存许可。
-    pub fn grant_debug_camera_view(&self) -> Result<Value, CenterError> {
-        let Some(active) = self.sync_debug_inject_expiry() else {
-            return Err(CenterError::new(
-                "debug_inject_disabled",
-                403,
-                "请先开启「允许本机 AI 调试注入」开关，再授权 AI 查看下一张照片",
-            ));
-        };
-        let Some((generation, fp, gate_expires_at)) = self.active_debug_token_identity() else {
-            return Err(CenterError::new(
-                "debug_inject_disabled",
-                403,
-                "本机 AI 调试开关未就绪，无法签发照片查看许可",
-            ));
-        };
-        let now = unix_now_secs();
-        let expires_at = now
-            .saturating_add(CAMERA_VIEW_GRANT_TTL_SECS)
-            .min(active.expires_at)
-            .min(gate_expires_at);
-        if expires_at <= now {
-            return Err(CenterError::new(
-                "debug_inject_disabled",
-                403,
-                "本机 AI 调试令牌即将到期，请先重新开启调试开关",
-            ));
-        }
-        if let Ok(mut slot) = self.debug_camera_view_grant.lock() {
-            *slot = Some(CameraViewGrant {
-                generation,
-                token_sha256: fp,
-                granted_at: now,
-                expires_at,
-            });
-        }
-        Ok(self.status())
-    }
-
-    /// 检查并按需消费内存中的一次性看图许可（统一校验当前令牌代次、指纹与 5 分钟有效期）。
-    fn access_debug_camera_view_grant(
-        &self,
-        expected_auth: Option<DebugAuthGrant>,
-        consume: bool,
-    ) -> Option<CameraViewGrant> {
-        let Some((active_gen, fp, _)) = self.active_debug_token_identity() else {
-            self.clear_debug_camera_view_grant();
-            return None;
-        };
-        if expected_auth.is_some_and(|a| a.generation != active_gen) {
+        if expected_auth.is_some_and(|a| a.generation != snap.generation) {
             return None;
         }
-        let now = unix_now_secs();
-        let mut slot = self.debug_camera_view_grant.lock().ok()?;
-        let valid = slot.as_ref().is_some_and(|g| {
-            g.generation == active_gen && g.token_sha256 == fp && g.expires_at > now
-        });
-        if valid {
-            if consume { slot.take() } else { slot.clone() }
-        } else {
-            *slot = None;
-            None
+        if !self.debug_camera_view_enabled.load(Ordering::Acquire) {
+            return None;
         }
-    }
-
-    /// 模拟轮次与测试时间窗内尝试消费桌面主窗口「允许 AI 看下一张照片」一次性许可（成功返回 `true` 且当场消费）。
-    pub(super) fn consume_debug_camera_view_grant_for_simulated_turn(&self) -> bool {
-        self.access_debug_camera_view_grant(None, true).is_some()
-    }
-
-    pub(super) fn debug_camera_view_grant_status(&self) -> Value {
-        match self.access_debug_camera_view_grant(None, false) {
-            Some(grant) => json!({
-                "granted": true,
-                "granted_at": grant.granted_at,
-                "expires_at": grant.expires_at,
-                "ttl_secs": CAMERA_VIEW_GRANT_TTL_SECS,
-            }),
-            None => json!({
-                "granted": false,
-                "granted_at": Value::Null,
-                "expires_at": Value::Null,
-                "ttl_secs": CAMERA_VIEW_GRANT_TTL_SECS,
-            }),
-        }
-    }
-
-    fn consume_debug_camera_view_grant(&self, auth: DebugAuthGrant) -> Result<(), DebugApiReject> {
-        self.verify_debug_auth_grant(auth)?;
-        if self
-            .access_debug_camera_view_grant(Some(auth), true)
-            .is_some()
+        let epoch = self.debug_camera_view_epoch.load(Ordering::Acquire);
+        let snap2 = self.debug_gate.snapshot();
+        if !snap2.enabled
+            || snap2.generation != snap.generation
+            || !self.debug_camera_view_enabled.load(Ordering::Acquire)
+            || self.debug_camera_view_epoch.load(Ordering::Acquire) != epoch
         {
-            return Ok(());
+            return None;
         }
-        Err(DebugApiReject::new(
-            403,
-            "camera_view_consent_required",
-            "尚未获得查看照片许可，或 5 分钟许可已过期 / 已被前一次请求消耗，已拒绝拍照与识图",
-            "请用户在 MOSS 桌面端「AI 中心 › AI 测试与验收」点击「允许 AI 看下一张照片」（5 分钟有效、仅限单次）后再重试。",
-            false,
-        ))
+        Some(epoch)
+    }
+
+    pub(super) fn is_debug_camera_view_enabled(&self) -> bool {
+        self.active_debug_camera_view_epoch(None).is_some()
+    }
+
+    fn verify_debug_camera_view_epoch(
+        &self,
+        auth: DebugAuthGrant,
+        expected_epoch: u64,
+    ) -> Result<(), DebugApiReject> {
+        self.verify_debug_auth_grant(auth)?;
+        if !self.debug_camera_view_enabled.load(Ordering::Acquire) {
+            // 仅在抓拍/识图已启动后触发，绝不复用外发前拒绝码 camera_view_consent_required，
+            // 避免识图外发后中途关开关被调用方按 0 次计费处理。
+            return Err(DebugApiReject::new(
+                409,
+                "camera_view_revoked",
+                "拍照或识图期间「允许 AI 测试看照片」开关已关闭，本次结果已作废",
+                "请在 MOSS 桌面端「设置 → 高级 › AI 测试与验收」重新打开「允许 AI 测试看照片」开关后再试。",
+                false,
+            ));
+        }
+        if self.active_debug_camera_view_epoch(Some(auth)) != Some(expected_epoch) {
+            return Err(DebugApiReject::new(
+                409,
+                "config_changed",
+                "拍照或识图期间「允许 AI 测试看照片」开关状态已变化，本次结果已作废",
+                "请确认「允许 AI 测试看照片」开关保持开启后再试。",
+                true,
+            ));
+        }
+        Ok(())
     }
 
     // ---------- A. 摄像头只读探测与执行 ----------
@@ -1017,7 +949,7 @@ impl BuiltinVoice {
                 model,
                 key: Some(key),
                 may_bill: "yes",
-                reserve: 1,
+                max_requests: 1,
             }),
             EffectiveVisionTarget::Cloud { url, model, key } => Ok(ResolvedVisionPlan::Remote {
                 source_kind: "cloud",
@@ -1029,7 +961,7 @@ impl BuiltinVoice {
                 url,
                 model,
                 key: (!key.trim().is_empty()).then_some(key),
-                reserve: 1,
+                max_requests: 1,
             }),
             EffectiveVisionTarget::DialogLlm {
                 url, model, key, ..
@@ -1043,7 +975,7 @@ impl BuiltinVoice {
                 url,
                 model,
                 key,
-                reserve: 1,
+                max_requests: 1,
             }),
         }
     }
@@ -1087,23 +1019,11 @@ impl BuiltinVoice {
             _ => DEFAULT_CAMERA_DESCRIBE_QUESTION.to_owned(),
         };
 
-        let session = self.begin_debug_test_session_with_cancel(auth, cancel_tx, cancel_rx)?;
+        let needs_view_consent = req.include_image || req.describe;
+        let session =
+            self.begin_debug_test_session_for(auth, needs_view_consent, cancel_tx, cancel_rx)?;
+        let start_view_epoch = session.camera_view_epoch();
         let mut cancel_rx = session.cancel_rx();
-
-        let needs_view_grant = req.include_image || req.describe;
-        if needs_view_grant
-            && self
-                .access_debug_camera_view_grant(Some(session.auth()), false)
-                .is_none()
-        {
-            return Err(DebugApiReject::new(
-                403,
-                "camera_view_consent_required",
-                "请求要求回传照片或送识图模型，但尚未获得桌面主窗口一次性看图许可（已拒绝拍照）",
-                "请用户在 MOSS 桌面端「AI 中心 › AI 测试与验收」点击「允许 AI 看下一张照片」（5 分钟有效、仅限单次）后再重试。",
-                false,
-            ));
-        }
 
         let start_epoch = self.camera_runtime.config_epoch();
         let settings = self.settings();
@@ -1113,7 +1033,15 @@ impl BuiltinVoice {
         )?;
 
         let policy_provider = self.voice_cameras_policy_provider();
+        let verify_view = || {
+            session.verify_active()?;
+            if let Some(expected_view_epoch) = start_view_epoch {
+                self.verify_debug_camera_view_epoch(session.auth(), expected_view_epoch)?;
+            }
+            Ok(())
+        };
         let verify_camera = |expected_plan: Option<&ResolvedVisionPlan>| {
+            verify_view()?;
             let (kind, usb_id) = match &chosen_source {
                 DebugCameraSource::Usb(id) => (HostCameraKind::Usb, Some(id.as_str())),
                 DebugCameraSource::Lan(_) => (HostCameraKind::Lan, None),
@@ -1131,8 +1059,8 @@ impl BuiltinVoice {
                     return Err(DebugApiReject::new(
                         409,
                         "config_changed",
-                        "拍照或启动模型期间识图配置已变更或停用，已中止本次识图外发（一次性看图许可与配额预扣不退）",
-                        "请确认最新识图配置并在桌面重新点击「允许 AI 看下一张照片」后再试。",
+                        "拍照或启动模型期间识图配置已变更或停用，已中止本次识图外发",
+                        "请确认最新识图配置后再试。",
                         true,
                     ));
                 }
@@ -1148,17 +1076,19 @@ impl BuiltinVoice {
                     409,
                     "config_changed",
                     "摄像头来源、设备或授权已变更，本次抓拍已作废",
-                    "请确认摄像头设置后重试。已消费的看图许可和预扣配额不退。",
+                    "请确认摄像头设置后重试。",
                     false,
                 ));
             }
-            session.verify_active()
+            verify_view()
         };
 
         let vision_plan = if req.describe {
             let plan = self.resolve_debug_vision_plan(&settings)?;
             if let ResolvedVisionPlan::Remote {
-                may_bill, reserve, ..
+                may_bill,
+                max_requests,
+                ..
             } = &plan
                 && *may_bill != "no"
                 && !req.accept_cost
@@ -1167,7 +1097,7 @@ impl BuiltinVoice {
                     403,
                     "cost_not_accepted",
                     format!(
-                        "摄像头识图（may_bill={may_bill}，最坏预扣 {reserve} 次请求）可能产生上游费用，未传 accept_cost: true，已拒绝拍照与外发"
+                        "摄像头识图（may_bill={may_bill}，最多 {max_requests} 次请求）可能产生上游费用，未传 accept_cost: true，已拒绝拍照与外发"
                     ),
                     "征得用户同意后传入 accept_cost: true 重新运行。",
                     false,
@@ -1179,6 +1109,7 @@ impl BuiltinVoice {
         };
 
         if *cancel_rx.borrow() {
+            verify_camera(None)?;
             return Err(DebugApiReject::new(
                 409,
                 "test_cancelled",
@@ -1187,33 +1118,6 @@ impl BuiltinVoice {
                 false,
             ));
         }
-
-        let reserve_count = match vision_plan.as_ref() {
-            Some(ResolvedVisionPlan::Remote { reserve, .. }) => *reserve,
-            _ => 0,
-        };
-        if reserve_count > 0 {
-            let pre_quota = session.reserve_quota(0)?;
-            if pre_quota.remaining < reserve_count {
-                return Err(DebugApiReject::new(
-                    429,
-                    "quota_exhausted",
-                    format!(
-                        "24 小时调试配额不足（剩余 {}/{}，本次需预扣 {}）",
-                        pre_quota.remaining, pre_quota.limit, reserve_count
-                    ),
-                    super::ai_test::QUOTA_REOPEN_NEXT_STEP,
-                    false,
-                ));
-            }
-        }
-        let consent_consumed = if needs_view_grant {
-            self.consume_debug_camera_view_grant(session.auth())?;
-            true
-        } else {
-            false
-        };
-        let quota_after = session.reserve_quota(reserve_count)?;
 
         let cancel_bridge = WatchToAtomicCancelGuard::spawn(cancel_rx.clone());
         let cancel_flag = cancel_bridge.flag();
@@ -1227,7 +1131,8 @@ impl BuiltinVoice {
             }
         };
         drop(cancel_bridge);
-
+        // 先只复核授权：抓拍本身失败（如途中拔线）要报真实原因，设备与来源在取到画面后再核对。
+        verify_view()?;
         if *cancel_rx.borrow() {
             return Err(DebugApiReject::new(
                 409,
@@ -1252,7 +1157,7 @@ impl BuiltinVoice {
                 err.status,
                 code,
                 scrub_and_truncate_debug_text(&err.message, 200),
-                "请检查摄像头连接与授权状态后重试；若已消耗一次性看图许可需重新在桌面授权。",
+                "请检查摄像头连接与授权状态后重试。",
                 err.status == 409 && code == "camera_busy",
             )
         })?;
@@ -1282,8 +1187,8 @@ impl BuiltinVoice {
                     },
                 })
             } else {
-                // 先启动本地模型 / 建好客户端，再紧贴外发前复核取消、令牌代次与完整识图目标（来源、地址、模型、密钥），
-                // 避免在 local_vision.ensure() 启动或抓拍期间用户修改/停用看图配置后仍把照片发给旧目标；许可与预扣不退。
+                // 先启动本地模型 / 建好客户端，再紧贴外发前复核取消、令牌代次、看照片开关与完整识图目标（来源、地址、模型、密钥），
+                // 避免在 local_vision.ensure() 启动或抓拍期间用户关闭看照片开关或修改看图配置后仍把照片发给旧目标。
                 let (source_kind, model_id, provider_res) = match &plan {
                     ResolvedVisionPlan::Local { model } => {
                         self.sync_local_vision(false);
@@ -1321,16 +1226,16 @@ impl BuiltinVoice {
                         (*source_kind, model.clone(), res)
                     }
                 };
+                verify_camera(Some(&plan))?;
                 if *cancel_rx.borrow() {
                     return Err(DebugApiReject::new(
                         409,
                         "test_cancelled",
                         "摄像头识图请求在发送前已取消",
-                        "如需测试请重新发起（一次性看图许可已消耗）。",
+                        "如需测试请重新发起。",
                         false,
                     ));
                 }
-                verify_camera(Some(&plan))?;
                 match provider_res {
                     Err((code, msg)) => {
                         overall_ok = false;
@@ -1360,11 +1265,12 @@ impl BuiltinVoice {
                         let vision_ms = vision_started.elapsed().as_millis() as u64;
                         match outcome {
                             Err(None) => {
+                                verify_camera(Some(&plan))?;
                                 return Err(DebugApiReject::new(
                                     409,
                                     "test_cancelled",
                                     "摄像头识图请求已取消",
-                                    "如需测试请重新发起（一次性看图许可已消耗）。",
+                                    "如需测试请重新发起。",
                                     false,
                                 ));
                             }
@@ -1417,7 +1323,7 @@ impl BuiltinVoice {
             Value::Null
         };
 
-        let image_json = if req.include_image && consent_consumed {
+        let image_json = if req.include_image && needs_view_consent {
             json!({
                 "mime": "image/jpeg",
                 "base64": base64::engine::general_purpose::STANDARD.encode(&frame.jpeg_bytes),
@@ -1437,8 +1343,7 @@ impl BuiltinVoice {
             "quality": quality.to_json(),
             "image": image_json,
             "vision": vision_json,
-            "consent_consumed": consent_consumed,
-            "quota": quota_after,
+            "camera_view_allowed": needs_view_consent,
         }))
         .into_response();
         verify_camera(None)?;
@@ -1455,7 +1360,7 @@ impl BuiltinVoice {
     ) -> Result<Value, DebugApiReject> {
         let session = self.begin_debug_test_session_with_cancel(auth, cancel_tx, cancel_rx)?;
         let cancel_rx = session.cancel_rx();
-        let quota_after = session.reserve_quota(0)?;
+        session.verify_active()?;
         if *cancel_rx.borrow() {
             return Err(DebugApiReject::new(
                 409,
@@ -1575,7 +1480,6 @@ impl BuiltinVoice {
                         "reason": Value::Null,
                         "note": "基于当前已登记模板与内存测试音实时重算（只读，未写入数据库，不授权任何动作）。",
                         "elapsed_ms": elapsed_ms,
-                        "quota": quota_after,
                     }))
                 }
                 Err(reason) => {
@@ -1602,7 +1506,6 @@ impl BuiltinVoice {
                         "reason": reason,
                         "note": "已用内存测试音实时重算，但声纹自检未通过（只读，未写入数据库，不授权任何动作）。",
                         "elapsed_ms": elapsed_ms,
-                        "quota": quota_after,
                     }))
                 }
             };
@@ -1640,7 +1543,6 @@ impl BuiltinVoice {
                 "note": "这是上次标定保存的结果，不是这次实测（MOSS 不持久化测试音向量，标定完成后内存测试音已清空）；统一命令不得将此结果算作本次实测通过。",
                 "next_step": "如需执行本次实测，请在 MOSS 桌面端「语音中心 › 隐私与家居 › 声纹识别」为每位已登记说话人各录满 3 段测试音后再调用。",
                 "elapsed_ms": elapsed_ms,
-                "quota": quota_after,
             }));
         }
 
@@ -1770,11 +1672,11 @@ impl BuiltinVoice {
                 model: c.llm_model,
                 provider_name: Some("Colab".to_owned()),
                 may_bill: "yes",
-                reserve: 1,
+                max_requests: 1,
             });
         }
         let forbid_ports = self.host.api_service.forbid_loopback_ports();
-        let (may_bill, reserve) = {
+        let (may_bill, max_requests) = {
             let db = self.host.db.lock().map_err(|_| {
                 DebugApiReject::new(
                     500,
@@ -1852,8 +1754,11 @@ impl BuiltinVoice {
                             false,
                         )
                     })?;
-                    let (bill, _) =
-                        slot_may_bill_and_reserve(ModelSlotKind::VoiceLlm, protocol, &base_url);
+                    let (bill, _) = slot_may_bill_and_max_requests(
+                        ModelSlotKind::VoiceLlm,
+                        protocol,
+                        &base_url,
+                    );
                     (bill, u32::from(bill != "no"))
                 }
                 Err(err) => {
@@ -1900,7 +1805,7 @@ impl BuiltinVoice {
             model: resolved.model,
             provider_name: safe_provider_name,
             may_bill,
-            reserve,
+            max_requests,
         })
     }
 
@@ -2657,8 +2562,8 @@ impl BuiltinVoice {
                     403,
                     "cost_not_accepted",
                     format!(
-                        "长期记忆提取验证（may_bill={}，最坏预扣 {} 次请求）将调用当前配置的大模型，未传 accept_cost: true，已拒绝发网",
-                        plan.may_bill, plan.reserve
+                        "长期记忆提取验证（may_bill={}，最多 {} 次请求）将调用当前配置的大模型，未传 accept_cost: true，已拒绝发网",
+                        plan.may_bill, plan.max_requests
                     ),
                     "征得用户同意后传入 accept_cost: true 重新运行。",
                     false,
@@ -2669,8 +2574,7 @@ impl BuiltinVoice {
             None
         };
 
-        let reserve_count = extract_llm_plan.as_ref().map_or(0, |p| p.reserve);
-        let quota_after = session.reserve_quota(reserve_count)?;
+        session.verify_active()?;
 
         if *cancel_rx.borrow() {
             return Err(DebugApiReject::new(
@@ -2773,7 +2677,6 @@ impl BuiltinVoice {
                     "formal_store": formal_store,
                     "steps": steps,
                     "extract": extract_summary,
-                    "quota": quota_after,
                 }))
             }
         }
@@ -2801,21 +2704,21 @@ impl BuiltinVoice {
                 "source_kind": "local",
                 "model_id": model,
                 "may_bill": "no",
-                "reserve": 0,
+                "max_requests": 0,
                 "reason": Value::Null,
             }),
             Ok(ResolvedVisionPlan::Remote {
                 source_kind,
                 model,
                 may_bill,
-                reserve,
+                max_requests,
                 ..
             }) => json!({
                 "ready": true,
                 "source_kind": source_kind,
                 "model_id": model,
                 "may_bill": may_bill,
-                "reserve": reserve,
+                "max_requests": max_requests,
                 "reason": Value::Null,
             }),
             Err(reject) => json!({
@@ -2823,11 +2726,11 @@ impl BuiltinVoice {
                 "source_kind": "unconfigured",
                 "model_id": Value::Null,
                 "may_bill": "no",
-                "reserve": 0,
+                "max_requests": 0,
                 "reason": reject.message,
             }),
         };
-        let view_grant = self.debug_camera_view_grant_status();
+        let camera_view_enabled = self.is_debug_camera_view_enabled();
 
         // 2. 声纹只读状态（绝不泄姓名/标识/向量）
         let speaker_model_installed = self.models.path_if_installed(SPEAKER_MODEL).is_some();
@@ -2938,14 +2841,14 @@ impl BuiltinVoice {
                 "ready": true,
                 "model_id": plan.model,
                 "may_bill": plan.may_bill,
-                "reserve": plan.reserve,
+                "max_requests": plan.max_requests,
                 "reason": Value::Null,
             }),
             Err(reject) => json!({
                 "ready": false,
                 "model_id": Value::Null,
                 "may_bill": "no",
-                "reserve": 0,
+                "max_requests": 0,
                 "reason": reject.message,
             }),
         };
@@ -2958,7 +2861,7 @@ impl BuiltinVoice {
                 "path": "/debug/v1/camera/capture",
                 "risk": "real_device",
                 "may_bill": "no",
-                "reserve": 0,
+                "max_requests": 0,
                 "available": cam_ready,
                 "unavailable_reason": cam_unavail,
                 "next_step": cam_next,
@@ -2970,7 +2873,7 @@ impl BuiltinVoice {
                 "path": "/debug/v1/speaker/check",
                 "risk": "safe",
                 "may_bill": "no",
-                "reserve": 0,
+                "max_requests": 0,
                 "available": speaker_live_ready,
                 "unavailable_reason": speaker_unavail,
                 "next_step": speaker_next,
@@ -2982,7 +2885,7 @@ impl BuiltinVoice {
                 "path": "/debug/v1/memory/check",
                 "risk": "safe",
                 "may_bill": "no",
-                "reserve": 0,
+                "max_requests": 0,
                 "available": true,
                 "unavailable_reason": Value::Null,
                 "next_step": Value::Null,
@@ -3007,7 +2910,7 @@ impl BuiltinVoice {
                     "ready": lan_res.is_ok(),
                     "reason": lan_res.err().map(|e| e.message),
                 },
-                "view_grant": view_grant,
+                "camera_view_enabled": camera_view_enabled,
                 "vision": vision_summary,
                 "unavailable_reason": cam_unavail,
                 "next_step": cam_next,
@@ -3136,6 +3039,9 @@ fn compute_anonymous_per_person_stats(
         .collect()
 }
 
+#[cfg(test)]
+#[path = "ai_test_camera_view_tests.rs"]
+mod camera_view_tests;
 #[cfg(test)]
 #[path = "ai_test_senses_tests.rs"]
 mod senses_tests;

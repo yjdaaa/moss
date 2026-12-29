@@ -36,7 +36,7 @@ pub(super) struct ChainTestOptions {
     pub(super) cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
     /// 是否将估算耗时落盘到 `voice-scheme-latencies.json`（桌面 `true`；AI 调试入口 `false`）。
     pub(super) record_scheme_latency: bool,
-    /// 关闭 reqwest 0.13 底层自动重试（AI 调试入口 `true`，确保实际外发次数不超过预扣配额）。
+    /// 关闭 reqwest 0.13 底层自动重试（AI 调试入口 `true`，确保实际外发次数不超过预估）。
     pub(super) disable_http_retries: bool,
     /// 云端 Jev 未绑定时按 `not_run` 跳过而非中断整链（桌面 `false`；AI 调试入口 `true`）。
     pub(super) skip_unbound_jev: bool,
@@ -46,7 +46,7 @@ pub(super) struct ChainTestOptions {
     pub(super) expected_registry_revision: Option<u64>,
     /// AI 调试入口冻结的不可变配置快照；为 `Some` 时执行器绝不再重读 `settings.json` / Colab（桌面为 `None`）。
     pub(super) frozen_snapshot: Option<ChainTestSnapshot>,
-    /// 在完成显存冲突预检后、任何本地进程启动与上游外发前执行的钩子（AI 调试入口用于原子预扣配额）。
+    /// 在完成显存冲突预检后、任何本地进程启动与上游外发前执行的钩子（AI 调试入口用于复核授权与费用估算）。
     pub(super) before_outbound: Option<Box<dyn FnOnce() -> Result<(), CenterError>>>,
 }
 
@@ -512,7 +512,7 @@ fn decision_error_to_category(err: Option<&DecisionError>) -> SlotProbeErrorCate
     }
 }
 
-/// 校验并解码 Base64 编码的 WAV 为 16 kHz 单声道 PCM（纯本地校验，不触发网络或配额消耗）。
+/// 校验并解码 Base64 编码的 WAV 为 16 kHz 单声道 PCM（纯本地校验，不触发网络）。
 /// 返回 `(pcm_16k, input_sample_rate)`。
 pub(super) fn decode_wav_base64_to_pcm_16k(
     b64_input: &str,
@@ -575,7 +575,7 @@ pub(super) fn decode_wav_base64_to_pcm_16k(
     Ok((mono_16k, input_sample_rate))
 }
 
-/// 校验并解码整链输入录音 `audio_wav_base64`（纯本地校验，不触发网络或配额消耗）。
+/// 校验并解码整链输入录音 `audio_wav_base64`（纯本地校验，不触发网络）。
 pub(super) fn decode_chain_test_recording_wav(
     b64_input: &str,
 ) -> Result<(Vec<i16>, String, String), CenterError> {

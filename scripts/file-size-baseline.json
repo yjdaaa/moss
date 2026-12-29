@@ -14,7 +14,7 @@
     },
     "apps/desktop/src-tauri/src/voice_builtin.rs": {
       "kind": "prod",
-      "max_lines": 1180
+      "max_lines": 1165
     },
     "apps/moss-voice-local/src/kokoro_prosody.rs": {
       "kind": "prod",
@@ -294,19 +294,19 @@
     },
     "crates/moss-voice-host/src/builtin/ai_test.rs": {
       "kind": "test",
-      "max_lines": 2552
+      "max_lines": 2226
     },
     "crates/moss-voice-host/src/builtin/ai_test_senses.rs": {
       "kind": "prod",
-      "max_lines": 3138
+      "max_lines": 3041
     },
     "crates/moss-voice-host/src/builtin/ai_test_senses_tests.rs": {
       "kind": "test",
-      "max_lines": 2653
+      "max_lines": 2627
     },
     "crates/moss-voice-host/src/builtin/ai_test_tests.rs": {
       "kind": "test",
-      "max_lines": 4578
+      "max_lines": 4409
     },
     "crates/moss-voice-host/src/builtin/asr_corpus.rs": {
       "kind": "prod",
@@ -354,7 +354,7 @@
     },
     "crates/moss-voice-host/src/builtin/models.rs": {
       "kind": "prod",
-      "max_lines": 1521
+      "max_lines": 1505
     },
     "crates/moss-voice-host/src/builtin/phase4_registry_tests.rs": {
       "kind": "test",
@@ -366,7 +366,7 @@
     },
     "crates/moss-voice-host/src/builtin/tts_bench.rs": {
       "kind": "prod",
-      "max_lines": 1000
+      "max_lines": 996
     },
     "crates/moss-voice-host/src/builtin/tts_preview.rs": {
       "kind": "prod",
@@ -450,7 +450,7 @@
     },
     "crates/moss-voice-server/src/debug_api.rs": {
       "kind": "prod",
-      "max_lines": 2007
+      "max_lines": 1824
     },
     "crates/moss-voice-server/src/jev.rs": {
       "kind": "prod",
@@ -458,7 +458,7 @@
     },
     "crates/moss-voice-server/src/lib.rs": {
       "kind": "prod",
-      "max_lines": 2696
+      "max_lines": 2683
     },
     "crates/moss-voice-server/src/session.rs": {
       "kind": "prod",
@@ -498,7 +498,7 @@
     },
     "crates/moss-voice-server/src/tests/chat/simulated_inject.rs": {
       "kind": "test",
-      "max_lines": 4442
+      "max_lines": 4377
     },
     "crates/moss-voice-server/src/tests/chat/turns.rs": {
       "kind": "test",
@@ -506,7 +506,7 @@
     },
     "crates/moss-voice-server/src/vision.rs": {
       "kind": "prod",
-      "max_lines": 3134
+      "max_lines": 3112
     },
     "crates/moss-voice/src/audio_cpp.rs": {
       "kind": "prod",
@@ -626,7 +626,7 @@
     },
     "frontend/src/voiceState/aiBench.js": {
       "kind": "prod",
-      "max_lines": 819
+      "max_lines": 815
     },
     "frontend/src/voiceState/sections.js": {
       "kind": "prod",
@@ -650,11 +650,11 @@
     },
     "frontend/tests/voiceState.test.mjs": {
       "kind": "test",
-      "max_lines": 4446
+      "max_lines": 4425
     },
     "scripts/ai-test/runners.mjs": {
       "kind": "prod",
-      "max_lines": 2012
+      "max_lines": 1984
     },
     "scripts/check-protocol-catalog.mjs": {
       "kind": "prod",
@@ -666,7 +666,7 @@
     },
     "scripts/laser-bench/geometry-compare.mjs": {
       "kind": "prod",
-      "max_lines": 1815
+      "max_lines": 1809
     },
     "scripts/laser-bench/invariants.mjs": {
       "kind": "prod",
@@ -694,7 +694,7 @@
     },
     "scripts/tests/ai-test.test.mjs": {
       "kind": "test",
-      "max_lines": 2624
+      "max_lines": 2582
     },
     "scripts/tests/laser-bench.test.mjs": {
       "kind": "test",
@@ -710,7 +710,7 @@
     },
     "scripts/voice-bench/asr-bench.mjs": {
       "kind": "prod",
-      "max_lines": 2787
+      "max_lines": 2743
     },
     "scripts/voice-bench/live-xiaozhi-debug.mjs": {
       "kind": "prod",
@@ -718,19 +718,19 @@
     },
     "scripts/voice-bench/regression-replay.mjs": {
       "kind": "prod",
-      "max_lines": 1435
+      "max_lines": 1432
     },
     "scripts/voice-bench/tts-bench.mjs": {
       "kind": "prod",
-      "max_lines": 878
+      "max_lines": 875
     },
     "scripts/voice-bench/voice-assets.mjs": {
       "kind": "prod",
-      "max_lines": 1387
+      "max_lines": 1386
     },
     "scripts/voice-bench/xiaozhi-e2e.mjs": {
       "kind": "prod",
-      "max_lines": 3396
+      "max_lines": 3394
     }
   }
 }

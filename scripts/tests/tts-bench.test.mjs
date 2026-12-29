@@ -415,11 +415,151 @@ test("n147 显式 --models cloud 时按实测有效语速差排序并量化主�
     assert.ok(pvf.effective_cps_delta < -1.0, `兜底应显著慢于主合成，实际 ${pvf.effective_cps_delta}`);
     assert.match(pvf.diagnosis, /实测有效语速差异显著/);
 
+    assert.deepEqual(res.summary.billable_requests, { kind: "actual", count: 1 });
+    for (const failure of [
+      { status: 429, data: { error: "quota_exhausted" } },
+      { status: 502, data: { failure_category: "quota" } },
+    ]) {
+      let calls = 0;
+      const stopped = await runTtsBench({
+        runtimeDir, models: ["cloud"],
+        synthesizeFn: async () => { calls++; return { ok: false, ...failure }; },
+      });
+      assert.equal(calls, 1);
+      assert.equal(stopped.exitCode, 1);
+      if (failure.status === 429) {
+        assert.match(stopped.summary.stop_reason, /429 quota_exhausted.*更新 MOSS/);
+        assert.deepEqual(stopped.summary.billable_requests, { kind: "actual", count: 0 });
+      }
+    }
+
     // 错误令牌返回非 0 退出码
     writeFileSync(join(runtimeDir, "debug", "voice-debug.token"), "wrong-token-value-1234", "utf8");
     const badAuth = await runTtsBench({ runtimeDir, corpus: corpusPath });
     assert.equal(badAuth.exitCode, 1);
     assert.match(badAuth.errorMessage, /调试令牌无效/);
+  } finally {
+    await fake.close();
+    rmSync(runtimeDir, { recursive: true, force: true });
+  }
+});
+
+test("tts-bench 云端计费统计：外发后 4xx 报 upper_bound 且次数不为 0，外发前拒绝报 actual 0，全成功报 actual", async () => {
+  const runtimeDir = mkdtempSync(join(tmpdir(), "moss-tts-billable-"));
+  const debugToken = "fake_tts_billable_token_0123456789abcdef";
+  const overview = makeSampleOverview();
+  let callIndex = 0;
+  let synthHandler = () => ({ status: 500, body: { error: "unconfigured" } });
+
+  const fake = await startFakeTtsBenchServer({
+    token: debugToken,
+    overview,
+    onSynth: (body) => {
+      callIndex += 1;
+      return synthHandler(body, callIndex);
+    },
+  });
+
+  const okReply = () => ({
+    status: 200,
+    body: {
+      model_id: "cloud",
+      label: overview.primary.label,
+      kind: "cloud",
+      voice: "zh_female_vv_uranus_bigtts",
+      speed: 1.0,
+      sample_rate: 24_000,
+      first_chunk_ms: 80,
+      total_ms: 190,
+      duration_ms: 1000,
+      rate_changed: false,
+      audio_base64: makeMinimalWavBase64(24_000, 1000),
+    },
+  });
+
+  try {
+    mkdirSync(join(runtimeDir, "debug"), { recursive: true });
+    writeFileSync(join(runtimeDir, "debug", "voice-debug.token"), debugToken, "utf8");
+    writeFileSync(
+      join(runtimeDir, "debug", "voice-debug.json"),
+      JSON.stringify({ host: "127.0.0.1", port: fake.port }),
+      "utf8",
+    );
+    const twoSentencesPath = join(runtimeDir, "two.json");
+    writeFileSync(
+      twoSentencesPath,
+      JSON.stringify({
+        name: "two",
+        sentences: [
+          { id: "s1", label: "句一", text: "第一句合成测试。" },
+          { id: "s2", label: "句二", text: "第二句合成测试。" },
+        ],
+      }),
+      "utf8",
+    );
+    const oneSentencePath = join(runtimeDir, "one.json");
+    writeFileSync(
+      oneSentencePath,
+      JSON.stringify({
+        name: "one",
+        sentences: [{ id: "s1", label: "句一", text: "单句合成测试。" }],
+      }),
+      "utf8",
+    );
+
+    // 1. 全部成功（2 句）-> actual 2
+    callIndex = 0;
+    synthHandler = okReply;
+    const allOk = await runTtsBench({ runtimeDir, corpus: twoSentencesPath, models: ["cloud"] });
+    assert.equal(allOk.exitCode, 0);
+    assert.deepEqual(allOk.summary.billable_requests, { kind: "actual", count: 2 });
+
+    // 2. 外发后仍可能出现的 4xx（409 test_cancelled / 403 debug_disabled / 401 unauthorized / 413 audio_too_large）
+    for (const [status, code] of [
+      [409, "test_cancelled"],
+      [403, "debug_disabled"],
+      [401, "unauthorized"],
+      [413, "audio_too_large"],
+    ]) {
+      callIndex = 0;
+      synthHandler = () => ({ status, body: { error: code, message: `模拟外发后 ${code}` } });
+      const r1 = await runTtsBench({ runtimeDir, corpus: oneSentencePath, models: ["cloud"] });
+      assert.equal(r1.exitCode, 1);
+      assert.deepEqual(r1.summary.billable_requests, { kind: "upper_bound", count: 1 }, `单句 ${code} 应报 upper_bound 1`);
+
+      // 第 1 句成功、第 2 句触发该错误 -> 整次应报 upper_bound 2；且 401/403 在遇到时立即停止
+      callIndex = 0;
+      synthHandler = (_b, n) => (n === 1 ? okReply() : { status, body: { error: code, message: `模拟外发后 ${code}` } });
+      const r2 = await runTtsBench({ runtimeDir, corpus: twoSentencesPath, models: ["cloud"] });
+      assert.equal(r2.exitCode, 1);
+      assert.deepEqual(r2.summary.billable_requests, { kind: "upper_bound", count: 2 }, `第 2 句 ${code} 应报 upper_bound 2`);
+    }
+
+    // 3. 确定发生在外发前的拒绝码 -> actual 0，且 401/402/403/429 立即停不发第 2 句
+    for (const [status, code, immediateStop] of [
+      [403, "cost_not_accepted", true],
+      [403, "cloud_tts_requires_explicit_model", true],
+      [429, "quota_exhausted", true],
+      [409, "test_busy", false],
+      [409, "laser_job_active", false],
+      [404, "cloud_tts_unconfigured", false],
+      [400, "cloud_tts_invalid", false],
+    ]) {
+      callIndex = 0;
+      synthHandler = () => ({ status, body: { error: code, message: `外发前拒绝 ${code}` } });
+      const pre = await runTtsBench({
+        runtimeDir,
+        corpus: immediateStop ? twoSentencesPath : oneSentencePath,
+        models: ["cloud"],
+      });
+      assert.equal(pre.exitCode, 1);
+      if (immediateStop) assert.equal(callIndex, 1, `${status} ${code} 应立即停止`);
+      assert.deepEqual(
+        pre.summary.billable_requests,
+        { kind: "actual", count: 0 },
+        `外发前拒绝 ${status} ${code} 应报 actual 0`,
+      );
+    }
   } finally {
     await fake.close();
     rmSync(runtimeDir, { recursive: true, force: true });

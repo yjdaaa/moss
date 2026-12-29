@@ -27,11 +27,11 @@ node scripts/ai-test.mjs describe ai.slot
 | 界面交互 / 端到端全栈 | `ui.browser` / `ui.e2e` | Playwright 与隔离 FakeGrbl，零费用 |
 | 单模型测速与连通（8 槽） | `ai.slot` | 必带 `--slot <槽位>`；`draw_image` 只做免费账号检查 |
 | 内置语音 5 步整链（VAD→ASR→Jev→LLM→TTS） | `ai.chain` | 按需临时起本地模型（不要求语音服务已开）；优先用真人录音 |
-| 离线识别 / 离线合成横评 | `voice.asr` / `voice.tts` | 默认只测本地；`voice.asr` 测云端走本机调试入口计入 100 次配额（`--models cloud --accept-cost`，支持 `--limit` 限条数，本地与云端同表对比） |
+| 离线识别 / 离线合成横评 | `voice.asr` / `voice.tts` | 默认只测本地；`voice.asr` 测云端走本机调试入口（`--models cloud --accept-cost`，支持 `--limit` 限条数，本地与云端同表对比） |
 | 静音判停复盘 | `voice.endpoint_review` | 只读分析 `logs/process-trace` |
 | 真小智联调 / 外放全链 / 问题回归 | `voice.live` / `voice.e2e` / `voice.regression` | 真机项；`voice.regression --asr-only` 可离线仅测本地识别 |
 | 激光真机只读核对 / 空跑 | `laser.readonly` / `laser.dryrun` | 真机项；L2 须用户手动开空跑开关 |
-| 摄像头拍照与识图 | `camera.capture` | 真机项；只用已选外置 USB/局域网摄像头（绝不弹窗、绝不用内置）；默认只报亮度与清晰度；`--include-image`/`--describe` 须先在桌面点「允许 AI 看下一张照片」，归档不存图 |
+| 摄像头拍照与识图 | `camera.capture` | 真机项；只用已选外置 USB/局域网摄像头（绝不弹窗、绝不用内置）；默认只报亮度与清晰度；`--include-image`/`--describe` 须先在桌面打开「允许 AI 测试看照片」开关（打开后持续有效，直到手动关闭），归档不存图 |
 | 声纹只读校验 | `voice.speaker` | 纯只读、不写库、匿名序号、不授权动作；仅有上次标定结果不算本次实测通过（退出 3） |
 | 长期记忆隔离与提取 | `voice.memory` | 临时目录新库真实迁移/写入/召回/隔离/删除，正式库纯只读；加 `--extract --accept-cost` 实测大模型提取 |
 
@@ -39,8 +39,9 @@ node scripts/ai-test.mjs describe ai.slot
 
 ## 2. 哪些必须先问用户
 
-1. **付费项**（`may_bill` 非 `no`）：先告知预计最多上游请求次数（默认 `ai.slot` 3 次、`ai.chain` 2 次）与剩余配额（开启调试开关后 24 小时最多 100 次，用尽须由用户在桌面重新打开开关），同意后再加 `--accept-cost`。
-2. **真小智测试**（`voice.live`、`voice.e2e`、非 `--asr-only` 的 `voice.regression`）：**不受 100 次调试配额限制**，且会走真实语音链路可能扣费，必须先征得用户同意再加 `--accept-cost`。
+1. **付费项**（`may_bill` 非 `no`）：开跑前先说明预计最多发出的上游请求次数。单槽默认 3 轮、整链默认 2 轮，按清单的 `max_requests` 乘轮数估算。先征得同意再加 `--accept-cost`。用户在提示词里给了次数上限时，AI 自行累计当前任务内各次运行的用量并遵守上限，新任务从 0 开始，不沿用上个任务的次数。没有给上限也要事先说明预计次数。
+   调试开关打开后一直有效，直到手动关闭。重启 MOSS 会恢复原令牌，期间本机能读到令牌的程序可调用测试接口，可能产生模型费用。
+2. **真小智测试**（`voice.live`、`voice.e2e`、非 `--asr-only` 的 `voice.regression`）：真实链路可能扣费，必须先征得用户同意再加 `--accept-cost`。真实对话的上游请求数无法从轮数推算。
 3. **激光真机项**（`laser.readonly`、`laser.dryrun`）：必须单独点名，不进任何默认组合；L2 空跑须由用户亲自在桌面开开关。仅支持后端一次性授权（`laser_bench_run_lease`），失联 3 秒由后端停止。取消后须操作者在现场核实并在界面确认停机才可另开授权续雕，禁止代确认。报告若提示可能仍在运动，首先提醒用户到机器旁核实，必要时按实体急停。静止样本不能证明运动中未出光或未超速。
 
 ## 3. 连接与前提表（用 `doctor` 核对）
@@ -52,10 +53,10 @@ node scripts/ai-test.mjs describe ai.slot
 | `ui.browser` / `ui.e2e` | `frontend/node_modules/playwright` 已安装 | AI / 开发者 |
 | `ai.slot` / `ai.chain` | MOSS 运行中 + 桌面开启「允许本机 AI 调试注入」（内置语音与官方小智模式均可开启；`ai.chain` 不要求内置语音服务运行，看 manifest `available`） | 用户 |
 | `voice.tts` | MOSS 运行中 + 开启调试注入 + 启动内置语音服务 | 用户 |
-| `voice.asr` | 本地已装识别模型 + `moss-voice-local` + 已标注 `.label.json` 语料（测云端另需开启调试注入 + 已绑定 `voice_asr` + 剩余配额够「语料条数 × 噪声档 × 最坏次数」+ `--accept-cost`） | 用户（语料/模型/开关）+ AI（helper） |
+| `voice.asr` | 本地已装识别模型 + `moss-voice-local` + 已标注 `.label.json` 语料（测云端另需开启调试注入 + 已绑定 `voice_asr` + `--accept-cost`） | 用户（语料/模型/开关）+ AI（helper） |
 | `voice.live` / `voice.e2e` / `voice.regression` | 开启调试注入 + 内置语音服务 + 真小智在线（`voice.e2e` 另需真人录音与外放播放器） | 用户 |
 | `laser.readonly` / `laser.dryrun` | MOSS 运行中 + 激光机实时已连接（`laser_connected=true`）且空闲（L2 另需手动开空跑开关） | 用户 |
-| `camera.capture` | 开启调试注入 + 已在桌面连接并授权外置 USB 或局域网摄像头（加 `--include-image`/`--describe` 另需桌面点「允许 AI 看下一张照片」，云端识图须 `--accept-cost`） | 用户 |
+| `camera.capture` | 开启调试注入 + 已在桌面连接并授权外置 USB 或局域网摄像头（加 `--include-image`/`--describe` 另需在桌面打开「允许 AI 测试看照片」开关，云端识图须 `--accept-cost`） | 用户 |
 | `voice.speaker` | 开启调试注入 + 已装声纹模型 + 登记 ≥2 人 + 内存具备每人 ≥3 段测试音（仅存上次标定结果时退出 3） | 用户 |
 | `voice.memory` | 开启调试注入（加 `--extract` 另需绑定语音对话大模型并传 `--accept-cost`） | 用户 |
 
@@ -78,10 +79,11 @@ node scripts/ai-test.mjs run voice.memory --extract --accept-cost
 node scripts/ai-test.mjs compare <dirA> <dirB>
 ```
 
-- 并发恒为 1；整链客户端超时 200 秒（大于后端 180 秒上限）；遇 401/403/余额不足/配额用尽或 409 `laser_job_active` 立即停止不重试；409 仅对 `test_busy`/`voice_turn_active` 等一次再试一次。
+- 并发恒为 1；整链客户端超时 200 秒（大于后端 180 秒上限）；遇 401/402/403/429/余额不足或 409 `laser_job_active` 立即停止不重试；409 仅对 `test_busy`/`voice_turn_active` 等一次再试一次。
+- 结果与归档中的 `billable_requests` 只统计本次运行。按实际数（`actual`）或最多可能发出的次数（`upper_bound`）累计：仅确定发生在外发前的拒绝码（如 `cost_not_accepted`、`test_busy`、`laser_job_active`、旧版 `quota_exhausted` 等）计 `0`，其余 4xx（如中途取消 `test_cancelled`、配置变更 `config_changed`、令牌失效 `debug_disabled` / `unauthorized`）、5xx、超时与断连一律按本次请求最多次数计入 `upper_bound`。无法确定时标记 `unknown`，有任务上限时不得把未知当成零。旧版桌面返回 429 `quota_exhausted` 时如实报告并提示更新 MOSS。
 - 加 `--json` 时 stdout 只输出单行 JSON，日志全部走 stderr。
 - 归档默认落在 `<runtime>/ai-test/<run-id>/`（含 `run.json`、`samples.jsonl`、`samples.csv`、`summary.json`、`report.md`），不混入桌面 `localStorage`，`--out-dir` 禁止指向仓库内。
-- 统一退出码：`0` 通过且有效样本 ≥1；`1` 未通过或工具出错；`2` 违反安全检查；`3` 没测（未连接/未授权/缺 `--accept-cost`/配额用尽/未实现）；`4` 参数写错。
+- 统一退出码：`0` 通过且有效样本 ≥1；`1` 未通过或工具出错；`2` 违反安全检查；`3` 没测（未连接/未授权/缺 `--accept-cost`/未实现）；`4` 参数写错。
 
 ## 5. 归因规则（只看实证，不猜）
 

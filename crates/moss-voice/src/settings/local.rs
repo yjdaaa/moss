@@ -161,9 +161,14 @@ pub struct BuiltinLocal {
     #[serde(default)]
     pub auto_allow_devices: bool,
     /// 本机 AI 文字直通联调开关（2026-11-27 VA，默认关）：仅允许经过来源校验的桌面主窗口开启；
-    /// 开启后在本机生成 24 小时有效的随机令牌文件并仅在 127.0.0.1 开放受限调试入口，模拟轮次禁止任何物理动作。
+    /// 开启后在本机生成随机令牌文件并仅在 127.0.0.1 开放受限调试入口，手动关闭前一直有效，模拟轮次禁止任何物理动作。
     #[serde(default)]
     pub debug_text_inject_enabled: bool,
+    /// 允许 AI 测试看照片开关（2026-12-29 n270，默认关）：依附于 `debug_text_inject_enabled`，
+    /// 仅允许经来源校验的桌面主窗口在调试开关开启时打开，打开后持续有效直到手动关闭（重启保持），
+    /// 手动关闭调试开关时同步关闭。
+    #[serde(default)]
+    pub debug_camera_view_enabled: bool,
     /// n81 保存语音对话记录（说了什么、调了什么工具、回了什么，落盘到本机 `voice_chat_logs`；2026-11-12 用户决定默认开，2026-12-04 n213 起不按条数删，只按 `settings.json` 顶层 `history_retention_days` 的保留时长到期）
     #[serde(default = "default_on")]
     pub chat_log_enabled: bool,
@@ -232,6 +237,7 @@ impl Default for BuiltinLocal {
             screen_pack_auto_keep: false,
             auto_allow_devices: false,
             debug_text_inject_enabled: false,
+            debug_camera_view_enabled: false,
             chat_log_enabled: true,
             wait_cue: true,
             wait_cue_style: default_wait_cue_style(),

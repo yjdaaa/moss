@@ -8,20 +8,12 @@
 // - 候选只落盘，绝不自动修改代码或 settings.json；无已标注语料时提示先采集标注并返回非 0 状态码。
 
 import { execFileSync, spawn } from "node:child_process";
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { isPreOutboundDebugReject } from "../ai-test/stats.mjs";
 
 import {
   defaultRuntimeDir,
@@ -1120,8 +1112,6 @@ export class LocalHelperClient {
 }
 
 const VALID_REMOTE_ASR_SOURCES = new Set(["cloud", "local_gateway", "colab"]);
-const QUOTA_REOPEN_STEP =
-  "请使用 --limit 缩减语料条数、减少 --noise-levels 档位，或在 MOSS 桌面端「AI 中心 › AI 测试与验收」重新打开「允许本机 AI 调试注入」开关以重置 24 小时 100 次配额。";
 
 /**
  * 解析云端识别模型参数 token：
@@ -1191,20 +1181,19 @@ function validateDebugAsrResponse(data, expected) {
   return { ok: true };
 }
 
-function makeStopError(message, { code = "stopped", httpStatus = null, quota = null } = {}) {
+function makeStopError(message, { code = "stopped", httpStatus = null } = {}) {
   const err = new Error(message);
   err.stopRun = true;
   err.stopCode = code;
   err.httpStatus = httpStatus;
-  err.quota = quota;
   return err;
 }
 
 /**
  * 经本机 127.0.0.1 AI 调试入口（`/debug/v1/manifest`、`/debug/v1/ai/models?slot=voice_asr`、
- * `POST /debug/v1/asr/transcribe`）准备云端/网关识别器，并在开跑前完成全部门禁与配额预估：
+ * `POST /debug/v1/asr/transcribe`）准备云端/网关识别器，并在开跑前完成全部门禁与次数预估：
  * - 绝不直接读取本地数据库密钥或环境变量密钥；
- * - 缺 `--accept-cost`、开关未开、令牌过期、未配置云端识别、候选未登记或预估次数超剩余配额均返回 `exitCode: 3` 且 0 请求。
+ * - 缺 `--accept-cost`、开关未开、未配置云端识别、候选未登记均返回 `exitCode: 3` 且 0 请求。
  */
 export async function prepareCloudAsrRecognizers({
   runtimeDir,
@@ -1225,7 +1214,6 @@ export async function prepareCloudAsrRecognizers({
         errorMessage: `非法云端识别模型格式：${raw}（请用 cloud 或 cloud:<provider_id>:<model_id>）`,
         recognizers: [],
         missingModels: [{ id: String(raw), reason: "非法云端模型格式" }],
-        quotaBefore: null,
         token: null,
         estimatedRequests: 0,
       };
@@ -1239,10 +1227,9 @@ export async function prepareCloudAsrRecognizers({
     return {
       ok: false,
       exitCode: 3,
-      errorMessage: `云端语音识别（${tokenListText}）可能产生上游费用并计入 24 小时 100 次调试配额，预计最多消耗 ${defaultEst} 次请求（${clipsPerModel} 条音频 × ${parsedTokens.length} 个云端模型 × 每次最坏 1 次）。未传 --accept-cost，未开跑（没测）`,
+      errorMessage: `云端语音识别（${tokenListText}）可能产生上游费用，预计最多消耗 ${defaultEst} 次请求（${clipsPerModel} 条音频 × ${parsedTokens.length} 个云端模型 × 每次最坏 1 次）。未传 --accept-cost，未开跑（没测）`,
       recognizers: [],
       missingModels: parsedTokens.map((t) => ({ id: t.token, reason: "未传 --accept-cost" })),
-      quotaBefore: null,
       token: null,
       estimatedRequests: defaultEst,
     };
@@ -1259,7 +1246,6 @@ export async function prepareCloudAsrRecognizers({
       errorMessage: `云端语音识别（${tokenListText}）未测：${reason}`,
       recognizers: [],
       missingModels: parsedTokens.map((t) => ({ id: t.token, reason })),
-      quotaBefore: null,
       token: null,
       estimatedRequests: defaultEst,
     };
@@ -1276,7 +1262,6 @@ export async function prepareCloudAsrRecognizers({
       errorMessage: `云端语音识别（${tokenListText}）未测：${reason}`,
       recognizers: [],
       missingModels: parsedTokens.map((t) => ({ id: t.token, reason })),
-      quotaBefore: null,
       token: conn.token,
       estimatedRequests: defaultEst,
     };
@@ -1284,9 +1269,7 @@ export async function prepareCloudAsrRecognizers({
   if (!manifestRes.ok) {
     const code = manifestRes.data?.error || `http_${manifestRes.status}`;
     const reason =
-      code === "token_expired"
-        ? "本机 AI 调试令牌已过期（24 小时有效期已到），请在桌面端重新开启开关"
-        : code === "debug_disabled"
+      code === "debug_disabled"
           ? "本机 AI 调试开关未开启"
           : manifestRes.data?.message || `读取本机调试清单失败（HTTP ${manifestRes.status}）`;
     return {
@@ -1295,16 +1278,12 @@ export async function prepareCloudAsrRecognizers({
       errorMessage: `云端语音识别（${tokenListText}）未测：${reason}`,
       recognizers: [],
       missingModels: parsedTokens.map((t) => ({ id: t.token, reason })),
-      quotaBefore: null,
       token: conn.token,
       estimatedRequests: defaultEst,
     };
   }
 
   const manifest = manifestRes.data || {};
-  const quotaBefore = manifest.quota ?? null;
-  const remaining = typeof quotaBefore?.remaining === "number" ? quotaBefore.remaining : 0;
-  const limit = typeof quotaBefore?.limit === "number" ? quotaBefore.limit : 100;
   const asrSlot = (Array.isArray(manifest.slots) ? manifest.slots : []).find((s) => s.slot === "voice_asr") || null;
   const asrTestEntry =
     (Array.isArray(manifest.tests) ? manifest.tests : []).find((t) => t.path === "/debug/v1/asr/transcribe") || null;
@@ -1322,7 +1301,6 @@ export async function prepareCloudAsrRecognizers({
           errorMessage: `云端语音识别未测：${reason}`,
           recognizers: [],
           missingModels: parsedTokens.map((t) => ({ id: t.token, reason })),
-          quotaBefore,
           token: conn.token,
           estimatedRequests: defaultEst,
         };
@@ -1336,7 +1314,6 @@ export async function prepareCloudAsrRecognizers({
         errorMessage: `云端语音识别未测：${reason}`,
         recognizers: [],
         missingModels: parsedTokens.map((t) => ({ id: t.token, reason })),
-        quotaBefore,
         token: conn.token,
         estimatedRequests: defaultEst,
       };
@@ -1357,7 +1334,7 @@ export async function prepareCloudAsrRecognizers({
         });
         continue;
       }
-      const reserve = Math.max(1, Number(asrTestEntry?.reserve ?? asrSlot.reserve) || 1);
+      const maxRequests = Math.max(1, Number(asrTestEntry?.max_requests ?? asrSlot.max_requests) || 1);
       const source = asrSlot.protocol === "local_gateway" ? "local_gateway" : "cloud";
       resolvedTargets.push({
         requestedToken: spec.token,
@@ -1367,7 +1344,7 @@ export async function prepareCloudAsrRecognizers({
         modelId: asrSlot.model_id,
         protocol: asrSlot.protocol || null,
         source,
-        reserve,
+        maxRequests,
         id: `cloud:${asrSlot.provider_id}:${asrSlot.model_id}`,
         label: `${source === "local_gateway" ? "网关" : "云端"} ${asrSlot.provider_name || asrSlot.provider_id || ""} / ${asrSlot.model_id}`.trim(),
       });
@@ -1382,7 +1359,7 @@ export async function prepareCloudAsrRecognizers({
         });
         continue;
       }
-      const reserve = Math.max(1, Number(found.reserve) || 1);
+      const maxRequests = Math.max(1, Number(found.max_requests) || 1);
       const source = found.protocol === "local_gateway" ? "local_gateway" : "cloud";
       resolvedTargets.push({
         requestedToken: spec.token,
@@ -1392,7 +1369,7 @@ export async function prepareCloudAsrRecognizers({
         modelId: found.model_id,
         protocol: found.protocol || null,
         source,
-        reserve,
+        maxRequests,
         id: `cloud:${found.provider_id}:${found.model_id}`,
         label: `${source === "local_gateway" ? "网关" : "云端"} ${found.provider_name || found.provider_id} / ${found.model_id}`,
       });
@@ -1407,29 +1384,14 @@ export async function prepareCloudAsrRecognizers({
       errorMessage: `云端语音识别未测，以下点名模型不可用：${desc}`,
       recognizers: [],
       missingModels,
-      quotaBefore,
       token: conn.token,
       estimatedRequests: 0,
     };
   }
 
-  const estimatedRequests = resolvedTargets.reduce((sum, t) => sum + t.reserve * clipsPerModel, 0);
-  if (estimatedRequests > remaining) {
-    return {
-      ok: false,
-      exitCode: 3,
-      errorMessage: `云端语音识别未测：本次预计需要 ${estimatedRequests} 次请求（${clipsPerModel} 条待测音频 × ${resolvedTargets.length} 个云端模型），但 24 小时调试配额仅剩余 ${remaining}/${limit} 次，不足以跑完已拒绝开跑。${QUOTA_REOPEN_STEP}`,
-      recognizers: [],
-      missingModels: resolvedTargets.map((t) => ({
-        id: t.requestedToken,
-        reason: `配额不足（需 ${estimatedRequests} 次，剩余 ${remaining}/${limit} 次）`,
-      })),
-      quotaBefore,
-      token: conn.token,
-      estimatedRequests,
-    };
-  }
+  const estimatedRequests = resolvedTargets.reduce((sum, t) => sum + t.maxRequests * clipsPerModel, 0);
 
+  let possible = 0, confirmed = 0;
   const recognizers = resolvedTargets.map((target) => ({
     id: target.id,
     requestedToken: target.requestedToken,
@@ -1439,7 +1401,6 @@ export async function prepareCloudAsrRecognizers({
     providerName: target.providerName,
     modelName: target.modelId,
     protocol: target.protocol,
-    reserve: target.reserve,
     secret: conn.token,
     async transcribe(wavPath) {
       const audioWavBase64 = readFileSync(wavPath).toString("base64");
@@ -1454,21 +1415,24 @@ export async function prepareCloudAsrRecognizers({
           },
           { timeoutMs },
         );
+      possible += target.maxRequests;
       let res = await call();
       if (res.status === 409 && ["test_busy", "voice_turn_active"].includes(String(res.data?.error || ""))) {
         await sleep(1_500);
         res = await call();
       }
       if (res.status !== 200) {
+        if (isPreOutboundDebugReject(res.status, res.data?.error)) possible -= target.maxRequests;
         const code = String(res.data?.error || `http_${res.status}`);
-        const msg = res.data?.message || `调试识别接口拒绝执行（HTTP ${res.status} ${code}）`;
+        const msg = res.status === 429 && code === "quota_exhausted" ? "旧版桌面拒绝了请求（HTTP 429），请更新 MOSS 后再试" : res.data?.message || `调试识别接口拒绝执行（HTTP ${res.status} ${code}）`;
         const fatalStop =
-          res.status === 429 ||
+          [402, 429].includes(res.status) ||
           res.status === 401 ||
           res.status === 403 ||
-          ["quota_exhausted", "token_expired", "debug_disabled", "unauthorized", "laser_job_active", "config_changed", "test_cancelled"].includes(code);
+          ["debug_disabled", "unauthorized", "laser_job_active", "config_changed", "test_cancelled"].includes(code);
         if (fatalStop) {
-          throw makeStopError(`${msg}（${code}）`, { code, httpStatus: res.status });
+          const err = makeStopError(`${msg}（${code}）`, { code, httpStatus: res.status });
+          throw err;
         }
         throw new Error(`${msg}（${code}）`);
       }
@@ -1477,20 +1441,20 @@ export async function prepareCloudAsrRecognizers({
       const check = validateDebugAsrResponse(d, target);
       if (!check.ok) {
         const message = `调试识别接口响应不符合契约（contract_mismatch）：${check.reason}`;
-        if (check.changed) throw makeStopError(message, { code: "config_changed", quota: d.quota });
+        if (check.changed) throw makeStopError(message, { code: "config_changed" });
         const err = new Error(message);
         err.contractError = true;
-        err.quota = d?.quota ?? null;
         throw err;
       }
 
+      if (d.ok || d.http_status != null) confirmed++;
       if (!d.ok) {
         const detail = d.error?.message || `云端识别失败（${d.error?.code || "asr_failed"}）`;
         const err = new Error(detail);
+        err.stopRun = [401, 402, 403, 429].includes(d.http_status);
         err.httpStatus = d.http_status;
         err.errorCode = d.error?.code || "asr_failed";
         err.errorCategory = d.error?.category || "unknown";
-        err.quota = d.quota ?? null;
         throw err;
       }
 
@@ -1499,7 +1463,6 @@ export async function prepareCloudAsrRecognizers({
         const err = new Error("云端识别返回空文字（空文字不算成功）");
         err.httpStatus = d.http_status;
         err.errorCode = "empty_transcript";
-        err.quota = d.quota ?? null;
         throw err;
       }
 
@@ -1514,7 +1477,6 @@ export async function prepareCloudAsrRecognizers({
         modelName: d.model_id,
         protocol: d.protocol || target.protocol,
         notes: Array.isArray(d.notes) ? d.notes : [],
-        quota: d.quota ?? null,
       };
     },
   }));
@@ -1525,10 +1487,12 @@ export async function prepareCloudAsrRecognizers({
     errorMessage: null,
     recognizers,
     missingModels: [],
-    quotaBefore,
     token: conn.token,
     baseUrl: conn.baseUrl,
     estimatedRequests,
+    get billableRequests() {
+      return { kind: possible === confirmed ? "actual" : "upper_bound", count: possible };
+    },
   };
 }
 
@@ -2193,7 +2157,7 @@ function parseNoiseLevels(raw) {
 
 /**
  * 完整离线 ASR 测评主入口（支持注入 `recognizers` 与 `mixNoiseFn` 供单测使用）。
- * 退出码：0 全部点名模型与样本全部有效通过；1 存在失败/空文字/缺字段/中途用尽/缺失模型；3 没测（前置前提未满足、缺 --accept-cost、配额不足）；4 参数错。
+ * 退出码：0 全部点名模型与样本全部有效通过；1 存在失败/空文字/缺字段/中途停止/缺失模型；3 没测（前置前提未满足、缺 --accept-cost）；4 参数错。
  */
 export async function runAsrBench(options = {}) {
   const runtimeDir = resolve(options.runtimeDir || defaultRuntimeDir());
@@ -2229,13 +2193,12 @@ export async function runAsrBench(options = {}) {
     : null;
 
   const secretsToRedact = [];
+  let cloudPrep;
   const closers = [];
   let resolvedHelperExe = null;
   let recognizers = Array.isArray(options.recognizers) ? [...options.recognizers] : null;
   let existingHotwords = [];
   let existingCorrections = [];
-  let quotaBefore = null;
-  let quotaAfter = null;
   const missingModels = [];
 
   const settingsFile = join(runtimeDir, "settings.json");
@@ -2300,7 +2263,7 @@ export async function runAsrBench(options = {}) {
       }
 
       if (cloudTokens.length > 0) {
-        const cloudPrep = await prepareCloudAsrRecognizers({
+        cloudPrep = await prepareCloudAsrRecognizers({
           runtimeDir,
           url: options.url,
           tokenFile: options.tokenFile,
@@ -2310,8 +2273,6 @@ export async function runAsrBench(options = {}) {
           timeoutMs: options.timeoutMs ?? 60_000,
         });
         if (cloudPrep.token) secretsToRedact.push(cloudPrep.token);
-        quotaBefore = cloudPrep.quotaBefore;
-        quotaAfter = cloudPrep.quotaBefore;
         if (!cloudPrep.ok) {
           const allMissing = [...missingModels, ...(cloudPrep.missingModels || [])];
           const detailMsg =
@@ -2322,7 +2283,6 @@ export async function runAsrBench(options = {}) {
             exitCode: cloudPrep.exitCode,
             errorMessage: detailMsg,
             missingModels: allMissing,
-            quotaBefore,
           };
         }
         recognizers.push(...cloudPrep.recognizers);
@@ -2334,7 +2294,6 @@ export async function runAsrBench(options = {}) {
           exitCode: 3,
           errorMessage: `以下点名识别模型未安装或不可用，未开跑：${missingModels.map((m) => `${m.id}（${m.reason}）`).join("；")}`,
           missingModels,
-          quotaBefore,
         };
       }
     } else {
@@ -2437,7 +2396,6 @@ export async function runAsrBench(options = {}) {
         const wavPath = wavMap.get(`${sample.id}@@${level}`) || sample.wav_path;
         try {
           const out = await rec.transcribe(wavPath, { sample, noiseLevel: level });
-          if (out?.quota) quotaAfter = out.quota;
           const validated = validateRecognizerOutput(out);
           if (!validated.ok) {
             rows.push({
@@ -2507,7 +2465,6 @@ export async function runAsrBench(options = {}) {
             contract_error: false,
           });
         } catch (err) {
-          if (err?.quota) quotaAfter = err.quota;
           if (err?.stopRun) {
             stoppedEarly = true;
             stopReason = String(err.message || err);
@@ -2665,9 +2622,8 @@ export async function runAsrBench(options = {}) {
       executed_models: executedModelIds,
       missing_models: missingModels,
       stopped_early: stoppedEarly,
+      billable_requests: cloudPrep?.billableRequests ?? { kind: "actual", count: 0 },
       stop_reason: stopReason,
-      quota_before: quotaBefore,
-      quota_after: quotaAfter,
       counts,
       comparison,
     },

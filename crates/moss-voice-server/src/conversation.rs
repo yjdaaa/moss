@@ -162,8 +162,8 @@ struct Turn {
     camera_sticky: Arc<SessionCameraSticky>,
     /// 当前会话授权标记（撤销或断开后立即置 `false`，供主机看图推理护栏轮询）。
     permission: Option<Arc<std::sync::atomic::AtomicBool>>,
-    /// 模拟轮次与测试时间窗内消费桌面主窗口一次性看图许可的回调（缺省 `None` 即一律拒绝）。
-    simulated_camera_consent: Option<crate::SimulatedCameraConsentConsumer>,
+    /// 查询模拟轮次与测试时间窗内「允许 AI 测试看照片」开关的回调（缺省 `None` 即一律拒绝）。
+    simulated_camera_allowance: Option<crate::SimulatedCameraAllowance>,
 }
 
 /// Phase 4 / PR-11：语音整轮不可逆切备台账（docs/developer/safety/ai-providers.md §4.14）。

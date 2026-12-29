@@ -1,4 +1,5 @@
 use super::*;
+use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
@@ -179,7 +180,7 @@ fn host_debug_listener_works_without_voice_service_enforces_exact_host_port_and_
 }
 
 #[test]
-fn host_debug_listener_restores_token_across_restart_and_cleans_on_expiry() {
+fn host_debug_listener_restores_token_across_restart_without_deadline() {
     let temp = tempfile::tempdir().unwrap();
     let client = blocking_client();
 
@@ -202,6 +203,12 @@ fn host_debug_listener_restores_token_across_restart_and_cleans_on_expiry() {
     assert!(temp.path().join(DEBUG_TOKEN_REL).is_file());
     assert!(temp.path().join(DEBUG_META_REL).is_file());
 
+    let path = temp.path().join(DEBUG_META_REL);
+    let mut meta: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(meta.get("expires_at").is_none());
+    meta["issued_at"] = json!(unix_now_secs() - 172_800);
+    fs::write(&path, serde_json::to_vec(&meta).unwrap()).unwrap();
+
     // 第 2 次启动（未启动内置语音服务）：init 自动恢复原令牌并拉起监听
     let host2 =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
@@ -219,11 +226,15 @@ fn host_debug_listener_restores_token_across_restart_and_cleans_on_expiry() {
         .unwrap();
     assert_eq!(res.status(), 503, "重启恢复的原令牌应通过鉴权并到达路由");
 
-    // 模拟满 24 小时过期：状态同步立即清理开关、停止监听并删档
-    builtin2.expire_debug_inject_for_test();
-    let after_exp = builtin2.status();
-    assert_eq!(after_exp["debug_inject"]["enabled"], false);
-    assert_eq!(after_exp["debug_inject"]["active"], false);
+    let old = builtin2.current_debug_auth_grant_for_test();
+    builtin2.set_debug_text_inject_enabled(false).unwrap();
+    assert_eq!(
+        builtin2
+            .verify_debug_auth_grant(old)
+            .unwrap_err()
+            .http_status,
+        403
+    );
     assert!(!temp.path().join(DEBUG_TOKEN_REL).exists());
     assert!(!temp.path().join(DEBUG_META_REL).exists());
     assert!(!host2.api_service.forbid_loopback_ports().contains(&port2));
@@ -257,115 +268,66 @@ fn spawn_counting_wav_tts_server() -> (String, Arc<std::sync::atomic::AtomicUsiz
 }
 
 #[test]
-fn quota_persists_across_restart_fails_closed_on_tamper_and_caps_concurrent_and_100_requests() {
+fn startup_migrates_only_unexpired_legacy_tokens() {
+    for valid in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let start = || {
+            let host =
+                laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap();
+            init(Some(Arc::new(host))).0.unwrap()
+        };
+        let token = {
+            let builtin = start();
+            builtin.set_debug_text_inject_enabled(true).unwrap();
+            builtin.shutdown();
+            read_debug_token(temp.path())
+        };
+        let path = temp.path().join(DEBUG_META_REL);
+        let mut meta: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let now = unix_now_secs();
+        let issued = now - if valid { 3600 } else { 90_000 };
+        meta["issued_at"] = json!(issued);
+        meta["expires_at"] = json!(issued + 86_400);
+        fs::write(&path, serde_json::to_vec(&meta).unwrap()).unwrap();
+        for _ in 0..2 {
+            let builtin = start();
+            assert_eq!(builtin.status()["debug_inject"]["active"], valid);
+            assert_eq!(
+                builtin.settings().builtin_local.debug_text_inject_enabled,
+                valid
+            );
+            if valid {
+                assert_eq!(read_debug_token(temp.path()), token);
+                let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                assert!(saved.get("expires_at").is_none());
+            } else {
+                assert!(!temp.path().join(DEBUG_TOKEN_REL).exists());
+            }
+            builtin.shutdown();
+        }
+    }
+}
+
+#[test]
+fn paid_tts_ignores_legacy_files_and_allows_over_one_hundred_requests() {
     use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
 
     let temp = tempfile::tempdir().unwrap();
     let (tts_url, tts_hits) = spawn_counting_wav_tts_server();
+    let legacy = temp.path().join("debug/voice-debug-quota.json");
+    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    fs::write(&legacy, r#"{"limit":100,"reserved":100}"#).unwrap();
     let client = blocking_client();
 
-    // 1. 首次开启：配额文件为 0600，重启后不归零；重新开关才重置
-    {
-        let host = Arc::new(
-            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
-        );
-        let builtin = init(Some(host)).0.unwrap();
-        let enabled = builtin
-            .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
-            .unwrap();
-        assert_eq!(enabled["debug_inject"]["quota"]["limit"], 100);
-        assert_eq!(enabled["debug_inject"]["quota"]["reserved"], 0);
-        assert_eq!(enabled["debug_inject"]["quota"]["remaining"], 100);
-        let quota_path = temp.path().join(DEBUG_QUOTA_REL);
-        assert!(quota_path.is_file());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&quota_path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "配额文件权限必须为 0600");
-        }
-        let auth1 = builtin.current_debug_auth_grant_for_test();
-        let after_7 = builtin.reserve_debug_quota_for(auth1, 7).unwrap();
-        assert_eq!(after_7.reserved, 7);
-        assert_eq!(after_7.remaining, 93);
-        builtin.shutdown();
-    }
-
-    // 重启恢复：保留 reserved = 7，绝不清零
     let host2 =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
     let builtin2 = init(Some(host2.clone())).0.unwrap();
-    let st2 = builtin2.status();
-    assert_eq!(st2["debug_inject"]["quota"]["reserved"], 7);
-    assert_eq!(st2["debug_inject"]["quota"]["remaining"], 93);
-
-    // 2. 删除 / 写坏 / 篡改指纹 -> 一律按已用完 429 拒绝，绝不当成 0
-    let quota_path = temp.path().join(DEBUG_QUOTA_REL);
-    let backup = fs::read(&quota_path).unwrap();
-    let auth2 = builtin2.current_debug_auth_grant_for_test();
-
-    fs::remove_file(&quota_path).unwrap();
-    assert_eq!(
-        builtin2.reserve_debug_quota_for(auth2, 1).unwrap_err().code,
-        "quota_exhausted"
-    );
-    assert_eq!(builtin2.status()["debug_inject"]["quota"]["remaining"], 0);
-
-    fs::write(&quota_path, "{corrupt json").unwrap();
-    assert_eq!(
-        builtin2.reserve_debug_quota_for(auth2, 1).unwrap_err().code,
-        "quota_exhausted"
-    );
-
-    let mut wrong_fp: Value = serde_json::from_slice(&backup).unwrap();
-    wrong_fp["token_sha256"] = Value::String("0".repeat(64));
-    fs::write(&quota_path, serde_json::to_vec(&wrong_fp).unwrap()).unwrap();
-    assert_eq!(
-        builtin2.reserve_debug_quota_for(auth2, 1).unwrap_err().code,
-        "quota_exhausted"
-    );
-
-    // 3. 重新开开关（新令牌）才重置为 0/100
-    builtin2
-        .local_save(&serde_json::json!({"debug_text_inject_enabled": false}))
-        .unwrap();
-    assert!(!quota_path.exists(), "关开关必须清理配额文件");
-    let reopened = builtin2
-        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
-        .unwrap();
-    assert_eq!(reopened["debug_inject"]["quota"]["reserved"], 0);
-    assert_eq!(reopened["debug_inject"]["quota"]["remaining"], 100);
-    let auth3 = builtin2.current_debug_auth_grant_for_test();
-
-    // 4. 并发 16 线程各预扣 10 次 -> 恰好 10 次成功、6 次 429，绝不超扣
-    let mut threads = Vec::new();
-    for _ in 0..16 {
-        let b = builtin2.clone();
-        threads.push(std::thread::spawn(move || {
-            b.reserve_debug_quota_for(auth3, 10).is_ok()
-        }));
-    }
-    let ok_count = threads
-        .into_iter()
-        .map(|h| h.join().unwrap())
-        .filter(|ok| *ok)
-        .count();
-    assert_eq!(ok_count, 10, "并发预扣最多允许 10 × 10 = 100，绝不能超扣");
-    assert_eq!(
-        builtin2.reserve_debug_quota_for(auth3, 1).unwrap_err().code,
-        "quota_exhausted"
-    );
-
-    // 5. 真实 HTTP /debug/v1/tts/synthesize（云端假上游）：
-    //    - 未传 accept_cost -> 403 cost_not_accepted，0 次外发，0 次预扣
-    //    - 配额剩余 2 时连续发 3 次 accept_cost:true -> 前 2 次 200（外发 2 次），第 3 次 429 且总外发仍为 2（满 100 后 0 次外发）
-    //    - EdgeTts 在 /debug/v1/tts/models 中 paid=false
     super::super::registry_bridge::test_bind_quick_slot(
         &host2,
         ModelSlotKind::VoiceTts,
         ProviderProtocolFamily::LocalGateway,
         &tts_url,
-        Some("sk-tts-quota-test"),
+        Some("sk-tts-local-test"),
         "tts-1",
         SlotExtras {
             voice: Some("alloy".into()),
@@ -387,18 +349,8 @@ fn quota_persists_across_restart_fails_closed_on_tamper_and_caps_concurrent_and_
     let token = read_debug_token(temp.path());
     builtin2.start().unwrap();
 
-    // 先预扣 98 次，剩余 2 次
-    let auth4 = builtin2.current_debug_auth_grant_for_test();
-    assert_eq!(
-        builtin2
-            .reserve_debug_quota_for(auth4, 98)
-            .unwrap()
-            .remaining,
-        2
-    );
-
     let base = format!("http://127.0.0.1:{port}");
-    // 未带 accept_cost -> 403 cost_not_accepted，0 外发，剩余仍为 2
+    // 未带 accept_cost -> 403 cost_not_accepted，0 外发
     let no_cost = client
         .post(format!("{base}/debug/v1/tts/synthesize"))
         .header("Authorization", format!("Bearer {token}"))
@@ -411,10 +363,11 @@ fn quota_persists_across_restart_fails_closed_on_tamper_and_caps_concurrent_and_
         "cost_not_accepted"
     );
     assert_eq!(tts_hits.load(Ordering::SeqCst), 0);
-    assert_eq!(builtin2.status()["debug_inject"]["quota"]["remaining"], 2);
 
-    // 带 accept_cost: true -> 第 99、100 次成功，第 101 次 429 且假上游计数停在 2（0 次额外外发）
-    for round in 1..=2 {
+    for round in 1..=103 {
+        if round == 102 {
+            fs::write(&legacy, "{broken").unwrap();
+        }
         let ok_res = client
             .post(format!("{base}/debug/v1/tts/synthesize"))
             .header("Authorization", format!("Bearer {token}"))
@@ -423,23 +376,8 @@ fn quota_persists_across_restart_fails_closed_on_tamper_and_caps_concurrent_and_
             .unwrap();
         assert_eq!(ok_res.status(), 200, "第 {round} 次云端合成应成功");
     }
-    assert_eq!(tts_hits.load(Ordering::SeqCst), 2);
-    assert_eq!(builtin2.status()["debug_inject"]["quota"]["remaining"], 0);
-
-    let over = client
-        .post(format!("{base}/debug/v1/tts/synthesize"))
-        .header("Authorization", format!("Bearer {token}"))
-        .json(&serde_json::json!({"model_id": "cloud", "text": "超额", "accept_cost": true}))
-        .send()
-        .unwrap();
-    assert_eq!(over.status(), 429);
-    assert_eq!(over.json::<Value>().unwrap()["error"], "quota_exhausted");
-    assert_eq!(
-        tts_hits.load(Ordering::SeqCst),
-        2,
-        "满 100 次后绝不能再向上游发任何请求"
-    );
-
+    assert_eq!(tts_hits.load(Ordering::SeqCst), 103);
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), "{broken");
     // 切到 EdgeTts：/debug/v1/tts/models 标为 paid=false
     super::super::registry_bridge::test_bind_quick_slot(
         &host2,
@@ -575,18 +513,16 @@ fn manifest_models_and_slot_test_work_without_voice_service_enforce_gates_and_re
     assert_eq!(manifest["schema_version"], 1);
     assert_eq!(manifest["voice_service_running"], false);
     assert_eq!(manifest["busy"]["laser_job_active"], false);
-    assert_eq!(manifest["quota"]["unit"], "upstream_requests");
-    assert_eq!(manifest["quota"]["limit"], 100);
-    assert_eq!(manifest["quota"]["remaining"], 100);
     let slots = manifest["slots"].as_array().unwrap();
     assert_eq!(slots.len(), 8);
+    assert!(manifest.get("quota").is_none() && manifest.get("expires_at").is_none());
     let img_slot = slots.iter().find(|s| s["slot"] == "draw_image").unwrap();
     assert_eq!(img_slot["may_bill"], "no");
-    assert_eq!(img_slot["reserve"], 0);
+    assert_eq!(img_slot["max_requests"], 0);
     let llm_slot = slots.iter().find(|s| s["slot"] == "voice_llm").unwrap();
     assert_eq!(llm_slot["bound"], true);
     assert_eq!(llm_slot["may_bill"], "unknown");
-    assert_eq!(llm_slot["reserve"], 2);
+    assert_eq!(llm_slot["max_requests"], 2);
     let bound_pid = llm_slot["provider_id"].as_str().unwrap().to_owned();
 
     // 2. GET /debug/v1/ai/models?slot=voice_llm：列出已启用模型，不含 URL 与 key_hint
@@ -608,7 +544,7 @@ fn manifest_models_and_slot_test_work_without_voice_service_enforce_gates_and_re
             .any(|m| m["model_id"] == "fast-llm")
     );
 
-    // 3. 拒绝未知字段与单边 provider_id/model_id（0 外发、0 预扣）
+    // 3. 拒绝未知字段与单边 provider_id/model_id（0 外发）
     let unknown_field = client
         .post(format!("{base}/debug/v1/ai/slots/voice_llm/test"))
         .header("Authorization", format!("Bearer {token}"))
@@ -630,7 +566,7 @@ fn manifest_models_and_slot_test_work_without_voice_service_enforce_gates_and_re
     assert_eq!(half_target.status(), 400);
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 
-    // 4. draw_image 免费检查：不传 accept_cost 也能跑，且预扣 0
+    // 4. draw_image 免费检查：不传 accept_cost 也能跑
     let img_res = client
         .post(format!("{base}/debug/v1/ai/slots/draw_image/test"))
         .header("Authorization", format!("Bearer {token}"))
@@ -640,10 +576,8 @@ fn manifest_models_and_slot_test_work_without_voice_service_enforce_gates_and_re
     assert_eq!(img_res.status(), 200);
     let img_body: Value = img_res.json().unwrap();
     assert_eq!(img_body["ok"], true);
-    assert_eq!(img_body["quota"]["reserved"], 0);
-    assert_eq!(img_body["quota"]["remaining"], 100);
 
-    // 5. voice_llm 未传 accept_cost -> 403 cost_not_accepted，0 外发、0 预扣
+    // 5. voice_llm 未传 accept_cost -> 403 cost_not_accepted，0 外发
     let hits_before_llm = hits.load(Ordering::SeqCst);
     let no_cost = client
         .post(format!("{base}/debug/v1/ai/slots/voice_llm/test"))
@@ -657,9 +591,8 @@ fn manifest_models_and_slot_test_work_without_voice_service_enforce_gates_and_re
         "cost_not_accepted"
     );
     assert_eq!(hits.load(Ordering::SeqCst), hits_before_llm);
-    assert_eq!(builtin.status()["debug_inject"]["quota"]["reserved"], 0);
 
-    // 6. voice_llm 带 accept_cost:true -> 200，带 stages（headers_ms/first_reasoning_ms/tool_call_ms）并预扣 2
+    // 6. voice_llm 带 accept_cost:true -> 200，带 stages（headers_ms/first_reasoning_ms/tool_call_ms）
     let llm_ok = client
         .post(format!("{base}/debug/v1/ai/slots/voice_llm/test"))
         .header("Authorization", format!("Bearer {token}"))
@@ -676,8 +609,7 @@ fn manifest_models_and_slot_test_work_without_voice_service_enforce_gates_and_re
     assert!(llm_body["stages"]["headers_ms"].as_u64().is_some());
     assert!(llm_body["stages"]["first_reasoning_ms"].as_u64().is_some());
     assert!(llm_body["stages"]["tool_call_ms"].as_u64().is_some());
-    assert_eq!(llm_body["quota"]["reserved"], 2);
-    assert_eq!(llm_body["quota"]["remaining"], 98);
+    assert!(llm_body.get("quota").is_none());
 
     // 7. 上游 401 失败（先登记并绑定 bad-key-model 使之位于合法候选集内）-> 仍返回 HTTP 200，ok=false，带 elapsed_ms、http_status=401、category=authentication，且响应脱敏
     super::super::registry_bridge::test_bind_quick_slot(
@@ -734,9 +666,8 @@ fn manifest_models_and_slot_test_work_without_voice_service_enforce_gates_and_re
         !text_401.contains(&test_local_path),
         "错误体绝不能回显本机路径：{text_401}"
     );
-    assert_eq!(body_401["quota"]["reserved"], 4, "失败后预扣配额不退还");
 
-    // 8. 未绑定槽位 -> 409 slot_unbound，0 外发、0 预扣
+    // 8. 未绑定槽位 -> 409 slot_unbound，0 外发
     let unbound = client
         .post(format!("{base}/debug/v1/ai/slots/voice_asr/test"))
         .header("Authorization", format!("Bearer {token}"))
@@ -745,9 +676,8 @@ fn manifest_models_and_slot_test_work_without_voice_service_enforce_gates_and_re
         .unwrap();
     assert_eq!(unbound.status(), 409);
     assert_eq!(unbound.json::<Value>().unwrap()["error"], "slot_unbound");
-    assert_eq!(builtin.status()["debug_inject"]["quota"]["reserved"], 4);
 
-    // 9. 存在活动激光任务（Some(true)）或激光状态未知（None）时均拒绝（409 laser_job_active，0 外发、0 预扣）
+    // 9. 存在活动激光任务（Some(true)）或激光状态未知（None）时均拒绝（409 laser_job_active，0 外发）
     let hits_before_laser = hits.load(Ordering::SeqCst);
     for (override_val, expected_manifest_val) in
         [(Some(true), Value::Bool(true)), (None, Value::Null)]
@@ -774,11 +704,10 @@ fn manifest_models_and_slot_test_work_without_voice_service_enforce_gates_and_re
             "laser_job_active"
         );
         assert_eq!(hits.load(Ordering::SeqCst), hits_before_laser);
-        assert_eq!(builtin.status()["debug_inject"]["quota"]["reserved"], 4);
     }
     *builtin.laser_job_probe_override.lock().unwrap() = None;
 
-    // 9b. 有进行中的真实语音对话时拒绝（409 voice_turn_active，0 外发、0 预扣）
+    // 9b. 有进行中的真实语音对话时拒绝（409 voice_turn_active，0 外发）
     builtin
         .active_voice_turn_for_test
         .store(true, Ordering::Release);
@@ -814,7 +743,6 @@ fn manifest_models_and_slot_test_work_without_voice_service_enforce_gates_and_re
         "voice_turn_active"
     );
     assert_eq!(hits.load(Ordering::SeqCst), hits_before_voice);
-    assert_eq!(builtin.status()["debug_inject"]["quota"]["reserved"], 4);
     builtin
         .active_voice_turn_for_test
         .store(false, Ordering::Release);
@@ -888,7 +816,7 @@ fn make_speech_like_wav(sample_rate: u32, duration_ms: u64) -> Vec<u8> {
 }
 
 #[test]
-fn chain_test_endpoint_caps_sentences_respects_quota_timeout_vram_and_keeps_desktop_unchanged() {
+fn chain_test_endpoint_caps_sentences_respects_timeout_vram_and_keeps_desktop_unchanged() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::atomic::AtomicUsize;
@@ -1078,7 +1006,7 @@ fn chain_test_endpoint_caps_sentences_respects_quota_timeout_vram_and_keeps_desk
     let base = format!("http://127.0.0.1:{port}");
     let client = blocking_client();
 
-    // 1. manifest 中 ai.chain 全云端预扣 10（种子 1 + 识别 2 + 粗筛 1 + 大模型 3 + 合成 3）
+    // 1. manifest 中 ai.chain 全云端估算 10（种子 1 + 识别 2 + 粗筛 1 + 大模型 3 + 合成 3）
     let manifest: Value = client
         .get(format!("{base}/debug/v1/manifest"))
         .header("Authorization", format!("Bearer {token}"))
@@ -1093,9 +1021,9 @@ fn chain_test_endpoint_caps_sentences_respects_quota_timeout_vram_and_keeps_desk
         .find(|t| t["id"] == "ai.chain")
         .unwrap();
     assert_eq!(chain_meta["available"], true);
-    assert_eq!(chain_meta["reserve"], 10);
+    assert_eq!(chain_meta["max_requests"], 10);
 
-    // 2. 不传 accept_cost -> 403 cost_not_accepted，0 外发、0 预扣
+    // 2. 不传 accept_cost -> 403 cost_not_accepted，0 外发
     let no_cost = client
         .post(format!("{base}/debug/v1/voice/chain-test"))
         .header("Authorization", format!("Bearer {token}"))
@@ -1113,7 +1041,7 @@ fn chain_test_endpoint_caps_sentences_respects_quota_timeout_vram_and_keeps_desk
     // 3. 带 accept_cost:true 跑免麦全云端整链：
     //    - HTTP 200，ok=true，恰好 5 步，含 prepare_ms / first_audio_ms / llm.first_token_ms / recognized_chars / reply_chars
     //    - 不含音频、识别原文、回复原文、URL
-    //    - 尾步 TTS 最多 3 句（含种子 1 次共 ≤ 4 次），总上游请求 <= 预扣 10 次
+    //    - 尾步 TTS 最多 3 句（含种子 1 次共 ≤ 4 次），总上游请求 <= 估算 10 次
     //    - 不写 voice-scheme-latencies.json
     let scheme_file = temp.path().join("voice-scheme-latencies.json");
     assert!(!scheme_file.exists());
@@ -1133,8 +1061,6 @@ fn chain_test_endpoint_caps_sentences_respects_quota_timeout_vram_and_keeps_desk
     assert!(body["first_audio_ms"].as_u64().is_some());
     assert!(body["recognized_chars"].as_u64().unwrap() > 0);
     assert!(body["reply_chars"].as_u64().unwrap() > 0);
-    assert_eq!(body["quota"]["reserved"], 10);
-    assert_eq!(body["quota"]["remaining"], 90);
     let steps = body["steps"].as_array().unwrap();
     assert_eq!(steps.len(), 5);
     assert_eq!(
@@ -1160,7 +1086,7 @@ fn chain_test_endpoint_caps_sentences_respects_quota_timeout_vram_and_keeps_desk
     assert!(!body_text.contains("三毫米椴木刻字"), "绝不能返回识别原文");
     assert!(!body_text.contains("data:audio"), "绝不能返回音频");
     assert!(!body_text.contains(&fake_base), "绝不能返回上游 URL");
-    // 实际请求次数 <= 预扣（种子 1 + 尾步最多 3 句 = 4 次 TTS；ASR 1；Jev 1；LLM 1；合计 7 <= 10）
+    // 实际请求次数 <= 估算（种子 1 + 尾步最多 3 句 = 4 次 TTS；ASR 1；Jev 1；LLM 1；合计 7 <= 10）
     let tts_count = tts_hits.load(Ordering::SeqCst);
     assert!(
         tts_count <= 4,
@@ -1172,7 +1098,7 @@ fn chain_test_endpoint_caps_sentences_respects_quota_timeout_vram_and_keeps_desk
         + tts_count;
     assert!(
         total_upstream <= 10,
-        "总上游请求 {total_upstream} 不得超过预扣 10"
+        "总上游请求 {total_upstream} 不得超过估算 10"
     );
     assert!(
         !scheme_file.exists(),
@@ -1232,16 +1158,13 @@ fn chain_test_endpoint_caps_sentences_respects_quota_timeout_vram_and_keeps_desk
     );
     slow_llm.store(false, Ordering::Release);
 
-    // 6. 显存冲突保护：已有重型合成占用显存时返回 409 vram_conflict（0 预扣）
+    // 6. 显存冲突保护：已有重型合成占用显存时返回 409 vram_conflict
     let mut vs_clone = moss_voice::settings::load(&settings_file);
     vs_clone.builtin_local.managed_indextts = true;
     moss_voice::settings::save(&settings_file, &vs_clone).unwrap();
     builtin
         .heavy_tts_conflict_for_test
         .store(true, Ordering::Release);
-    let quota_before_vram = builtin.status()["debug_inject"]["quota"]["reserved"]
-        .as_u64()
-        .unwrap();
     let vram_res = client
         .post(format!("{base}/debug/v1/voice/chain-test"))
         .header("Authorization", format!("Bearer {token}"))
@@ -1250,12 +1173,6 @@ fn chain_test_endpoint_caps_sentences_respects_quota_timeout_vram_and_keeps_desk
         .unwrap();
     assert_eq!(vram_res.status(), 409);
     assert_eq!(vram_res.json::<Value>().unwrap()["error"], "vram_conflict");
-    assert_eq!(
-        builtin.status()["debug_inject"]["quota"]["reserved"]
-            .as_u64()
-            .unwrap(),
-        quota_before_vram
-    );
     builtin
         .heavy_tts_conflict_for_test
         .store(false, Ordering::Release);
@@ -1590,9 +1507,8 @@ fn item2_reopen_while_old_listener_draining_keeps_new_port_protected() {
     builtin
         .local_save(&serde_json::json!({"debug_text_inject_enabled": false}))
         .unwrap();
-    let new_exp = unix_now_secs() + 3600;
     let port_b = builtin
-        .ensure_host_debug_listener(port_a, new_exp)
+        .ensure_host_debug_listener(port_a)
         .expect("同端口重开第二代监听 B 应成功");
     assert_eq!(
         port_b, port_a,
@@ -1615,29 +1531,19 @@ fn item2_reopen_while_old_listener_draining_keeps_new_port_protected() {
     );
     assert_eq!(builtin.bound_host_debug_api_port(), Some(port_b));
 
-    // 过期瞬间竞态：把监听器定时到已过期（但不触发 on_expired 清理 debug_listener 槽位），
-    // 等监听器自然退出后再立刻调用 ensure_host_debug_listener，绝不能复用已停监听！
-    builtin.debug_gate.set_on_expired(None);
-    builtin.debug_gate.enable(token_a, 1, 1);
-    if let Ok(slot) = builtin.debug_listener.lock()
-        && let Some(h) = slot.as_ref()
-    {
-        h.update_expires_at(1);
-    }
-    std::thread::sleep(Duration::from_millis(150));
-    let fresh_exp = unix_now_secs() + 3600;
+    builtin.stop_host_debug_listener();
     let fresh_token = "a".repeat(64);
     builtin
         .debug_gate
-        .enable(fresh_token.clone(), unix_now_secs(), fresh_exp);
+        .enable(fresh_token.clone(), unix_now_secs());
     let port_c = builtin
-        .ensure_host_debug_listener(0, fresh_exp)
-        .expect("过期瞬间重开应重建新监听");
+        .ensure_host_debug_listener(0)
+        .expect("停监听后重开应重建新监听");
     let ok = blocking_client()
         .get(format!("http://127.0.0.1:{port_c}/debug/v1/manifest"))
         .header("Authorization", format!("Bearer {fresh_token}"))
         .send()
-        .expect("过期瞬间重开的新监听必须存活可访问（绝不能拿到已停监听）");
+        .expect("停监听后重开的新监听必须存活可访问（绝不能拿到已停监听）");
     assert_eq!(ok.status(), 200);
 
     builtin.shutdown();
@@ -2230,7 +2136,7 @@ fn item8_explicit_slot_model_must_be_in_shared_candidate_list_else_404_zero_outb
         .unwrap()
         .to_owned();
 
-    // 指定未登记在账本或绑定中的任意模型名 -> 404 model_not_found，0 外发、0 预扣
+    // 指定未登记在账本或绑定中的任意模型名 -> 404 model_not_found，0 外发
     let bad = client
         .post(format!("{base}/debug/v1/ai/slots/voice_llm/test"))
         .header("Authorization", format!("Bearer {token}"))
@@ -2249,17 +2155,12 @@ fn item8_explicit_slot_model_must_be_in_shared_candidate_list_else_404_zero_outb
     );
     assert_eq!(bad.json::<Value>().unwrap()["error"], "model_not_found");
     assert_eq!(hits.load(Ordering::SeqCst), 0, "拒测必须 0 外发");
-    assert_eq!(
-        builtin.status()["debug_inject"]["quota"]["reserved"],
-        0,
-        "拒测必须 0 预扣"
-    );
 
     builtin.shutdown();
 }
 
 #[test]
-fn polish_glued_path_redaction_quota_high_water_and_token_restore_bounds() {
+fn polish_glued_path_redaction_token_restore_bounds() {
     // 1. 粘连路径与 Windows 路径脱敏
     let glued = scrub_and_truncate_debug_text(
         r#"读取失败：/Users/alice/secret.txt 与(/home/bob/data.db)及路径:C:\Users\alice\cfg.json和"D:/private/a.txt"，访问(https://secret.example.com/v1/x)"#,
@@ -2286,7 +2187,6 @@ fn polish_glued_path_redaction_quota_high_water_and_token_restore_bounds() {
         "未脱敏括号粘连 URL：{glued}"
     );
 
-    // 2. 配额内存高水位：磁盘文件被改小（reserved 从 12 改为 1）时取大值，绝不倒退
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
@@ -2294,33 +2194,12 @@ fn polish_glued_path_redaction_quota_high_water_and_token_restore_bounds() {
     builtin
         .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
         .unwrap();
-    let auth = builtin.current_debug_auth_grant_for_test();
-    assert_eq!(
-        builtin.reserve_debug_quota_for(auth, 12).unwrap().reserved,
-        12
-    );
-
-    let quota_path = temp.path().join(DEBUG_QUOTA_REL);
-    let mut q: Value = serde_json::from_slice(&fs::read(&quota_path).unwrap()).unwrap();
-    q["reserved"] = serde_json::json!(1);
-    fs::write(&quota_path, serde_json::to_vec(&q).unwrap()).unwrap();
-
-    let after_tamper = builtin.reserve_debug_quota_for(auth, 1).unwrap();
-    assert_eq!(
-        after_tamper.reserved, 13,
-        "配额文件被改小时必须取内存高水位（12）再加 1 = 13，实际：{after_tamper:?}"
-    );
-
-    // 3. 令牌恢复时间边界：未来 issued_at 或有效期超过 24 小时一律拒绝恢复
+    // 3. 旧版元数据的签发时间和有效期须符合旧格式
     builtin.shutdown();
     let now = unix_now_secs();
     for (issued_at, expires_at, label) in [
         (now + 3600, now + 7200, "未来 issued_at"),
-        (
-            now.saturating_sub(10),
-            now + 48 * 3600,
-            "有效期超过 24 小时",
-        ),
+        (now.saturating_sub(10), now + 48 * 3600, "旧版有效期非法"),
     ] {
         let meta_path = temp.path().join(DEBUG_META_REL);
         let bad_meta = serde_json::json!({
@@ -2361,7 +2240,7 @@ fn polish_jev_connectivity_vs_timeout_and_manifest_tts_paid_consistency() {
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
     let builtin = init(Some(host.clone())).0.unwrap();
 
-    // 绑定 LocalGateway 到 voice_tts -> tts_bench 列表与 manifest voice.tts 必须均视为可能计费（paid=true / reserve=1）
+    // 绑定 LocalGateway 到 voice_tts -> tts_bench 列表与 manifest voice.tts 必须均视为可能计费（paid=true / max_requests=1）
     super::super::registry_bridge::test_bind_quick_slot(
         &host,
         ModelSlotKind::VoiceTts,
@@ -2381,7 +2260,7 @@ fn polish_jev_connectivity_vs_timeout_and_manifest_tts_paid_consistency() {
     let cloud_entry = overview.models.iter().find(|m| m.id == "cloud").unwrap();
     assert!(
         cloud_entry.paid,
-        "离线合成列表中的 LocalGateway 必须与实际预扣一致标为 paid=true"
+        "离线合成列表中的 LocalGateway 必须与计费判断一致标为 paid=true"
     );
 
     let manifest = builtin.build_debug_manifest();
@@ -2395,7 +2274,7 @@ fn polish_jev_connectivity_vs_timeout_and_manifest_tts_paid_consistency() {
         tts_test["may_bill"], "no",
         "已配置付费/未知计费云端合成时，manifest voice.tts 必须如实标注可能收费：{tts_test}"
     );
-    assert_eq!(tts_test["reserve"], 1, "{tts_test}");
+    assert_eq!(tts_test["max_requests"], 1, "{tts_test}");
 
     // Jev 连接被拒 -> 结构化分类必须为 connectivity（不能落成 unknown）
     let dead_port = {
@@ -2817,7 +2696,7 @@ fn round2_m3_listener_exit_callback_waiting_on_server_lock_must_not_overwrite_ne
 }
 
 #[test]
-fn round2_m4a_slow_body_upload_across_close_reopen_must_not_spend_new_quota() {
+fn round2_m4a_slow_body_upload_across_close_reopen_must_not_send() {
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
@@ -2878,7 +2757,7 @@ fn round2_m4a_slow_body_upload_across_close_reopen_must_not_spend_new_quota() {
     stream.flush().unwrap();
     std::thread::sleep(Duration::from_millis(80));
 
-    // 请求体传到一半时关闭开关再重新开启（签发第 2 代新令牌与新 100 配额）
+    // 请求体传到一半时关闭开关再重新开启（签发第 2 代新令牌）
     builtin
         .local_save(&serde_json::json!({"debug_text_inject_enabled": false}))
         .unwrap();
@@ -2902,18 +2781,12 @@ fn round2_m4a_slow_body_upload_across_close_reopen_must_not_spend_new_quota() {
         "M4a：旧令牌请求在关后重开后必须 0 外发，实际：{}",
         hits.load(Ordering::SeqCst)
     );
-    assert_eq!(
-        builtin.status()["debug_inject"]["quota"]["reserved"],
-        0,
-        "M4a：旧令牌请求绝不能扣用第 2 代新令牌配额（实际：{}）",
-        builtin.status()["debug_inject"]["quota"]
-    );
 
     builtin.shutdown();
 }
 
 #[test]
-fn round2_m4b_reopen_and_expiry_cleanup_cancel_old_gen_without_touching_new_gen() {
+fn round2_m4b_reopen_cancels_old_gen_without_touching_new_gen() {
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
@@ -2923,15 +2796,12 @@ fn round2_m4b_reopen_and_expiry_cleanup_cancel_old_gen_without_touching_new_gen(
     builtin
         .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
         .unwrap();
-    let old_token = read_debug_token(temp.path());
     let old_auth = builtin.current_debug_auth_grant_for_test();
     let (old_tx, old_rx) = tokio::sync::watch::channel(false);
     let _old_guard = builtin
         .register_active_ai_test_cancel_for(old_auth, old_tx)
         .unwrap();
 
-    // 模拟第 1 代过期后用户抢先重开（不经过关闭，直接开启第 2 代）
-    builtin.expire_debug_inject_for_test();
     builtin
         .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
         .unwrap();
@@ -2948,41 +2818,13 @@ fn round2_m4b_reopen_and_expiry_cleanup_cancel_old_gen_without_touching_new_gen(
     );
     assert!(!*new_rx.borrow(), "M4b：新代已登记任务绝不能被重开误取消");
 
-    // 模拟旧代过期回调延迟到达时已有新令牌：必须精准取消旧代遗留任务，且绝不动新代任务或新令牌
-    let (late_old_tx, late_old_rx) = tokio::sync::watch::channel(false);
-    builtin
-        .active_ai_test_cancels
-        .lock()
-        .unwrap()
-        .push(ActiveAiTestCancelEntry {
-            generation: old_auth.generation,
-            tx: late_old_tx,
-        });
-    builtin.revoke_debug_inject_after_expiry(
-        Some(&old_token),
-        Some(old_auth.generation),
-        moss_voice_server::BenchWindowCloseReason::TokenExpired,
-        "调试令牌已失效",
-    );
-    assert!(
-        *late_old_rx.borrow(),
-        "M4b：延迟到达的旧代过期清理必须取消旧代已登记任务"
-    );
-    assert!(!*new_rx.borrow(), "M4b：旧代过期清理绝不能动新代已登记任务");
-    assert_eq!(
-        builtin.status()["debug_inject"]["enabled"],
-        true,
-        "M4b：旧代过期清理绝不能关闭已重开的新入口"
-    );
-    // 旧代 auth 试图直接预扣或登记必须被拒绝且 0 预扣
     assert_eq!(
         builtin
-            .reserve_debug_quota_for(old_auth, 1)
+            .verify_debug_auth_grant(old_auth)
             .unwrap_err()
             .http_status,
         401
     );
-    assert_eq!(builtin.status()["debug_inject"]["quota"]["reserved"], 0);
 
     builtin.shutdown();
 }
@@ -3074,15 +2916,13 @@ fn round2_m4c_shutdown_window_disables_gate_before_cancel_and_preserves_disk_tok
         token1
     };
 
-    // 磁盘令牌、元数据与配额文件完整保留，重启仍能恢复且已用为 0
+    // 磁盘令牌、元数据完整保留，重启仍能恢复
     assert!(temp.path().join(DEBUG_TOKEN_REL).is_file());
-    assert!(temp.path().join(DEBUG_QUOTA_REL).is_file());
     let host2 =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
     let builtin2 = init(Some(host2)).0.unwrap();
     let st2 = builtin2.status();
     assert_eq!(st2["debug_inject"]["enabled"], true, "重启后应恢复令牌");
-    assert_eq!(st2["debug_inject"]["quota"]["reserved"], 0);
     assert_eq!(read_debug_token(temp.path()), token1);
     builtin2.shutdown();
 }
@@ -3538,7 +3378,7 @@ fn round2_s6_loopback_gateway_chain_steps_report_local_gateway_source() {
     let port = st["debug_inject"]["port"].as_u64().unwrap() as u16;
     let token = read_debug_token(temp.path());
 
-    // 计费与预扣判断不变（仍为 unknown、仍需预扣）
+    // 本机网关仍标为 unknown，按可能收费估算
     let manifest: Value = blocking_client()
         .get(format!("http://127.0.0.1:{port}/debug/v1/manifest"))
         .header("Authorization", format!("Bearer {token}"))
@@ -3553,7 +3393,7 @@ fn round2_s6_loopback_gateway_chain_steps_report_local_gateway_source() {
         .find(|t| t["id"] == "ai.chain")
         .unwrap();
     assert_eq!(chain_entry["may_bill"], "unknown");
-    assert!(chain_entry["reserve"].as_u64().unwrap() > 0);
+    assert!(chain_entry["max_requests"].as_u64().unwrap() > 0);
 
     let body: Value = blocking_client()
         .post(format!("http://127.0.0.1:{port}/debug/v1/voice/chain-test"))
@@ -3584,10 +3424,6 @@ fn round2_s6_loopback_gateway_chain_steps_report_local_gateway_source() {
     );
     assert_eq!(step_source("asr"), "local_gateway", "{body}");
     assert_eq!(step_source("tts"), "local_gateway", "{body}");
-    assert!(
-        body["quota"]["reserved"].as_u64().unwrap() > 0,
-        "S6：本机网关预扣配额规则不变：{body}"
-    );
 
     builtin.shutdown();
 }
@@ -4569,10 +4405,5 @@ fn chain_test_reprices_under_lock_when_local_model_deleted_after_pricing() {
         "{body}"
     );
     assert_eq!(hits.load(Ordering::SeqCst), 0, "估价失效后必须 0 外发");
-    assert_eq!(
-        builtin.read_debug_quota_snapshot_for_token(&token).reserved,
-        0,
-        "估价失效后必须 0 预扣"
-    );
     builtin.shutdown();
 }

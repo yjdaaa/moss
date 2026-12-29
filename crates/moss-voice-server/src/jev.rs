@@ -190,7 +190,7 @@ impl OpenRouterDecisionClient {
         self
     }
 
-    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过配额预扣）。
+    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过预估）。
     pub fn with_retries_disabled(mut self) -> Self {
         self.disable_retries = true;
         self

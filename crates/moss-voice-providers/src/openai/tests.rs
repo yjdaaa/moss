@@ -2214,7 +2214,7 @@ async fn no_retry_clients_cap_actual_upstream_requests_within_reserved_budget() 
 
     let base_url = format!("http://{addr}/v1");
 
-    // 1. OpenAiTts::without_http_retries -> 503 仅 1 次（<= 预扣 1）
+    // 1. OpenAiTts::without_http_retries -> 503 仅 1 次（<= 估算 1）
     hits.store(0, Ordering::SeqCst);
     let tts = OpenAiTts::new(&base_url, "", "tts-1", "alloy", 1.0)
         .unwrap()
@@ -2223,7 +2223,7 @@ async fn no_retry_clients_cap_actual_upstream_requests_within_reserved_budget() 
     assert!(tts.synthesize("测试").await.is_err());
     assert_eq!(hits.load(Ordering::SeqCst), 1, "TTS 禁重试后仅发 1 次");
 
-    // 2. OpenAiAsr::without_http_retries -> 503 至多 2 次（<= 预扣 2）
+    // 2. OpenAiAsr::without_http_retries -> 503 至多 2 次（<= 估算 2）
     hits.store(0, Ordering::SeqCst);
     let asr = OpenAiAsr::new(&base_url, "", "whisper-1", None)
         .unwrap()
@@ -2234,10 +2234,10 @@ async fn no_retry_clients_cap_actual_upstream_requests_within_reserved_budget() 
     let asr_hits = hits.load(Ordering::SeqCst);
     assert!(
         (1..=2).contains(&asr_hits),
-        "ASR 禁重试后实际请求 {asr_hits} 不得超过预扣 2"
+        "ASR 禁重试后实际请求 {asr_hits} 不得超过估算 2"
     );
 
-    // 3. OpenAiLlm::without_http_retries -> 503 至多 3 次（<= 预扣 3）
+    // 3. OpenAiLlm::without_http_retries -> 503 至多 3 次（<= 估算 3）
     hits.store(0, Ordering::SeqCst);
     let llm = OpenAiLlm::new(&base_url, "", "no-retry-model")
         .unwrap()
@@ -2249,10 +2249,10 @@ async fn no_retry_clients_cap_actual_upstream_requests_within_reserved_budget() 
     let llm_hits = hits.load(Ordering::SeqCst);
     assert!(
         (1..=3).contains(&llm_hits),
-        "LLM 禁重试后实际请求 {llm_hits} 不得超过预扣 3"
+        "LLM 禁重试后实际请求 {llm_hits} 不得超过估算 3"
     );
 
-    // 4. DashscopeTts::without_http_retries -> 503 仅 1 次（<= 预扣 1）
+    // 4. DashscopeTts::without_http_retries -> 503 仅 1 次（<= 估算 1）
     hits.store(0, Ordering::SeqCst);
     let ds =
         crate::dashscope::DashscopeTts::new(&base_url, "k", "cosyvoice-v2", "longxiaochun", 1.0)

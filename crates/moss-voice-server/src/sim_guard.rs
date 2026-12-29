@@ -3,6 +3,9 @@
 //!   在工具执行入口一律拒绝，绝不进入 `ToolHost` / 桌面审批通道，并把拒绝原因如实返回给大模型。
 //! - 仅放行预览生成、状态查询、设备只读信息以及音量/亮度/主题等设备自身无风险控制。
 
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
 use serde_json::Value;
 
 /// 判断 `recent_workflows` 响应中是否存在正在发送的激光加工任务。
@@ -49,7 +52,7 @@ fn arg_non_empty_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// 判断工具是否属于拍照或看图类工具（设备自带摄像头或主机统一看图工具）。
-/// 模拟轮次与测试时间窗默认一律拒绝，仅当桌面主窗口一次性看图许可有效并当场消费后才放行一次。
+/// 模拟轮次与测试时间窗默认一律拒绝，仅当桌面主窗口「允许 AI 测试看照片」开关开启时才放行。
 pub(crate) fn is_camera_or_vision_tool(name: &str, device_original: Option<&str>) -> bool {
     if name == crate::host_camera::CAMERA_LOOK_TOOL_NAME || name == "device__self_camera_take_photo"
     {
@@ -63,8 +66,125 @@ pub(crate) fn is_camera_or_vision_tool(name: &str, device_original: Option<&str>
 }
 
 /// 模拟轮次与测试时间窗拍照/看图默认拒绝文案。
-pub(crate) const SIMULATED_CAMERA_DENIED_REASON: &str =
-    "模拟轮次与测试时间窗默认禁止拍照与看图，需要用户在桌面主窗口先授予一次性看图许可";
+pub(crate) const SIMULATED_CAMERA_DENIED_REASON: &str = "模拟轮次与测试时间窗默认禁止拍照与看图，需要用户在 MOSS 桌面端「设置 → 高级 › AI 测试与验收」先打开「允许 AI 测试看照片」开关";
+
+// 小智固件把 question 原样带回。仅在设备链路加票，模型与过程记录始终使用原问题。
+pub(crate) const SIMULATED_CAMERA_PREFIX: &str = "__moss_camera_simulated__:";
+
+/// 唯一强引用由等待设备回答的工具持有。打断、超时或返回即销毁票据和问题。
+pub(crate) struct SimulatedCameraRequest {
+    ticket: String,
+    question: String,
+}
+
+impl SimulatedCameraRequest {
+    pub(crate) fn new(arguments: &Value) -> Result<Arc<Self>, String> {
+        let question = arguments
+            .get("question")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if question.trim().is_empty()
+            || question.chars().count() > crate::vision::MAX_QUESTION_CHARS
+        {
+            return Err("拍照问题为空或过长".into());
+        }
+        Ok(Arc::new(Self {
+            ticket: crate::vision::camera_ticket()?,
+            question: question.to_owned(),
+        }))
+    }
+
+    // 固件报错可能回显请求。仅移除这次下发的票据，保留用户自己提到的相似文字。
+    pub(crate) fn clean_reply(&self, text: &str) -> String {
+        text.replace(&format!("{SIMULATED_CAMERA_PREFIX}{}:", self.ticket), "")
+            .replace(&self.ticket, "")
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SimulatedCameraExplainTickets(
+    Mutex<std::collections::HashMap<String, SimulatedPhoto>>,
+);
+
+#[derive(Clone)]
+pub(crate) struct SimulatedPhoto {
+    pub(crate) session: String,
+    pub(crate) turn: u64,
+    pub(crate) grant: crate::debug_api::DebugAuthGrant,
+    pub(crate) allowance_epoch: u64,
+    expires: Instant,
+    pub(crate) waiting: std::sync::Weak<SimulatedCameraRequest>,
+}
+
+impl SimulatedCameraExplainTickets {
+    pub(crate) fn issue(
+        &self,
+        device: &str,
+        session: &str,
+        turn: u64,
+        grant: crate::debug_api::DebugAuthGrant,
+        waiting: std::sync::Weak<SimulatedCameraRequest>,
+        allowance: &crate::SimulatedCameraAllowance,
+    ) -> Option<String> {
+        let request = waiting.upgrade()?;
+        let tagged = format!(
+            "{SIMULATED_CAMERA_PREFIX}{}:{}",
+            request.ticket, request.question
+        );
+        drop(request);
+        if waiting.strong_count() == 0 {
+            return None;
+        }
+        let allowance_epoch = allowance()?;
+        let mut pending = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        pending.retain(|_, item| item.expires > now && item.waiting.strong_count() != 0);
+        pending.insert(
+            device.to_owned(),
+            SimulatedPhoto {
+                session: session.to_owned(),
+                turn,
+                grant,
+                allowance_epoch,
+                expires: now + Duration::from_secs(crate::vision::CAMERA_TICKET_TTL_SECS),
+                waiting,
+            },
+        );
+        Some(tagged)
+    }
+
+    pub(crate) fn redeem(
+        &self,
+        device: &str,
+        session: &str,
+        tagged: &str,
+        generation: u64,
+        current_allowance_epoch: Option<u64>,
+    ) -> Option<(String, SimulatedPhoto)> {
+        let current_epoch = current_allowance_epoch?;
+        let (ticket, question) = tagged.split_once(':')?;
+        let mut pending = self.0.lock().ok()?;
+        let item = pending.get(device)?;
+        let request = item.waiting.upgrade()?;
+        if !crate::vision::constant_time_ticket_eq(&request.ticket, ticket)
+            || item.session != session
+            || item.grant.generation != generation
+            || item.allowance_epoch != current_epoch
+            || item.expires <= Instant::now()
+            || request.question != question
+        {
+            return None;
+        }
+        Some((question.to_owned(), pending.remove(device)?))
+    }
+}
+
+// 真实问题以保留前缀开头时仅转义一次，包括用户自己输入的转义符。
+pub(crate) fn camera_question_needs_escape(question: &str) -> bool {
+    question
+        .trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\\')
+        .starts_with(SIMULATED_CAMERA_PREFIX)
+}
 
 /// 校验模拟轮次中是否允许执行工具 `name`（若为设备端 MCP 工具，可传入其原始名 `device_original`）。
 /// 返回 `Ok(())` 表示允许执行；返回 `Err(reason)` 表示拒绝，调用方必须直接把原因回填大模型且不得触发审批。
@@ -458,8 +578,8 @@ mod tests {
         );
         assert!(check_simulated_tool("voice_timer_tool", None, "{}", false).is_err());
 
-        // n262（取代 n235 ③ / n252 ⑦）：模拟轮次与测试时间窗默认拒绝所有拍照与看图工具（含小智自带摄像头与 camera_look_tool），
-        // 仅桌面主窗口一次性看图许可有效时由工具执行入口当场消费并放行一次。
+        // n270（取代 n262 / n263 一次性许可）：模拟轮次与测试时间窗默认拒绝所有拍照与看图工具（含小智自带摄像头与 camera_look_tool），
+        // 仅桌面主窗口开启「允许 AI 测试看照片」开关时放行。
         let device_cam_err = check_simulated_tool(
             "device__self_camera_take_photo",
             Some("self.camera.take_photo"),
@@ -468,8 +588,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            device_cam_err.contains("模拟轮次与测试时间窗默认禁止拍照与看图"),
-            "device__self_camera_take_photo 必须默认拒绝：{device_cam_err}"
+            device_cam_err.contains("允许 AI 测试看照片"),
+            "device__self_camera_take_photo 必须默认拒绝并指引打开开关：{device_cam_err}"
         );
         for blocked_args in [
             r#"{"source":"xiaozhi","question":"看看前面"}"#,
@@ -482,9 +602,53 @@ mod tests {
             let err =
                 check_simulated_tool("camera_look_tool", None, blocked_args, false).unwrap_err();
             assert!(
-                err.contains("模拟轮次与测试时间窗默认禁止拍照与看图"),
-                "args={blocked_args} 拒绝原因须明确：{err}"
+                err.contains("允许 AI 测试看照片"),
+                "args={blocked_args} 拒绝原因须明确指引开关：{err}"
             );
         }
+    }
+
+    #[test]
+    fn simulated_camera_ticket_binds_session_generation_allowance_question_and_waiter() {
+        use serde_json::json;
+        let tickets = SimulatedCameraExplainTickets::default();
+        let grant = crate::debug_api::DebugAuthGrant { generation: 7 };
+        let allowance: crate::SimulatedCameraAllowance = Arc::new(|| Some(42));
+        let issue = || {
+            let request = SimulatedCameraRequest::new(&json!({"question":"看:这里"})).unwrap();
+            let wire = tickets
+                .issue("a", "s", 1, grant, Arc::downgrade(&request), &allowance)
+                .unwrap();
+            (
+                request,
+                wire.strip_prefix(SIMULATED_CAMERA_PREFIX)
+                    .unwrap()
+                    .to_owned(),
+            )
+        };
+        let (_first, tag) = issue();
+        assert!(tickets.redeem("b", "s", &tag, 7, Some(42)).is_none());
+        assert!(tickets.redeem("a", "other", &tag, 7, Some(42)).is_none());
+        assert!(tickets.redeem("a", "s", &tag, 8, Some(42)).is_none());
+        assert!(tickets.redeem("a", "s", &tag, 7, None).is_none());
+        assert!(tickets.redeem("a", "s", &tag, 7, Some(43)).is_none());
+        assert!(
+            tickets
+                .redeem("a", "s", &format!("{tag}！"), 7, Some(42))
+                .is_none()
+        );
+        assert_eq!(
+            tickets.redeem("a", "s", &tag, 7, Some(42)).unwrap().0,
+            "看:这里"
+        );
+        assert!(tickets.redeem("a", "s", &tag, 7, Some(42)).is_none());
+
+        let (cancelled, second) = issue();
+        assert_ne!(tag, second);
+        drop(cancelled);
+        assert!(tickets.redeem("a", "s", &second, 7, Some(42)).is_none());
+        let (_live, third) = issue();
+        tickets.0.lock().unwrap().get_mut("a").unwrap().expires = Instant::now();
+        assert!(tickets.redeem("a", "s", &third, 7, Some(42)).is_none());
     }
 }

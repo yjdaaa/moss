@@ -272,7 +272,6 @@ test("n235：多源语音摄像头命令仅授主窗口 voice-vision capability 
     "voice_camera_devices",
     "voice_camera_request_permission",
     "voice_camera_test",
-    "voice_debug_camera_view_grant",
   ]) {
     const permission = `allow-${command.replaceAll("_", "-")}`;
     assert.ok(vision.permissions.includes(permission), `${permission} 须在 voice-vision.json 授权`);
@@ -285,10 +284,22 @@ test("n235：多源语音摄像头命令仅授主窗口 voice-vision capability 
     assert.ok(guardAt > 0 && runAt > guardAt, `${command} 须在入口首行固定主窗口来源后再调用 imp::run`);
     assert.match(body, /#\[cfg\(mobile\)\]\s*let result = desktop_only\(/, `${command} 须显式处理 mobile 分支`);
   }
+  // n270：旧一次性看图许可命令整套删除，长期开关通过受主窗口来源校验的 voice_local_save 保存
+  assert.equal(vision.permissions.includes("allow-voice-debug-camera-view-grant"), false);
+  assert.equal(fallback.permissions.includes("allow-voice-debug-camera-view-grant"), false);
+  assert.doesNotMatch(buildRs, /voice_debug_camera_view_grant/);
+  assert.doesNotMatch(native, /voice_debug_camera_view_grant/);
+  const localSaveBody = fnBody(native, "voice_local_save");
+  assert.ok(
+    localSaveBody.indexOf("require_main_window(&window)?;") > 0 &&
+      localSaveBody.indexOf("imp::run(") > localSaveBody.indexOf("require_main_window(&window)?;"),
+    "voice_local_save 须在入口首行固定主窗口来源",
+  );
   const aiBenchCard = frontend("src/features/voice/builtin/AiBenchAssistantCard.jsx");
-  assert.match(aiBenchCard, /voice-debug-camera-view-grant-btn/, "桌面主窗口卡片须提供「允许 AI 看下一张照片」按钮");
-  assert.match(aiBenchCard, /允许 AI 看下一张照片/);
-  assert.match(aiBenchCard, /voiceApi\.debugCameraViewGrant\(/);
+  assert.match(aiBenchCard, /voice-debug-camera-view-switch/, "桌面主窗口卡片须提供「允许 AI 测试看照片」开关");
+  assert.match(aiBenchCard, /允许 AI 测试看照片/);
+  assert.match(aiBenchCard, /debug_camera_view_enabled:\s*on/);
+  assert.doesNotMatch(aiBenchCard, /voice-debug-camera-view-grant-btn|debugCameraViewGrant|允许 AI 看下一张照片/);
 
   const plist = desktop("Info.plist");
   assert.match(plist, /用于预览连接到电脑的摄像头/);

@@ -589,7 +589,7 @@ impl OpenAiVision {
         self
     }
 
-    /// 供本机 AI 调试入口使用：关闭一切自动重发（含 400/422 改参重试与思考截断重试），确保最多发出 1 次上游请求不超过预扣配额；默认不生效，不影响日常看图。
+    /// 供本机 AI 调试入口使用：关闭一切自动重发（含 400/422 改参重试与思考截断重试），确保最多发出 1 次上游请求；默认不生效，不影响日常看图。
     pub fn without_any_retry(mut self) -> Self {
         self.allow_length_retry = false;
         self.disable_any_retry = true;

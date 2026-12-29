@@ -45,7 +45,7 @@
       "domain": "laser",
       "title": "激光 L0 模拟机全自动测试",
       "description": "隔离临时运行目录启动独立 moss-host 与回环 GRBL/FluidNC 模拟器，运行 26 场景并校验 12 条不变量。",
-      "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "no",
+      "risk": "safe", "real_device": false, "may_bill": "no",
       "requires": ["moss_host_binary"], "evidence": "simulated", "status": "ready",
       "runner": {
         "type": "script", "kind": "laser_sim", "script": "scripts/laser-bench/laser-sim-bench.mjs",
@@ -59,7 +59,7 @@
       "domain": "laser",
       "title": "激光刀路生成验证（gen_* 场景）",
       "description": "复用 L0 隔离环境的 5 个刀路生成场景（文字/图片/画板/材料矩阵/向导图案），只生成预览与校验，不驱动设备。",
-      "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "no",
+      "risk": "safe", "real_device": false, "may_bill": "no",
       "requires": ["moss_host_binary"], "evidence": "software", "status": "ready",
       "runner": {
         "type": "script", "kind": "laser_gcode", "script": "scripts/laser-bench/laser-sim-bench.mjs",
@@ -74,7 +74,7 @@
       "domain": "laser",
       "title": "激光图形几何准确性比对（画板/SVG/文字/图片）",
       "description": "在隔离 moss-host 与真实浏览器中运行 25 项内置图形比对（或 --svg 指定单个 SVG），用独立参照物比对实际 G-code 出光段的尺寸、位置、镜像/旋转、双向轮廓距离、光斑填充面积、孔洞与白色遮挡留白及重复刻，产出三联分色差异图；零费用、不碰真机。",
-      "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "no",
+      "risk": "safe", "real_device": false, "may_bill": "no",
       "requires": ["moss_host_binary", "frontend_deps", "playwright_browser"], "evidence": "software", "status": "ready",
       "runner": {
         "type": "script", "kind": "laser_geometry", "script": "scripts/laser-bench/laser-geometry-bench.mjs",
@@ -87,7 +87,7 @@
       "domain": "laser",
       "title": "激光 L1 真机只读核对",
       "description": "连接已就绪的本机 MOSS，按只读白名单执行握手（$$/$CD/$I）与状态查询（?），遇忙碌任务立即阻断，绝不运动或出光。",
-      "risk": "real_device_readonly", "real_device": true, "quota_exempt": false, "may_bill": "no",
+      "risk": "real_device_readonly", "real_device": true, "may_bill": "no",
       "requires": ["moss_running", "laser_connected", "laser_idle"], "evidence": "device_readonly", "status": "ready",
       "runner": { "type": "script", "kind": "laser_readonly", "script": "scripts/laser-bench/laser-readonly-check.mjs", "allowed_args": [] },
       "docs": ["scripts/laser-bench/README.md", "docs/developer/safety.md"]
@@ -97,7 +97,7 @@
       "domain": "laser",
       "title": "激光 L2 真机空跑测试（强制 S0、限速）",
       "description": "在用户手动开启桌面「允许 AI 真机空跑测试」开关后，执行无光限速空跑场景并校验全程 S0、限速、行程与结束 Idle。",
-      "risk": "real_device_motion", "real_device": true, "quota_exempt": false, "may_bill": "no",
+      "risk": "real_device_motion", "real_device": true, "may_bill": "no",
       "requires": ["moss_running", "laser_connected", "laser_idle", "laser_dry_run_switch", "user_confirm"],
       "evidence": "device_dryrun", "status": "ready",
       "runner": {
@@ -112,7 +112,7 @@
       "domain": "ui",
       "title": "前端 Playwright 浏览器交互测试",
       "description": "运行 frontend/tests 下的 Playwright 浏览器交互与冒烟测试（支持 --filter 与 --jobs）。",
-      "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "no",
+      "risk": "safe", "real_device": false, "may_bill": "no",
       "requires": ["frontend_deps", "playwright_browser"], "evidence": "software", "status": "ready",
       "runner": { "type": "script", "kind": "ui_browser", "script": "scripts/test-frontend-browser.mjs", "allowed_args": ["--filter", "--jobs"] },
       "docs": ["docs/developer/frontend-behavior.md", "docs/developer/standards.md"]
@@ -122,7 +122,7 @@
       "domain": "ui",
       "title": "全栈端到端测试（隔离 moss-host + FakeGrbl + 界面）",
       "description": "启动隔离 moss-host 与回环 FakeGrbl，执行 API 与工作台 Playwright 端到端用例（支持 --api-only）。",
-      "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "no",
+      "risk": "safe", "real_device": false, "may_bill": "no",
       "requires": ["moss_host_binary", "frontend_deps", "playwright_browser"], "evidence": "simulated", "status": "ready",
       "runner": { "type": "script", "kind": "ui_e2e", "script": "scripts/test_e2e.mjs", "allowed_args": ["--api-only"] },
       "docs": ["docs/developer/standards.md", "docs/developer/safety.md"]
@@ -132,7 +132,7 @@
       "domain": "ai",
       "title": "单模型槽位实测与测速",
       "description": "经本机调试接口串行实测指定槽位（8 槽之一，默认 3 次）；draw_image 仅做免费账号检查，付费槽位须 --accept-cost。",
-      "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "unknown",
+      "risk": "safe", "real_device": false, "may_bill": "unknown",
       "requires": ["moss_running", "debug_switch", "slot_bound"], "evidence": "cloud_real", "status": "ready",
       "runner": {
         "type": "debug_api", "kind": "ai_slot", "method": "POST", "path": "/debug/v1/ai/slots/{slot}/test",
@@ -146,7 +146,7 @@
       "domain": "voice",
       "title": "内置语音 5 步整链实测（VAD→ASR→Jev→LLM→TTS）",
       "description": "经本机调试接口串行实测 5 步语音整链（默认 2 次，按需临时拉起本地模型，不要求内置语音服务已运行）；优先用本机真人录音，无录音才用合成音并醒目标注。",
-      "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "unknown",
+      "risk": "safe", "real_device": false, "may_bill": "unknown",
       "requires": ["moss_running", "debug_switch"], "evidence": "cloud_real", "status": "ready",
       "runner": {
         "type": "debug_api", "kind": "ai_chain", "method": "POST", "path": "/debug/v1/voice/chain-test", "default_count": 2,
@@ -158,8 +158,8 @@
       "id": "voice.asr",
       "domain": "voice",
       "title": "离线语音识别（ASR）测评与候选词产出",
-      "description": "用本机已标注语料与多档噪声测评本地与云端识别模型并输出同一张对比表（默认只测本地；测云端走本机调试入口计入 24h 100 次上限，须 --models cloud --accept-cost，可用 --limit 限条数）。",
-      "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "no",
+      "description": "用本机已标注语料与多档噪声测评本地与云端识别模型并输出同一张对比表（默认只测本地；测云端走本机调试入口，须 --models cloud --accept-cost，可用 --limit 限条数）。",
+      "risk": "safe", "real_device": false, "may_bill": "no",
       "requires": ["asr_corpus", "local_asr_models", "voice_helper_binary"], "evidence": "local_real", "status": "ready",
       "runner": { "type": "script", "kind": "voice_asr", "script": "scripts/voice-bench/asr-bench.mjs", "allowed_args": ["--corpus-dir", "--noise-levels", "--models", "--limit", "--accept-cost"] },
       "docs": ["scripts/voice-bench/README.md", "docs/developer/safety.md"]
@@ -169,7 +169,7 @@
       "domain": "voice",
       "title": "离线语音合成（TTS）横评",
       "description": "不经过小智硬件，经本机调试只读接口对比本地合成模型语速、首块等待与音色（默认仅本地；测云端须 --models cloud --accept-cost）。",
-      "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "no",
+      "risk": "safe", "real_device": false, "may_bill": "no",
       "requires": ["moss_running", "debug_switch", "voice_service_running"], "evidence": "local_real", "status": "ready",
       "runner": { "type": "script", "kind": "voice_tts", "script": "scripts/voice-bench/tts-bench.mjs", "allowed_args": ["--models", "--corpus", "--speed", "--timeout-ms", "--accept-cost"] },
       "docs": ["scripts/voice-bench/README.md", "docs/developer/safety.md"]
@@ -178,8 +178,8 @@
       "id": "voice.live",
       "domain": "voice",
       "title": "真小智文字直通联调",
-      "description": "向已连入 MOSS 的真小智会话注入测试文字，验证纠偏、大模型、工具门禁、副屏与播报（不受 100 次调试配额限制，须先问用户并加 --accept-cost）。",
-      "risk": "real_device", "real_device": true, "quota_exempt": true, "may_bill": "yes",
+      "description": "向已连入 MOSS 的真小智会话注入测试文字，验证纠偏、大模型、工具门禁、副屏与播报（须先问用户并加 --accept-cost）。",
+      "risk": "real_device", "real_device": true, "may_bill": "yes",
       "requires": ["moss_running", "debug_switch", "voice_service_running", "xiaozhi_online", "user_confirm"],
       "evidence": "device_real", "status": "ready",
       "runner": {
@@ -192,8 +192,8 @@
       "id": "voice.e2e",
       "domain": "voice",
       "title": "真小智真人录音外放全链路测试",
-      "description": "电脑喇叭外放真人录音经真小智麦克风拾音跑完四环节归因（不受 100 次调试配额限制，须先问用户并加 --accept-cost）。",
-      "risk": "real_device", "real_device": true, "quota_exempt": true, "may_bill": "yes",
+      "description": "电脑喇叭外放真人录音经真小智麦克风拾音跑完四环节归因（须先问用户并加 --accept-cost）。",
+      "risk": "real_device", "real_device": true, "may_bill": "yes",
       "requires": ["moss_running", "debug_switch", "voice_service_running", "xiaozhi_online", "human_recordings", "audio_player", "user_confirm"],
       "evidence": "device_real", "status": "ready",
       "runner": {
@@ -206,8 +206,8 @@
       "id": "voice.regression",
       "domain": "voice",
       "title": "真实对话问题回归集回放",
-      "description": "回放已标记的问题回归集；默认真小智数字注入（不受 100 次配额限制，须 --accept-cost），加 --asr-only 可离线仅测本地识别。",
-      "risk": "real_device", "real_device": true, "quota_exempt": true, "may_bill": "yes",
+      "description": "回放已标记的问题回归集；默认真小智数字注入（须 --accept-cost），加 --asr-only 可离线仅测本地识别。",
+      "risk": "real_device", "real_device": true, "may_bill": "yes",
       "requires": ["regression_cases", "moss_running", "debug_switch", "voice_service_running", "xiaozhi_online", "user_confirm"],
       "evidence": "device_real", "status": "ready",
       "runner": {
@@ -221,7 +221,7 @@
       "domain": "voice",
       "title": "过程记录静音判停复盘",
       "description": "只读分析本机完整过程记录 timeline.jsonl，统计静音判停抢话率、白等时长与真实停顿分布。",
-      "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "no",
+      "risk": "safe", "real_device": false, "may_bill": "no",
       "requires": ["process_trace_logs"], "evidence": "local_real", "status": "ready",
       "runner": { "type": "script", "kind": "voice_endpoint_review", "script": "scripts/voice-bench/endpoint-review.mjs", "allowed_args": ["--days", "--barge-window-ms"] },
       "docs": ["scripts/voice-bench/README.md"]
@@ -230,8 +230,8 @@
       "id": "camera.capture",
       "domain": "camera",
       "title": "真实摄像头拍照与识图测试",
-      "description": "经本机调试接口从用户已选定的外置 USB 或局域网摄像头真实拍照（绝不弹窗、绝不用电脑内置/虚拟镜头），默认只回尺寸、耗时、亮度与清晰度（全黑/纯色判失败、不落盘）；加 --include-image 或 --describe 须先在桌面点「允许 AI 看下一张照片」（5 分钟单次有效），归档绝不存图；云端识图另须 --accept-cost。",
-      "risk": "real_device", "real_device": true, "quota_exempt": false, "may_bill": "no",
+      "description": "经本机调试接口从用户已选定的外置 USB 或局域网摄像头真实拍照（绝不弹窗、绝不用电脑内置/虚拟镜头），默认只回尺寸、耗时、亮度与清晰度（全黑/纯色判失败、不落盘）；加 --include-image 或 --describe 须先在桌面打开「允许 AI 测试看照片」开关（打开后持续有效，直到手动关闭），归档绝不存图；云端识图另须 --accept-cost。",
+      "risk": "real_device", "real_device": true, "may_bill": "no",
       "requires": ["moss_running", "debug_switch", "camera_connected", "user_confirm"],
       "evidence": "device_real", "status": "ready",
       "runner": {
@@ -245,7 +245,7 @@
       "domain": "voice",
       "title": "声纹识别只读验证测试",
       "description": "只读校验本机声纹模型与已登记模板（绝不写库、不泄姓名/标识/向量、不授权动作）：若内存中存在全员测试音则实时重算并报认对/认错/阈值/余量；若因不持久化测试音而仅存上次标定结果，则如实说明并退出 3（不算本次实测通过）。",
-      "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "no",
+      "risk": "safe", "real_device": false, "may_bill": "no",
       "requires": ["moss_running", "debug_switch", "speaker_enrollment"],
       "evidence": "local_real", "status": "ready",
       "runner": {
@@ -259,7 +259,7 @@
       "domain": "voice",
       "title": "长期记忆隔离与提取验证测试",
       "description": "在系统临时目录新建隔离数据库跑真实迁移、写入、检索召回、设备/说话人隔离与删除遗忘（结束必删临时库），并对正式库只读统计条数与查询耗时；加 --extract 用当前大模型从固定测试对话真实提取入临时库验证（须 --accept-cost）。",
-      "risk": "safe", "real_device": false, "quota_exempt": false, "may_bill": "no",
+      "risk": "safe", "real_device": false, "may_bill": "no",
       "requires": ["moss_running", "debug_switch"],
       "evidence": "local_real", "status": "ready",
       "runner": {

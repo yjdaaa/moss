@@ -990,7 +990,7 @@ impl OpenAiAsr {
         Ok(asr)
     }
 
-    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过预扣配额）。
+    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过预估）。
     pub fn without_http_retries(mut self) -> Result<Self, ProviderError> {
         self.client = no_retry_client_for_url(&self.url)?;
         Ok(self)
@@ -1170,7 +1170,7 @@ impl OpenAiTts {
         Ok(tts)
     }
 
-    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过预扣配额）。
+    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过预估）。
     pub fn without_http_retries(mut self) -> Result<Self, ProviderError> {
         self.client = no_retry_client_for_url(&self.url)?;
         Ok(self)
@@ -1607,7 +1607,7 @@ impl OpenAiLlm {
         self
     }
 
-    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过预扣配额）。
+    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过预估）。
     pub fn without_http_retries(mut self) -> Result<Self, ProviderError> {
         self.client = no_retry_client_for_url(&self.base_url)?;
         Ok(self)

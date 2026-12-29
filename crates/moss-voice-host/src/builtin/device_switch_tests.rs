@@ -2510,7 +2510,7 @@ fn remove_device_clears_records_prefs_approvals_deliveries_rejects_revoked_and_r
 }
 
 #[test]
-fn debug_text_inject_switch_creates_0600_token_hot_applies_and_revokes_on_disable_or_expiry() {
+fn debug_text_inject_switch_creates_0600_token_hot_applies_and_revokes_on_disable() {
     let temp = tempfile::tempdir().unwrap();
     let host = std::sync::Arc::new(
         laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
@@ -2575,15 +2575,6 @@ fn debug_text_inject_switch_creates_0600_token_hot_applies_and_revokes_on_disabl
     assert!(!token_path.exists(), "关闭开关后必须删除令牌文件");
     assert!(!meta_path.exists(), "关闭开关后必须删除元数据文件");
 
-    // 4. 开启满 24 小时后自动作废并清理文件，再次注入被拒绝
-    builtin
-        .local_save(&serde_json::json!({"debug_text_inject_enabled": true}))
-        .unwrap();
-    assert!(token_path.is_file());
-    builtin.expire_debug_inject_for_test();
-    let after_expire = builtin.status();
-    assert_eq!(after_expire["debug_inject"]["enabled"], false);
-    assert!(!token_path.exists(), "过期后应立即清理令牌文件");
     let err2 = builtin
         .device_request(
             "aa:bb:cc:11:22:33",

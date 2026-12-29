@@ -349,12 +349,7 @@ export const AUTO_ALLOW_DEVICES_CONFIRM_OPTIONS = {
 
 /** 开启「允许本机 AI 调试注入」前的确认文案与弹窗选项（VA2 #4 / VA5 / n259）。 */
 export const DEBUG_TEXT_INJECT_CONFIRM_TEXT =
-  "开启后仅在本机 127.0.0.1 开放受限联调入口，并在运行目录生成随机令牌文件（debug/voice-debug.token，权限 0600），供本机 AI 脚本实测单个模型与 5 步语音整链，以及向已连上的小智发送测试文字：\n" +
-  "• 令牌在关闭开关或开启满 24 小时后自动作废；\n" +
-  "• 24 小时内最多预扣 100 次可能收费的上游模型请求（重启不清零，用完须在桌面重新打开开关重置）；\n" +
-  "• 所有模拟轮次都不能触发发送任务、移动、回零、解锁、倍率、家居控制、本机 Agent 或固件推送等物理动作；\n" +
-  "• 模拟轮次不会进入长期记忆与人物资料。\n" +
-  "确定开启？";
+  "打开后一直有效，直到手动关闭。期间本机能读到令牌的程序可调用测试接口，可能产生模型费用。";
 
 export const DEBUG_TEXT_INJECT_CONFIRM_OPTIONS = {
   title: "开启本机 AI 调试注入？",
@@ -362,55 +357,35 @@ export const DEBUG_TEXT_INJECT_CONFIRM_OPTIONS = {
   confirmText: "开启调试注入",
 };
 
-/** 桌面主窗口「允许 AI 看下一张照片」一次性许可确认文案（5 分钟有效、单次消费、关开关作废）。 */
-export const DEBUG_CAMERA_VIEW_GRANT_CONFIRM_TEXT =
-  "点击确认后，允许本机 AI 调试入口在接下来 5 分钟内获取下一张已选外置 USB / 局域网摄像头照片或送当前识图模型分析：\n" +
-  "• 仅限单次使用，用完一次或拍摄失败即作废；\n" +
-  "• 关闭调试开关、满 5 分钟或重启 MOSS 立即作废；\n" +
-  "• 绝不调用电脑内置或虚拟摄像头，照片全程纯内存不落盘。";
+/** 开启「允许 AI 测试看照片」前的确认文案与弹窗选项（n270）。 */
+export const DEBUG_CAMERA_VIEW_CONFIRM_TEXT =
+  "打开后一直有效，直到你手动关闭（关闭本机 AI 调试开关时会一并关闭）。期间 AI 测试可多次获取你选定的摄像头画面，照片可能会发给你绑定的云端识图模型，可能产生模型费用。";
 
-export const DEBUG_CAMERA_VIEW_GRANT_CONFIRM_OPTIONS = {
-  title: "允许 AI 看下一张照片？",
+export const DEBUG_CAMERA_VIEW_CONFIRM_OPTIONS = {
+  title: "开启允许 AI 测试看照片？",
   tone: "warning",
-  confirmText: "允许看下一张",
+  confirmText: "开启看照片",
 };
 
-/** 本机 AI 调试文字注入状态视图（VA5 / n259；绝不包含令牌原文）。 */
+/** 本机 AI 调试文字注入状态视图（VA5 / n259 / n270；绝不包含令牌原文）。 */
 export function debugInjectStateView(status) {
   const info = status?.debug_inject && typeof status.debug_inject === "object" ? status.debug_inject : {};
   const enabled = info.enabled === true || status?.local?.settings?.debug_text_inject_enabled === true;
   const active = enabled && info.active === true;
   const port = Number.isInteger(info.port) && info.port > 0 ? info.port : null;
-  const expiresAt = Number(info.expires_at) > 0 ? Number(info.expires_at) : 0;
   const tokenFileRel = String(info.token_file_rel || "debug/voice-debug.token");
-  const quotaObj = info.quota && typeof info.quota === "object" ? info.quota : null;
-  const quotaLimit = Number.isInteger(quotaObj?.limit) && quotaObj.limit > 0 ? quotaObj.limit : 100;
-  const quotaReserved = Number.isInteger(quotaObj?.reserved) && quotaObj.reserved >= 0
-    ? Math.min(quotaLimit, quotaObj.reserved)
-    : 0;
-  const quotaRemaining = Number.isInteger(quotaObj?.remaining) && quotaObj.remaining >= 0
-    ? Math.min(quotaLimit, quotaObj.remaining)
-    : Math.max(0, quotaLimit - quotaReserved);
   const voiceRunning = status?.running === true;
-  const grantObj = info.camera_view_grant && typeof info.camera_view_grant === "object" ? info.camera_view_grant : null;
-  const grantExpiresAt = Number(grantObj?.expires_at) > 0 ? Number(grantObj.expires_at) : 0;
-  const cameraViewGrant = {
-    granted: Boolean(enabled && grantObj?.granted === true && grantExpiresAt > 0),
-    expiresAt: enabled && grantObj?.granted === true ? grantExpiresAt : 0,
-    ttlSecs: Number.isInteger(grantObj?.ttl_secs) && grantObj.ttl_secs > 0 ? grantObj.ttl_secs : 300,
-  };
+  const cameraViewEnabled = Boolean(
+    enabled &&
+      (info.camera_view_enabled === true || status?.local?.settings?.debug_camera_view_enabled === true),
+  );
   return {
     enabled,
     active,
     port,
-    expiresAt,
     tokenFileRel,
-    quotaLimit,
-    quotaReserved,
-    quotaRemaining,
-    quotaText: `已用 ${quotaReserved}/${quotaLimit}`,
     voiceRunning,
-    cameraViewGrant,
+    cameraViewEnabled,
     showDeviceInput(device, online) {
       return Boolean(enabled && online && device?.status === "allowed");
     },

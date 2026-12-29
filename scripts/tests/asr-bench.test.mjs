@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -456,7 +457,7 @@ test("握手协议版本跟随 moss-voice-local-proto", () => {
   assert.equal(LOCAL_PROTO_VERSION, expected);
 });
 
-test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、次数预估、配额门禁、--limit 与中途用尽判定", async () => {
+test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、次数预估、--limit 与旧版错误处理", async () => {
   const http = await import("node:http");
 
   // 1. 源码守卫：脚本中绝不能再出现直连云端与读 moss.sqlite/app_secrets/密钥的代码
@@ -491,9 +492,8 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
   }
 
   let transcribeHits = 0;
-  let manifestMode = "ok"; // ok | expired | unbound | low_quota
+  let manifestMode = "ok"; // ok | unauthorized | unbound
   let transcribeMode = "ok"; // ok | exhaust_after_2 | missing_text | empty_text | partial_fail
-  let quotaRemaining = 100;
   const seenRequests = [];
 
   const server = http.createServer(async (req, res) => {
@@ -504,18 +504,16 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
     const url = new URL(req.url || "/", "http://127.0.0.1");
 
     if (req.method === "GET" && url.pathname === "/debug/v1/manifest") {
-      if (manifestMode === "expired") {
+      if (manifestMode === "unauthorized") {
         res.writeHead(401, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "token_expired", message: "调试令牌已过期" }));
+        res.end(JSON.stringify({ error: "unauthorized", message: "调试令牌无效" }));
         return;
       }
       const bound = manifestMode !== "unbound";
-      const rem = manifestMode === "low_quota" ? 4 : quotaRemaining;
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
           schema_version: 1,
-          quota: { unit: "upstream_requests", limit: 100, reserved: 100 - rem, remaining: rem },
           slots: [
             {
               slot: "voice_asr",
@@ -525,7 +523,7 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
               model_id: bound ? "whisper-1" : null,
               protocol: bound ? "openai_compat" : null,
               may_bill: bound ? "yes" : "unknown",
-              reserve: 1,
+              max_requests: 1,
               available: bound,
               unavailable_reason: bound ? null : "云端语音识别槽（voice_asr）尚未绑定模型",
             },
@@ -538,7 +536,7 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
               path: "/debug/v1/asr/transcribe",
               risk: "safe",
               may_bill: bound ? "yes" : "unknown",
-              reserve: 1,
+              max_requests: 1,
               available: bound,
               unavailable_reason: bound ? null : "尚未配置云端语音识别槽位",
             },
@@ -558,18 +556,15 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
       transcribeHits += 1;
       seenRequests.push(body);
       if (transcribeMode === "exhaust_after_2" && transcribeHits >= 3) {
-        quotaRemaining = 0;
         res.writeHead(429, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
             error: "quota_exhausted",
-            message: "24 小时 100 次调试配额已用完",
-            next_step: "请在桌面重新打开开关重置配额。",
+            message: "旧版拒绝请求",
           }),
         );
         return;
       }
-      quotaRemaining = Math.max(0, quotaRemaining - 1);
       if (transcribeMode === "missing_text") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
@@ -582,7 +577,6 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
             protocol: "openai_compat",
             source: "cloud",
             http_status: 200,
-            quota: { unit: "upstream_requests", limit: 100, reserved: 100 - quotaRemaining, remaining: quotaRemaining },
           }),
         );
         return;
@@ -600,7 +594,6 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
             protocol: "openai_compat",
             source: "cloud",
             http_status: 200,
-            quota: { unit: "upstream_requests", limit: 100, reserved: 100 - quotaRemaining, remaining: quotaRemaining },
           }),
         );
         return;
@@ -619,7 +612,6 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
             source: "cloud",
             http_status: 502,
             error: { code: "asr_failed", category: "server", message: "上游 502 错误" },
-            quota: { unit: "upstream_requests", limit: 100, reserved: 100 - quotaRemaining, remaining: quotaRemaining },
           }),
         );
         return;
@@ -637,7 +629,6 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
           source: "cloud",
           http_status: 200,
           notes: ["返回模型原始识别文字"],
-          quota: { unit: "upstream_requests", limit: 100, reserved: 100 - quotaRemaining, remaining: quotaRemaining },
         }),
       );
       return;
@@ -688,16 +679,16 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
     assert.equal(transcribeHits, 0);
     assert.match(noCostRes.errorMessage || "", /6/);
 
-    // D. 令牌过期 -> 退出 3，0 请求
-    manifestMode = "expired";
-    const expiredRes = await runAsrBench({
+    // D. 令牌无效 -> 退出 3，0 请求
+    manifestMode = "unauthorized";
+    const unauthorizedRes = await runAsrBench({
       runtimeDir: tmp,
       models: "cloud",
       acceptCost: true,
       noiseLevels: [0],
       mixNoiseFn: async () => new Map(),
     });
-    assert.equal(expiredRes.exitCode, 3);
+    assert.equal(unauthorizedRes.exitCode, 3);
     assert.equal(transcribeHits, 0);
 
     // E. 未配置云端识别 -> 退出 3，0 请求
@@ -712,21 +703,8 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
     assert.equal(unboundRes.exitCode, 3);
     assert.equal(transcribeHits, 0);
 
-    // F. 预估次数（3×2×1=6）超过剩余配额（4）-> 退出 3 不开跑，写清两个数（6 和 4）
-    manifestMode = "low_quota";
-    const lowQuotaRes = await runAsrBench({
-      runtimeDir: tmp,
-      models: "cloud",
-      acceptCost: true,
-      noiseLevels: [0, 888],
-      mixNoiseFn: async () => new Map(),
-    });
-    assert.equal(lowQuotaRes.exitCode, 3);
-    assert.equal(transcribeHits, 0);
-    assert.match(lowQuotaRes.errorMessage || "", /6/);
-    assert.match(lowQuotaRes.errorMessage || "", /4/);
-
-    // G. 加 --limit 2（2×2=4 <= 4）+ --accept-cost -> 跑通 4 次，全部带 accept_cost:true 命中 /debug/v1/asr/transcribe
+    manifestMode = "ok";
+    // G. 加 --limit 2（2×2=4）+ --accept-cost -> 跑通 4 次，全部带 accept_cost:true 命中 /debug/v1/asr/transcribe
     const okRes = await runAsrBench({
       runtimeDir: tmp,
       models: "cloud",
@@ -740,9 +718,8 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
     assert.ok(seenRequests.every((r) => r.accept_cost === true && typeof r.audio_wav_base64 === "string"));
     assert.ok(existsSync(join(okRes.archiveDir, "summary.json")));
 
-    // H. 中途配额用完（跑第 3 条返 429）-> 立刻停止不发第 4 条，退出 1（不算通过），写清已测 2 条、没测 2 条
+    // H. 旧版拒绝请求（跑第 3 条返 429）-> 立刻停止不发第 4 条，退出 1（不算通过），写清已测 2 条、没测 2 条
     manifestMode = "ok";
-    quotaRemaining = 10;
     transcribeHits = 0;
     transcribeMode = "exhaust_after_2";
     const midExhaustRes = await runAsrBench({
@@ -753,17 +730,18 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
       noiseLevels: [0, 888],
       mixNoiseFn: async () => new Map(),
     });
-    assert.equal(midExhaustRes.exitCode, 1, "中途配额耗尽绝不能算通过");
+    assert.equal(midExhaustRes.exitCode, 1, "旧版拒绝绝不能算通过");
     assert.equal(transcribeHits, 3, "第 3 条 429 后必须立即停，绝不能继续发第 4 条");
     const midSummary = JSON.parse(readFileSync(join(midExhaustRes.archiveDir, "summary.json"), "utf8"));
     assert.equal(midSummary.stopped_early, true);
+    assert.match(midSummary.stop_reason, /更新 MOSS/);
+    assert.deepEqual(midSummary.billable_requests, { kind: "actual", count: 2 });
     assert.equal(midSummary.counts.succeeded, 2);
     assert.equal(midSummary.counts.untested, 2);
     const midReport = readFileSync(join(midExhaustRes.archiveDir, "report.md"), "utf8");
     assert.match(midReport, /已测\s*2\s*条.*没测\s*2\s*条|未测.*2/);
 
     for (const change of ["switch_provider", "switch_model"]) {
-      quotaRemaining = 10;
       transcribeHits = 0;
       transcribeMode = change;
       const changed = await runAsrBench({
@@ -779,7 +757,6 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
     }
 
     // I. 部分失败（2 条中 1 成功 1 失败）绝不能算通过！
-    quotaRemaining = 10;
     transcribeHits = 0;
     transcribeMode = "partial_fail";
     const partialRes = await runAsrBench({
@@ -794,7 +771,6 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
 
     // J. 补充任务 2：响应缺 text 字段或返回空文字都不能计入成功
     for (const badMode of ["missing_text", "empty_text"]) {
-      quotaRemaining = 10;
       transcribeHits = 0;
       transcribeMode = badMode;
       const badRes = await runAsrBench({
@@ -961,6 +937,180 @@ test("补充任务 1 & 2 + 本地云端同一张对比表：点名缺失模型�
       assert.equal(badLocal.exitCode, 1, `非法返回 ${JSON.stringify(badOut)} 绝不能判通过`);
     }
   } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("asr-bench 云端计费统计：外发后 4xx 报 upper_bound 且次数不为 0，外发前拒绝报 actual 0，全成功报 actual", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "moss-asr-billable-"));
+  const dayDir = join(tmp, "asr-corpus", "2026-12-29");
+  mkdirSync(dayDir, { recursive: true });
+  for (const [id, ref] of [
+    ["c1", "三毫米椴木刻字"],
+    ["c2", "把功率调到百分之六十"],
+  ]) {
+    writeSyntheticWav16k(join(dayDir, `${id}.wav`));
+    writeFileSync(
+      join(dayDir, `${id}.label.json`),
+      JSON.stringify({ turn_id: id, date: "2026-12-29", reference_text: ref }),
+      "utf8",
+    );
+  }
+
+  let transcribeHits = 0;
+  let respondTranscribe = () => ({ status: 500, body: { error: "unconfigured" } });
+  const server = http.createServer(async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (req.method === "GET" && url.pathname === "/debug/v1/manifest") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          schema_version: 1,
+          slots: [
+            {
+              slot: "voice_asr",
+              bound: true,
+              provider_id: "p_cloud",
+              provider_name: "假云端识别",
+              model_id: "whisper-1",
+              protocol: "openai_compat",
+              may_bill: "yes",
+              max_requests: 1,
+              available: true,
+            },
+          ],
+          tests: [
+            {
+              id: "voice.asr.cloud",
+              domain: "voice",
+              method: "POST",
+              path: "/debug/v1/asr/transcribe",
+              risk: "safe",
+              may_bill: "yes",
+              max_requests: 1,
+              available: true,
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/debug/v1/asr/transcribe") {
+      transcribeHits += 1;
+      const reply = respondTranscribe(transcribeHits);
+      res.writeHead(reply.status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(reply.body));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const port = server.address().port;
+  const token = "fake-asr-billable-token-0123456789abcdef";
+  mkdirSync(join(tmp, "debug"), { recursive: true });
+  writeFileSync(join(tmp, "debug", "voice-debug.json"), JSON.stringify({ port }), "utf8");
+  writeFileSync(join(tmp, "debug", "voice-debug.token"), `${token}\n`, "utf8");
+
+  const okPayload = () => ({
+    status: 200,
+    body: {
+      ok: true,
+      text: "三毫米椴木刻字",
+      elapsed_ms: 95,
+      provider_id: "p_cloud",
+      provider_name: "假云端识别",
+      model_id: "whisper-1",
+      protocol: "openai_compat",
+      source: "cloud",
+      http_status: 200,
+    },
+  });
+
+  try {
+    // 1. 全部成功（2 条）-> actual 2
+    transcribeHits = 0;
+    respondTranscribe = okPayload;
+    const allOk = await runAsrBench({
+      runtimeDir: tmp,
+      models: "cloud",
+      acceptCost: true,
+      noiseLevels: [0],
+      mixNoiseFn: async () => new Map(),
+    });
+    assert.equal(allOk.exitCode, 0);
+    const allOkSummary = JSON.parse(readFileSync(join(allOk.archiveDir, "summary.json"), "utf8"));
+    assert.deepEqual(allOkSummary.billable_requests, { kind: "actual", count: 2 });
+
+    // 2. 外发后仍可能出现的 4xx（首条失败 -> upper_bound 1；第 2 条失败 -> upper_bound 2）
+    for (const [status, code] of [
+      [409, "test_cancelled"],
+      [409, "config_changed"],
+      [403, "debug_disabled"],
+      [401, "unauthorized"],
+    ]) {
+      transcribeHits = 0;
+      respondTranscribe = () => ({ status, body: { error: code, message: `模拟 ${code}` } });
+      const firstFail = await runAsrBench({
+        runtimeDir: tmp,
+        models: "cloud",
+        acceptCost: true,
+        noiseLevels: [0],
+        mixNoiseFn: async () => new Map(),
+      });
+      assert.equal(firstFail.exitCode, 1);
+      assert.equal(transcribeHits, 1, `${status} ${code} 应立即中止后续样本`);
+      const s1 = JSON.parse(readFileSync(join(firstFail.archiveDir, "summary.json"), "utf8"));
+      assert.deepEqual(s1.billable_requests, { kind: "upper_bound", count: 1 }, `首条 ${code} 应报 upper_bound 1`);
+
+      transcribeHits = 0;
+      respondTranscribe = (n) => (n === 1 ? okPayload() : { status, body: { error: code, message: `模拟 ${code}` } });
+      const secondFail = await runAsrBench({
+        runtimeDir: tmp,
+        models: "cloud",
+        acceptCost: true,
+        noiseLevels: [0],
+        mixNoiseFn: async () => new Map(),
+      });
+      assert.equal(secondFail.exitCode, 1);
+      assert.equal(transcribeHits, 2);
+      const s2 = JSON.parse(readFileSync(join(secondFail.archiveDir, "summary.json"), "utf8"));
+      assert.deepEqual(s2.billable_requests, { kind: "upper_bound", count: 2 }, `第 2 条 ${code} 整次应报 upper_bound 2`);
+    }
+
+    // 3. 确定发生在外发前的拒绝码 -> actual 0
+    for (const [status, code] of [
+      [403, "cost_not_accepted"],
+      [409, "test_busy"],
+      [409, "laser_job_active"],
+      [400, "invalid_audio"],
+      [404, "model_not_found"],
+      [409, "slot_unbound"],
+      [409, "slot_unavailable"],
+      [429, "quota_exhausted"],
+    ]) {
+      transcribeHits = 0;
+      respondTranscribe = () => ({ status, body: { error: code, message: `外发前拒绝 ${code}` } });
+      const preRes = await runAsrBench({
+        runtimeDir: tmp,
+        models: "cloud",
+        limit: code === "test_busy" || code === "invalid_audio" || code === "model_not_found" || code === "slot_unbound" || code === "slot_unavailable" ? 1 : 2,
+        acceptCost: true,
+        noiseLevels: [0],
+        mixNoiseFn: async () => new Map(),
+      });
+      assert.equal(preRes.exitCode, 1);
+      const preSummary = JSON.parse(readFileSync(join(preRes.archiveDir, "summary.json"), "utf8"));
+      assert.deepEqual(
+        preSummary.billable_requests,
+        { kind: "actual", count: 0 },
+        `外发前拒绝 ${status} ${code} 应报 actual 0`,
+      );
+    }
+  } finally {
+    await new Promise((r) => server.close(r));
     rmSync(tmp, { recursive: true, force: true });
   }
 });

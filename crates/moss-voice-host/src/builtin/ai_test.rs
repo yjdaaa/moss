@@ -3,12 +3,11 @@
 //! 分层与安全门禁：
 //! - 位于第 4 层宿主 `moss-voice-host`，随桌面程序生命周期存在；语音服务启停或处于官方小智模式时入口保持可用；
 //! - 严格绑定 `127.0.0.1`，所有路由经同一 `DebugApiGate` 中间件校验回环来源、精确端口 `Host`、禁 `Origin`、
-//!   24 小时有效常量时间 Bearer 令牌与并发上限；
+//!   常量时间 Bearer 令牌与并发上限；
 //! - 语音专属路由（`/debug/v1/devices*`、`bench-window`、`turns`、`process-trace`、`tts/*`）由 `moss-voice-server`
 //!   交出并动态挂载；语音未启动时返回 503 `voice_service_not_running` + `next_step`。
 
 use std::collections::HashSet;
-use std::fs;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,9 +35,8 @@ use moss_voice_server::debug_api::{
     DEBUG_JSON_BODY_LIMIT, DebugAuthGrant, VoiceHandleProvider, bind_loopback_listener,
     voice_routes, wrap_debug_router,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 
 use super::chain_test::{
     ChainTestOptions, ChainTestSnapshot, apply_chain_test_local_override,
@@ -46,52 +44,9 @@ use super::chain_test::{
 };
 use super::*;
 
-pub(super) const DEBUG_QUOTA_LIMIT: u32 = 100;
-const DEBUG_QUOTA_SCHEMA_VERSION: u32 = 1;
 const DEBUG_CHAIN_BODY_LIMIT: usize = 8 * 1024 * 1024;
 const DEBUG_CHAIN_TOTAL_TIMEOUT: Duration = Duration::from_secs(180);
 const DEBUG_CHAIN_MAX_TTS_SENTENCES: usize = 3;
-pub(super) const QUOTA_REOPEN_NEXT_STEP: &str = "24 小时 100 次调试配额已用完或配额文件异常，请在 MOSS 桌面端「AI 中心 › AI 测试与验收」重新打开「允许本机 AI 调试注入」开关以重置配额。";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct DebugQuotaFile {
-    schema_version: u32,
-    token_sha256: String,
-    limit: u32,
-    reserved: u32,
-    issued_at: u64,
-    expires_at: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub(super) struct DebugQuotaSnapshot {
-    pub(super) unit: &'static str,
-    pub(super) limit: u32,
-    pub(super) reserved: u32,
-    pub(super) remaining: u32,
-}
-
-impl DebugQuotaSnapshot {
-    pub(super) fn exhausted() -> Self {
-        Self {
-            unit: "upstream_requests",
-            limit: DEBUG_QUOTA_LIMIT,
-            reserved: DEBUG_QUOTA_LIMIT,
-            remaining: 0,
-        }
-    }
-
-    fn from_reserved(limit: u32, reserved: u32) -> Self {
-        let clamped = reserved.min(limit);
-        Self {
-            unit: "upstream_requests",
-            limit,
-            reserved: clamped,
-            remaining: limit.saturating_sub(clamped),
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct DebugApiReject {
     pub(super) http_status: u16,
@@ -369,7 +324,7 @@ pub(super) fn url_is_loopback(raw: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// 槽位最坏上游请求次数（不含免计费槽位/协议；免计费由 [`slot_may_bill_and_reserve`] 归零）。
+/// 槽位最坏上游请求次数（不含免计费槽位/协议；免计费由 [`slot_may_bill_and_max_requests`] 归零）。
 pub(super) const fn slot_worst_case_requests(slot: ModelSlotKind) -> u32 {
     match slot {
         ModelSlotKind::DrawText | ModelSlotKind::VoiceLlm | ModelSlotKind::VoiceVision => 2,
@@ -381,12 +336,12 @@ pub(super) const fn slot_worst_case_requests(slot: ModelSlotKind) -> u32 {
     }
 }
 
-/// 统一判定 `(slot, protocol, base_url)` 的 `may_bill`（`"yes"|"no"|"unknown"`）与预扣次数 `reserve`。
+/// 统一判定 `(slot, protocol, base_url)` 的 `may_bill`（`"yes"|"no"|"unknown"`）与预计最多请求次数 `max_requests`。
 /// - `draw_image` 只做免费账号/列表检查 -> `("no", 0)`；
 /// - `edge_tts` 免密免费 -> `("no", 0)`；
-/// - `local_gateway`、`gpt_sovits` 或回环端点无法确定是否转云计费 -> `("unknown", worst_case)`（按收费预扣）；
+/// - `local_gateway`、`gpt_sovits` 或回环端点无法确定是否转云计费 -> `("unknown", worst_case)`（按可能收费估算）；
 /// - 商业云端协议 -> `("yes", worst_case)`。
-pub(super) fn slot_may_bill_and_reserve(
+pub(super) fn slot_may_bill_and_max_requests(
     slot: ModelSlotKind,
     protocol: ProviderProtocolFamily,
     base_url: &str,
@@ -394,13 +349,13 @@ pub(super) fn slot_may_bill_and_reserve(
     if slot == ModelSlotKind::DrawImage || protocol == ProviderProtocolFamily::EdgeTts {
         return ("no", 0);
     }
-    let reserve = slot_worst_case_requests(slot);
+    let max_requests = slot_worst_case_requests(slot);
     let may_bill = match protocol {
         ProviderProtocolFamily::LocalGateway | ProviderProtocolFamily::GptSovits => "unknown",
         _ if url_is_loopback(base_url) => "unknown",
         _ => "yes",
     };
-    (may_bill, reserve)
+    (may_bill, max_requests)
 }
 
 fn model_matches_slot_capability(
@@ -535,7 +490,7 @@ pub(super) struct SlotCandidateModel {
     pub(super) protocol: ProviderProtocolFamily,
     pub(super) base_url: String,
     pub(super) may_bill: &'static str,
-    pub(super) reserve: u32,
+    pub(super) max_requests: u32,
 }
 
 #[derive(Deserialize)]
@@ -634,7 +589,7 @@ async fn get_ai_models(
 }
 
 /// 读取请求体后立即复核门禁签发的 [`DebugAuthGrant`] 代次仍与当前活跃令牌一致。
-/// 供现有及后续调试写接口（槽位、整链、摄像头、声纹、记忆等）共用，拦截“慢速上传正文期间关后重开/过期/退出”竞态。
+/// 供现有及后续调试写接口（槽位、整链、摄像头、声纹、记忆等）共用，拦截“慢速上传正文期间关后重开/退出”竞态。
 pub(super) struct VerifiedDebugBytes {
     pub(super) auth: DebugAuthGrant,
     pub(super) bytes: Bytes,
@@ -811,28 +766,16 @@ impl Drop for AiTestBusyGuard {
     }
 }
 
-pub(super) fn token_fingerprint_hex(token: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(token.as_bytes());
-    let digest = hasher.finalize();
-    digest.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 pub(super) struct DebugListenerHandle {
     pub(super) generation: u64,
     pub(super) port: u16,
     stopped: Arc<AtomicBool>,
     stop_tx: tokio::sync::watch::Sender<bool>,
-    expires_tx: tokio::sync::watch::Sender<u64>,
 }
 
 impl DebugListenerHandle {
     pub(super) fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire) || self.stop_tx.is_closed()
-    }
-
-    pub(super) fn update_expires_at(&self, expires_at: u64) {
-        let _ = self.expires_tx.send(expires_at);
     }
 
     pub(super) fn signal_stop(&self) {
@@ -870,12 +813,13 @@ impl Drop for ClearHostDebugPortOnDrop {
 
 pub(super) struct ActiveAiTestCancelEntry {
     pub(super) generation: u64,
+    pub(super) camera_view_epoch: Option<u64>,
     pub(super) tx: tokio::sync::watch::Sender<bool>,
 }
 
 pub(super) struct ActiveAiTestCancelGuard {
-    builtin: std::sync::Weak<BuiltinVoice>,
-    tx: tokio::sync::watch::Sender<bool>,
+    pub(super) builtin: std::sync::Weak<BuiltinVoice>,
+    pub(super) tx: tokio::sync::watch::Sender<bool>,
 }
 
 impl Drop for ActiveAiTestCancelGuard {
@@ -890,18 +834,23 @@ impl Drop for ActiveAiTestCancelGuard {
 
 /// 所有本机调试测试接口（槽位、整链、离线合成及后续摄像头/声纹/记忆测试）必经的唯一公共会话入口。
 /// 构造时原子完成：令牌代次核对 -> 全局单飞互斥 -> 激光/真实对话互斥 -> 按令牌代次登记取消通道；
-/// 任何配额预扣必须经由本会话（或携带同一 `DebugAuthGrant`）再次核对代次一致，否则拒绝且 0 外发、0 预扣。
+/// 外发前必须经由本会话（或携带同一 `DebugAuthGrant`）再次核对代次一致，否则拒绝且 0 外发。
 pub(super) struct DebugTestSession {
-    builtin: Arc<BuiltinVoice>,
-    auth: DebugAuthGrant,
-    cancel_rx: tokio::sync::watch::Receiver<bool>,
-    _busy_guard: AiTestBusyGuard,
-    _active_cancel: ActiveAiTestCancelGuard,
+    pub(super) builtin: Arc<BuiltinVoice>,
+    pub(super) auth: DebugAuthGrant,
+    pub(super) camera_view_epoch: Option<u64>,
+    pub(super) cancel_rx: tokio::sync::watch::Receiver<bool>,
+    pub(super) _busy_guard: AiTestBusyGuard,
+    pub(super) _active_cancel: ActiveAiTestCancelGuard,
 }
 
 impl DebugTestSession {
     pub(super) fn auth(&self) -> DebugAuthGrant {
         self.auth
+    }
+
+    pub(super) fn camera_view_epoch(&self) -> Option<u64> {
+        self.camera_view_epoch
     }
 
     pub(super) fn cancel_rx(&self) -> tokio::sync::watch::Receiver<bool> {
@@ -910,10 +859,6 @@ impl DebugTestSession {
 
     pub(super) fn verify_active(&self) -> Result<(), DebugApiReject> {
         self.builtin.verify_debug_auth_grant(self.auth)
-    }
-
-    pub(super) fn reserve_quota(&self, count: u32) -> Result<DebugQuotaSnapshot, DebugApiReject> {
-        self.builtin.reserve_debug_quota_for(self.auth, count)
     }
 }
 
@@ -994,7 +939,7 @@ impl BuiltinVoice {
         )
     }
 
-    /// 基于已冻结的配置快照评估整链可用性与最坏预扣次数（本地模型是否安装按当下磁盘实时重算）。
+    /// 基于已冻结的配置快照评估整链可用性与最坏预计最多请求次数（本地模型是否安装按当下磁盘实时重算）。
     fn preview_chain_test_plan_for(
         &self,
         local: &moss_voice::settings::BuiltinLocal,
@@ -1021,8 +966,11 @@ impl BuiltinVoice {
                     base_url,
                     ..
                 }) => {
-                    let (bill, _) =
-                        slot_may_bill_and_reserve(ModelSlotKind::VoiceAsr, protocol, &base_url);
+                    let (bill, _) = slot_may_bill_and_max_requests(
+                        ModelSlotKind::VoiceAsr,
+                        protocol,
+                        &base_url,
+                    );
                     (true, None, bill, if bill == "no" { 0 } else { 2 })
                 }
                 Ok(SlotBindingInspection::RegistryRef {
@@ -1058,7 +1006,7 @@ impl BuiltinVoice {
                     protocol,
                     base_url,
                     ..
-                }) => slot_may_bill_and_reserve(ModelSlotKind::VoiceJev, protocol, &base_url),
+                }) => slot_may_bill_and_max_requests(ModelSlotKind::VoiceJev, protocol, &base_url),
                 _ => ("no", 0u32),
             }
         };
@@ -1074,8 +1022,11 @@ impl BuiltinVoice {
                     base_url,
                     ..
                 }) => {
-                    let (bill, _) =
-                        slot_may_bill_and_reserve(ModelSlotKind::VoiceLlm, protocol, &base_url);
+                    let (bill, _) = slot_may_bill_and_max_requests(
+                        ModelSlotKind::VoiceLlm,
+                        protocol,
+                        &base_url,
+                    );
                     (true, None, bill, if bill == "no" { 0 } else { 3 })
                 }
                 Ok(SlotBindingInspection::RegistryRef {
@@ -1113,8 +1064,11 @@ impl BuiltinVoice {
                     base_url,
                     ..
                 }) => {
-                    let (bill, _) =
-                        slot_may_bill_and_reserve(ModelSlotKind::VoiceTts, protocol, &base_url);
+                    let (bill, _) = slot_may_bill_and_max_requests(
+                        ModelSlotKind::VoiceTts,
+                        protocol,
+                        &base_url,
+                    );
                     if bill == "no" {
                         (true, None, "no", 0u32, 0u32)
                     } else {
@@ -1149,9 +1103,9 @@ impl BuiltinVoice {
             }
         };
 
-        let reserve = seed_cost + asr_cost + jev_cost + llm_cost + tts_cost;
+        let max_requests = seed_cost + asr_cost + jev_cost + llm_cost + tts_cost;
         let bills = [asr_bill, jev_bill, llm_bill, tts_bill];
-        let may_bill = if reserve == 0 {
+        let may_bill = if max_requests == 0 {
             "no"
         } else if bills.contains(&"yes") {
             "yes"
@@ -1168,21 +1122,15 @@ impl BuiltinVoice {
                         .into(),
                 ),
                 may_bill,
-                reserve,
+                max_requests,
             )
         } else {
             let available = asr_ok && llm_ok && tts_ok;
-            (available, None, None, may_bill, reserve)
+            (available, None, None, may_bill, max_requests)
         }
     }
 
     pub(super) fn build_debug_manifest(&self) -> Value {
-        let gate_snap = self.debug_gate.snapshot();
-        let quota = gate_snap
-            .token
-            .as_deref()
-            .map(|tok| self.read_debug_quota_snapshot_for_token(tok))
-            .unwrap_or_else(DebugQuotaSnapshot::exhausted);
         let voice_running = self.running();
         let laser_job_active = self.probe_active_laser_job();
         let voice_turn_active = self.has_active_voice_turn();
@@ -1202,7 +1150,7 @@ impl BuiltinVoice {
                             "model_id": Value::Null,
                             "protocol": Value::Null,
                             "may_bill": if slot == ModelSlotKind::DrawImage { "no" } else { "unknown" },
-                            "reserve": slot_worst_case_requests(slot),
+                            "max_requests": slot_worst_case_requests(slot),
                             "available": false,
                             "unavailable_reason": "运行时数据库暂不可读",
                             "next_step": "请检查 MOSS 桌面端运行状态后重试。",
@@ -1217,7 +1165,7 @@ impl BuiltinVoice {
                             "model_id": Value::Null,
                             "protocol": Value::Null,
                             "may_bill": if slot == ModelSlotKind::DrawImage { "no" } else { "unknown" },
-                            "reserve": slot_worst_case_requests(slot),
+                            "max_requests": slot_worst_case_requests(slot),
                             "available": false,
                             "unavailable_reason": format!("槽位 {} 尚未绑定模型", slot.as_str()),
                             "next_step": "请在 MOSS 桌面端「AI 中心」为该槽位绑定模型后再测。",
@@ -1232,8 +1180,8 @@ impl BuiltinVoice {
                             reason,
                             ..
                         }) => {
-                            let (may_bill, reserve) =
-                                slot_may_bill_and_reserve(slot, protocol, &base_url);
+                            let (may_bill, max_requests) =
+                                slot_may_bill_and_max_requests(slot, protocol, &base_url);
                             let unavailable_reason = (!valid).then(|| {
                                 scrub_and_truncate_debug_text(
                                     reason.as_deref().unwrap_or("该槽位当前不可用"),
@@ -1254,7 +1202,7 @@ impl BuiltinVoice {
                                 "model_id": model_id,
                                 "protocol": protocol.as_str(),
                                 "may_bill": may_bill,
-                                "reserve": reserve,
+                                "max_requests": max_requests,
                                 "available": valid,
                                 "unavailable_reason": unavailable_reason,
                                 "next_step": next_step,
@@ -1268,7 +1216,7 @@ impl BuiltinVoice {
                             "model_id": Value::Null,
                             "protocol": Value::Null,
                             "may_bill": if slot == ModelSlotKind::DrawImage { "no" } else { "unknown" },
-                            "reserve": slot_worst_case_requests(slot),
+                            "max_requests": slot_worst_case_requests(slot),
                             "available": false,
                             "unavailable_reason": scrub_and_truncate_debug_text(&err.user_message(), 200),
                             "next_step": "请在 MOSS 桌面端「AI 中心」修复供应商账本配置。",
@@ -1278,9 +1226,9 @@ impl BuiltinVoice {
                 .collect()
         };
 
-        let (chain_avail, chain_reason, chain_next, chain_bill, chain_reserve) =
+        let (chain_avail, chain_reason, chain_next, chain_bill, chain_max_requests) =
             self.preview_chain_test_plan(None, false, false);
-        let (tts_test_may_bill, tts_test_reserve) = {
+        let (tts_test_may_bill, tts_test_max_requests) = {
             let st = self.settings();
             if self.active_colab(&st).ok().flatten().is_some() {
                 ("yes", 1u32)
@@ -1291,7 +1239,9 @@ impl BuiltinVoice {
                         protocol,
                         base_url,
                         ..
-                    }) => slot_may_bill_and_reserve(ModelSlotKind::VoiceTts, protocol, &base_url),
+                    }) => {
+                        slot_may_bill_and_max_requests(ModelSlotKind::VoiceTts, protocol, &base_url)
+                    }
                     _ => ("no", 0u32),
                 }
             }
@@ -1308,7 +1258,7 @@ impl BuiltinVoice {
                 "path": "/debug/v1/ai/slots/{slot}/test",
                 "risk": "safe",
                 "may_bill": "unknown",
-                "reserve": 2,
+                "max_requests": 2,
                 "available": true,
                 "unavailable_reason": Value::Null,
                 "next_step": Value::Null,
@@ -1320,7 +1270,7 @@ impl BuiltinVoice {
                 "path": "/debug/v1/voice/chain-test",
                 "risk": "safe",
                 "may_bill": chain_bill,
-                "reserve": chain_reserve,
+                "max_requests": chain_max_requests,
                 "available": chain_avail,
                 "unavailable_reason": chain_reason,
                 "next_step": chain_next,
@@ -1332,7 +1282,7 @@ impl BuiltinVoice {
                 "path": "/debug/v1/tts/synthesize",
                 "risk": "safe",
                 "may_bill": tts_test_may_bill,
-                "reserve": tts_test_reserve,
+                "max_requests": tts_test_max_requests,
                 "available": voice_running,
                 "unavailable_reason": voice_unavailable,
                 "next_step": voice_next_step,
@@ -1344,7 +1294,7 @@ impl BuiltinVoice {
                 "path": "/debug/v1/devices/{device_id}/inject",
                 "risk": "real_device",
                 "may_bill": "yes",
-                "reserve": 0,
+                "max_requests": 0,
                 "available": voice_running,
                 "unavailable_reason": voice_unavailable,
                 "next_step": voice_next_step,
@@ -1357,14 +1307,12 @@ impl BuiltinVoice {
         json!({
             "schema_version": 1,
             "app_version": env!("CARGO_PKG_VERSION"),
-            "expires_at": gate_snap.expires_at,
             "voice_service_running": voice_running,
             "busy": {
                 "test_running": test_running,
                 "voice_turn_active": voice_turn_active,
                 "laser_job_active": laser_job_active,
             },
-            "quota": quota,
             "slots": slots,
             "tests": tests,
             "senses": senses_snapshot,
@@ -1409,8 +1357,8 @@ impl BuiltinVoice {
             if !provider_credential_usable_for_slot(db, slot, record).unwrap_or(false) {
                 continue;
             }
-            let (may_bill, reserve) =
-                slot_may_bill_and_reserve(slot, record.protocol, &record.base_url);
+            let (may_bill, max_requests) =
+                slot_may_bill_and_max_requests(slot, record.protocol, &record.base_url);
             let mut seen_ids = HashSet::new();
 
             let mut maybe_push = |model_id: &str,
@@ -1443,7 +1391,7 @@ impl BuiltinVoice {
                     protocol: record.protocol,
                     base_url: record.base_url.clone(),
                     may_bill,
-                    reserve,
+                    max_requests,
                 });
             };
 
@@ -1492,7 +1440,7 @@ impl BuiltinVoice {
                     "model_id": c.model_id,
                     "protocol": c.protocol.as_str(),
                     "may_bill": c.may_bill,
-                    "reserve": c.reserve,
+                    "max_requests": c.max_requests,
                 })
             })
             .collect();
@@ -1513,8 +1461,8 @@ impl BuiltinVoice {
     ) -> Result<Value, DebugApiReject> {
         let session = self.begin_debug_test_session_with_cancel(auth, cancel_tx, cancel_rx)?;
 
-        // 1. 解析并核验目标供应商与模型，并锁定同一账本版本（纯本地校验，0 次发网、0 次预扣）
-        let (provider_id, model_id, may_bill, reserve, expected_registry_revision) = {
+        // 1. 解析并核验目标供应商与模型，并锁定同一账本版本（纯本地校验，0 次发网）
+        let (provider_id, model_id, may_bill, max_requests, expected_registry_revision) = {
             let db = self.host.db.lock().map_err(|_| {
                 DebugApiReject::new(
                     500,
@@ -1577,7 +1525,7 @@ impl BuiltinVoice {
                     matched.provider_id,
                     matched.model_id,
                     matched.may_bill,
-                    matched.reserve,
+                    matched.max_requests,
                     rev,
                 )
             } else {
@@ -1652,7 +1600,8 @@ impl BuiltinVoice {
                                 false,
                             )
                         })?;
-                        let (bill, resv) = slot_may_bill_and_reserve(slot, protocol, &base_url);
+                        let (bill, resv) =
+                            slot_may_bill_and_max_requests(slot, protocol, &base_url);
                         (provider_id, model_id, bill, resv, rev)
                     }
                     Err(err) => {
@@ -1668,20 +1617,20 @@ impl BuiltinVoice {
             }
         };
 
-        // 2. 计费确认 + 原子预扣配额（落盘成功才允许发网；预扣不退）
+        // 2. 计费确认与外发前授权复核
         if may_bill != "no" && !accept_cost {
             return Err(DebugApiReject::new(
                 403,
                 "cost_not_accepted",
                 format!(
-                    "槽位 {}（may_bill={may_bill}，最坏预扣 {reserve} 次请求）可能产生上游费用，未传 accept_cost: true，已拒绝发网",
+                    "槽位 {}（may_bill={may_bill}，最多 {max_requests} 次请求）可能产生上游费用，未传 accept_cost: true，已拒绝发网",
                     slot.as_str()
                 ),
                 "征得用户同意后传入 accept_cost: true 重新运行。",
                 false,
             ));
         }
-        let quota_after = session.reserve_quota(reserve)?;
+        session.verify_active()?;
 
         // 3. 经 `laser-api` 窄公开方法执行实测（绑定 expected_registry_revision，账本变更即 409 拒发）
         let report = self
@@ -1748,7 +1697,6 @@ impl BuiltinVoice {
             "http_status": report.http_status,
             "warning": warning_val,
             "error": error_val,
-            "quota": quota_after,
         }))
     }
 
@@ -1823,17 +1771,17 @@ impl BuiltinVoice {
             colab,
         };
 
-        // 统一公共会话入口：核对令牌代次 + 单飞互斥 + 激光/真实对话互斥 + 原子登记同代取消通道（均在预扣前）
+        // 统一公共会话入口：核对令牌代次 + 单飞互斥 + 激光/真实对话互斥 + 原子登记同代取消通道
         let session = self.begin_debug_test_session_with_cancel(auth, cancel_tx, cancel_rx)?;
 
-        // 先锁定账本修订号再估算费用计划，防止估算到外发以及整链中途改绑定导致超预扣
+        // 先锁定账本修订号再估算费用计划，防止估算到外发以及整链中途改绑定导致费用估算失效
         let expected_rev = self.host.db.lock().ok().and_then(|db| {
             read_registry_snapshot(&db)
                 .ok()
                 .map(|s| s.registry_revision)
         });
         let has_recording = raw_audio.is_some();
-        let (available, unavailable_reason, next_step, may_bill, reserve) = self
+        let (available, unavailable_reason, next_step, may_bill, max_requests) = self
             .preview_chain_test_plan_for(
                 &snapshot.effective_local,
                 snapshot.override_forces_local_tts,
@@ -1857,7 +1805,7 @@ impl BuiltinVoice {
                 403,
                 "cost_not_accepted",
                 format!(
-                    "语音 5 步整链（may_bill={may_bill}，本次最坏预扣 {reserve} 次请求）可能产生上游费用，未传 accept_cost: true，已拒绝发网"
+                    "语音 5 步整链（may_bill={may_bill}，本次最多 {max_requests} 次请求）可能产生上游费用，未传 accept_cost: true，已拒绝发网"
                 ),
                 "征得用户同意后传入 accept_cost: true 重新运行。",
                 false,
@@ -1867,14 +1815,11 @@ impl BuiltinVoice {
         #[cfg(test)]
         self.fire_chain_step_resolved_hook("priced");
 
-        // 配额预扣挂在整链单点显存预检之后、任何本地拉起或外发之前，并复核账本修订号、设置与本地模型安装态未发生并发漂移。
+        // 在显存预检之后、任何本地拉起或外发前，复核令牌代次、账本修订号、设置与本地模型安装态未发生并发漂移。
         let expected_settings_json = serde_json::to_string(&snapshot.settings).ok();
         let snap_local_for_check = snapshot.effective_local.clone();
         let snap_force_local_tts = snapshot.override_forces_local_tts;
         let snap_colab_active = snapshot.colab.is_some();
-        let quota_slot: Arc<Mutex<Option<Result<DebugQuotaSnapshot, DebugApiReject>>>> =
-            Arc::new(Mutex::new(None));
-        let quota_slot_hook = quota_slot.clone();
         let self_weak = self.self_weak.clone();
         let session_auth = session.auth();
         let before_outbound: Box<dyn FnOnce() -> Result<(), CenterError>> = Box::new(move || {
@@ -1892,7 +1837,7 @@ impl BuiltinVoice {
             });
             let current_settings_json = serde_json::to_string(&host_builtin.settings()).ok();
             // 此处已持 chain_test_lock（与删除本地模型互斥）：用同一份不可变快照重算本地模型是否仍已安装
-            let (_, _, _, current_bill, current_reserve) = host_builtin
+            let (_, _, _, current_bill, current_max_requests) = host_builtin
                 .preview_chain_test_plan_for(
                     &snap_local_for_check,
                     snap_force_local_tts,
@@ -1901,37 +1846,17 @@ impl BuiltinVoice {
                 );
             if current_rev != expected_rev
                 || current_settings_json != expected_settings_json
-                || (current_bill, current_reserve) != (may_bill, reserve)
+                || (current_bill, current_max_requests) != (may_bill, max_requests)
             {
-                let reject = DebugApiReject::new(
-                    409,
+                return Err(CenterError::new(
                     "config_changed",
-                    "预扣校验与执行之间账本、语音设置或本地模型已变更，已中止本次整链测试（0 外发、0 预扣）",
-                    "请重新发起整链测试以按最新配置核验费用。",
-                    true,
-                );
-                let err = CenterError::new(reject.code, reject.http_status, reject.message.clone());
-                if let Ok(mut slot) = quota_slot_hook.lock() {
-                    *slot = Some(Err(reject));
-                }
-                return Err(err);
+                    409,
+                    "账本、语音设置或本地模型已变更，已在外发前中止本次整链测试",
+                ));
             }
-            match host_builtin.reserve_debug_quota_for(session_auth, reserve) {
-                Ok(snap) => {
-                    if let Ok(mut slot) = quota_slot_hook.lock() {
-                        *slot = Some(Ok(snap));
-                    }
-                    Ok(())
-                }
-                Err(reject) => {
-                    let err =
-                        CenterError::new(reject.code, reject.http_status, reject.message.clone());
-                    if let Ok(mut slot) = quota_slot_hook.lock() {
-                        *slot = Some(Err(reject));
-                    }
-                    Err(err)
-                }
-            }
+            host_builtin
+                .verify_debug_auth_grant(session_auth)
+                .map_err(|reject| CenterError::new(reject.code, reject.http_status, reject.message))
         });
 
         let outcome = self
@@ -1951,13 +1876,10 @@ impl BuiltinVoice {
                 },
             )
             .map_err(|err| {
-                if let Ok(mut slot) = quota_slot.lock()
-                    && let Some(Err(reject)) = slot.take()
-                {
-                    return reject;
-                }
                 let code: &'static str = match err.code.as_str() {
                     "chain_test_busy" => "test_busy",
+                    "unauthorized" => "unauthorized",
+                    "debug_disabled" => "debug_disabled",
                     "test_cancelled" => "test_cancelled",
                     "vram_conflict" => "vram_conflict",
                     "config_changed" => "config_changed",
@@ -1976,12 +1898,6 @@ impl BuiltinVoice {
                     err.status == 409 && code != "test_cancelled",
                 )
             })?;
-        let quota_after = quota_slot
-            .lock()
-            .ok()
-            .and_then(|mut s| s.take())
-            .and_then(Result::ok)
-            .unwrap_or_else(DebugQuotaSnapshot::exhausted);
 
         let mut st = outcome.structured;
         for step in &mut st.steps {
@@ -2004,11 +1920,10 @@ impl BuiltinVoice {
             "steps": st.steps,
             "recognized_chars": st.recognized_chars,
             "reply_chars": st.reply_chars,
-            "quota": quota_after,
         }))
     }
 
-    /// 核对请求的 [`DebugAuthGrant`] 代次仍对应当前活跃且未过期的令牌。
+    /// 核对请求的 [`DebugAuthGrant`] 代次仍对应当前活跃的令牌。
     pub(super) fn verify_debug_auth_grant(
         &self,
         auth: DebugAuthGrant,
@@ -2021,7 +1936,6 @@ impl BuiltinVoice {
                     .and_then(Value::as_str)
                     .unwrap_or("unauthorized");
                 let code: &'static str = match code_str {
-                    "token_expired" => "token_expired",
                     "debug_disabled" => "debug_disabled",
                     _ => "unauthorized",
                 };
@@ -2049,64 +1963,20 @@ impl BuiltinVoice {
         self.begin_debug_test_session_with_cancel(auth, cancel_tx, cancel_rx)
     }
 
-    /// 同 [`Self::begin_debug_test_session`]，绑定调用方（如 HTTP 处理器 `CancelOnDrop`）持有的取消通道。
     pub(super) fn begin_debug_test_session_with_cancel(
         self: &Arc<Self>,
         auth: DebugAuthGrant,
         cancel_tx: tokio::sync::watch::Sender<bool>,
         cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<DebugTestSession, DebugApiReject> {
-        self.verify_debug_auth_grant(auth)?;
-        let busy_guard = self.try_acquire_ai_test_guard()?;
-        self.check_no_active_laser_or_voice()?;
-        let active_cancel = self.register_active_ai_test_cancel_for(auth, cancel_tx)?;
-        Ok(DebugTestSession {
-            builtin: self.clone(),
-            auth,
-            cancel_rx,
-            _busy_guard: busy_guard,
-            _active_cancel: active_cancel,
-        })
+        self.begin_debug_test_session_for(auth, false, cancel_tx, cancel_rx)
     }
 
-    /// 在持有 `active_ai_test_cancels` 锁的前提下二次核对 `auth` 代次一致后登记取消通道，
-    /// 彻底消除“关开关/重开/退出广播取消之后旧代任务才登记”的 TOCTOU 竞态。
-    fn register_active_ai_test_cancel_for(
-        &self,
-        auth: DebugAuthGrant,
-        tx: tokio::sync::watch::Sender<bool>,
-    ) -> Result<ActiveAiTestCancelGuard, DebugApiReject> {
-        let mut list = self
-            .active_ai_test_cancels
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.verify_debug_auth_grant(auth)?;
-        list.push(ActiveAiTestCancelEntry {
-            generation: auth.generation,
-            tx: tx.clone(),
-        });
-        Ok(ActiveAiTestCancelGuard {
-            builtin: self.self_weak.clone(),
-            tx,
-        })
-    }
-
-    /// 向全部在途调试测试广播取消信号（关开关、过期清理或退出桌面时调用；纯叶锁不阻塞）。
+    /// 向全部在途调试测试广播取消信号（关开关或退出桌面时调用；纯叶锁不阻塞）。
     pub(super) fn broadcast_cancel_active_ai_tests(&self) {
         if let Ok(list) = self.active_ai_test_cancels.lock() {
             for entry in list.iter() {
                 let _ = entry.tx.send(true);
-            }
-        }
-    }
-
-    /// 仅向指定旧代次的已登记任务广播取消信号（过期清理遇已有新令牌时调用，绝不动新代）。
-    pub(super) fn broadcast_cancel_ai_tests_for_generation(&self, target_gen: u64) {
-        if let Ok(list) = self.active_ai_test_cancels.lock() {
-            for entry in list.iter() {
-                if entry.generation == target_gen {
-                    let _ = entry.tx.send(true);
-                }
             }
         }
     }
@@ -2132,9 +2002,7 @@ impl BuiltinVoice {
     #[cfg(test)]
     pub(super) fn enable_debug_gate_for_test(&self) -> DebugAuthGrant {
         let now = unix_now_secs();
-        let generation = self
-            .debug_gate
-            .enable("t".repeat(64), now, now.saturating_add(3600));
+        let generation = self.debug_gate.enable("t".repeat(64), now);
         DebugAuthGrant { generation }
     }
 
@@ -2205,20 +2073,15 @@ impl BuiltinVoice {
         None
     }
 
-    /// 确保宿主持有的 `127.0.0.1` 调试监听正在运行；若当前代仍在运行则就地更新过期计时器并复用原端口，
-    /// 若已过期退出或已标记停止则立即重建新一代监听（绝不复用已停监听）。
-    pub(super) fn ensure_host_debug_listener(
-        &self,
-        preferred_port: u16,
-        expires_at: u64,
-    ) -> Result<u16, String> {
+    /// 确保宿主持有的 `127.0.0.1` 调试监听正在运行；若当前代仍在运行则复用原端口，
+    /// 若已退出或已标记停止则立即重建新一代监听（绝不复用已停监听）。
+    pub(super) fn ensure_host_debug_listener(&self, preferred_port: u16) -> Result<u16, String> {
         let mut slot = self
             .debug_listener
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(handle) = slot.as_ref() {
             if !handle.is_stopped() {
-                handle.update_expires_at(expires_at);
                 return Ok(handle.port);
             }
             *slot = None;
@@ -2228,9 +2091,7 @@ impl BuiltinVoice {
         let generation = self.debug_listener_gen_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let stopped = Arc::new(AtomicBool::new(false));
         let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
-        let (expires_tx, mut expires_rx) = tokio::sync::watch::channel(expires_at);
         let app = self.build_host_debug_router(actual_port);
-        let gate = self.debug_gate.clone();
         let live_ports = self.debug_listener_live_ports.clone();
         let listener_slot = self.debug_listener.clone();
         let on_exit = Some(self.make_on_listener_exit_callback());
@@ -2250,38 +2111,13 @@ impl BuiltinVoice {
             };
             match tokio::net::TcpListener::from_std(std_listener) {
                 Ok(listener) => {
-                    let expiry_gate = gate.clone();
                     let stopped_on_shutdown = stopped_bg.clone();
                     let _ = axum::serve(
                         listener,
                         app.into_make_service_with_connect_info::<SocketAddr>(),
                     )
                     .with_graceful_shutdown(async move {
-                        loop {
-                            let target_exp = *expires_rx.borrow_and_update();
-                            let wait_secs = target_exp.saturating_sub(unix_now_secs());
-                            let sleep = tokio::time::sleep(Duration::from_secs(wait_secs));
-                            tokio::pin!(sleep);
-                            let mut backoff = false;
-                            tokio::select! {
-                                _ = async { let _ = stop_rx.wait_for(|stop| *stop).await; } => break,
-                                changed = expires_rx.changed() => {
-                                    if changed.is_err() {
-                                        break;
-                                    }
-                                }
-                                _ = &mut sleep => {
-                                    if expiry_gate.check_expiry() {
-                                        break;
-                                    }
-                                    backoff = true;
-                                }
-                            }
-                            if backoff {
-                                // 防止时钟回拨忙等
-                                tokio::time::sleep(Duration::from_millis(200)).await;
-                            }
-                        }
+                        let _ = stop_rx.wait_for(|stop| *stop).await;
                         stopped_on_shutdown.store(true, Ordering::Release);
                     })
                     .await;
@@ -2299,7 +2135,6 @@ impl BuiltinVoice {
             port: actual_port,
             stopped,
             stop_tx,
-            expires_tx,
         });
         self.diagnostics.push_from(
             moss_voice_server::DiagSource::Moss,
@@ -2320,169 +2155,8 @@ impl BuiltinVoice {
         self.wait_for_host_debug_listener_exit(stopped_gen);
     }
 
-    /// 桌面主窗口重新开启调试开关时（签发新令牌）创建全新配额文件（0600 原子写、绑定令牌指纹）并重置内存高水位。
-    pub(super) fn reset_debug_quota_file(
-        &self,
-        token: &str,
-        issued_at: u64,
-        expires_at: u64,
-    ) -> Result<(), String> {
-        let _guard = self
-            .debug_quota_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let fp = token_fingerprint_hex(token);
-        let file = DebugQuotaFile {
-            schema_version: DEBUG_QUOTA_SCHEMA_VERSION,
-            token_sha256: fp.clone(),
-            limit: DEBUG_QUOTA_LIMIT,
-            reserved: 0,
-            issued_at,
-            expires_at,
-        };
-        write_debug_json_0600(&self.debug_dir(), &self.debug_quota_path(), &file)?;
-        if let Ok(mut hw) = self.debug_quota_high_water.lock() {
-            *hw = Some((fp, 0));
-        }
-        Ok(())
-    }
-
-    fn apply_quota_high_water_locked(&self, fp: &str, disk_reserved: u32) -> u32 {
-        let mut hw = self
-            .debug_quota_high_water
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let effective = match hw.as_ref() {
-            Some((saved_fp, saved_max)) if saved_fp == fp => disk_reserved.max(*saved_max),
-            _ => disk_reserved,
-        };
-        *hw = Some((fp.to_owned(), effective));
-        effective
-    }
-
-    /// 在持有 `debug_quota_lock` 的前提下严格读取并校验配额文件；缺失、符号链接、损坏或指纹不符一律返回 `None`。
-    fn read_verified_quota_file_locked(&self, expected_token: &str) -> Option<DebugQuotaFile> {
-        let path = self.debug_quota_path();
-        if reject_symlink(&path).is_err() {
-            return None;
-        }
-        if let Some(parent) = path.parent()
-            && reject_symlink(parent).is_err()
-        {
-            return None;
-        }
-        let raw = fs::read_to_string(&path).ok()?;
-        let mut parsed: DebugQuotaFile = serde_json::from_str(&raw).ok()?;
-        if parsed.schema_version != DEBUG_QUOTA_SCHEMA_VERSION
-            || parsed.limit != DEBUG_QUOTA_LIMIT
-            || parsed.reserved > parsed.limit
-        {
-            return None;
-        }
-        let expected_fp = token_fingerprint_hex(expected_token);
-        if parsed.token_sha256 != expected_fp {
-            return None;
-        }
-        // 取磁盘值与本进程内存高水位的较大者，防止外部把配额文件改小来回退已用次数
-        parsed.reserved = self
-            .apply_quota_high_water_locked(&expected_fp, parsed.reserved)
-            .min(parsed.limit);
-        Some(parsed)
-    }
-
-    /// 读取当前令牌对应的配额只读快照；配额文件缺失、损坏或指纹不符时按已用完（remaining=0）处理，绝不当成 0 已用。
-    pub(super) fn read_debug_quota_snapshot_for_token(&self, token: &str) -> DebugQuotaSnapshot {
-        let _guard = self
-            .debug_quota_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match self.read_verified_quota_file_locked(token) {
-            Some(file) => DebugQuotaSnapshot::from_reserved(file.limit, file.reserved),
-            None => DebugQuotaSnapshot::exhausted(),
-        }
-    }
-
-    /// 在发出可能收费的上游请求**之前**核对 `auth` 令牌代次仍与当前一致，再原子预扣 `count` 次配额并同步落盘；
-    /// 预扣永不退还；令牌代次不符、已过期/关闭、文件缺失、损坏、指纹不符、剩余不足或写盘失败一律拒绝外发。
-    fn reserve_debug_quota_for(
-        &self,
-        auth: DebugAuthGrant,
-        count: u32,
-    ) -> Result<DebugQuotaSnapshot, DebugApiReject> {
-        let _guard = self
-            .debug_quota_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.verify_debug_auth_grant(auth)?;
-        let gate_snap = self.debug_gate.snapshot();
-        let Some(token) = (gate_snap.enabled && gate_snap.generation == auth.generation)
-            .then_some(gate_snap.token)
-            .flatten()
-            .filter(|t| !t.is_empty())
-        else {
-            return Err(DebugApiReject::new(
-                401,
-                "unauthorized",
-                "当前请求使用的旧调试令牌已失效，已拒绝预扣配额",
-                "请使用最新调试令牌重试。",
-                false,
-            ));
-        };
-        if count == 0 {
-            return Ok(match self.read_verified_quota_file_locked(&token) {
-                Some(file) => DebugQuotaSnapshot::from_reserved(file.limit, file.reserved),
-                None => DebugQuotaSnapshot::exhausted(),
-            });
-        }
-        let Some(mut file) = self.read_verified_quota_file_locked(&token) else {
-            return Err(DebugApiReject::new(
-                429,
-                "quota_exhausted",
-                "24 小时调试配额文件缺失、损坏或与当前令牌不匹配，按已用完拒绝外发",
-                QUOTA_REOPEN_NEXT_STEP,
-                false,
-            ));
-        };
-        let Some(next_reserved) = file.reserved.checked_add(count) else {
-            return Err(DebugApiReject::new(
-                429,
-                "quota_exhausted",
-                "24 小时 100 次调试配额不足",
-                QUOTA_REOPEN_NEXT_STEP,
-                false,
-            ));
-        };
-        if next_reserved > file.limit {
-            return Err(DebugApiReject::new(
-                429,
-                "quota_exhausted",
-                format!(
-                    "24 小时调试配额不足（剩余 {}/{}，本次需预扣 {}）",
-                    file.limit.saturating_sub(file.reserved),
-                    file.limit,
-                    count
-                ),
-                QUOTA_REOPEN_NEXT_STEP,
-                false,
-            ));
-        }
-        file.reserved = next_reserved;
-        if let Err(err) = write_debug_json_0600(&self.debug_dir(), &self.debug_quota_path(), &file)
-        {
-            return Err(DebugApiReject::new(
-                500,
-                "quota_persist_failed",
-                format!("调试配额落盘失败，已拒绝发出上游请求：{err}"),
-                "检查运行目录磁盘空间与权限后重试。",
-                false,
-            ));
-        }
-        self.apply_quota_high_water_locked(&file.token_sha256, file.reserved);
-        Ok(DebugQuotaSnapshot::from_reserved(file.limit, file.reserved))
-    }
-
     /// 抢占调试入口全局单飞互斥锁（私有，仅通过 [`Self::begin_debug_test_session`] 进入）。
-    fn try_acquire_ai_test_guard(&self) -> Result<AiTestBusyGuard, DebugApiReject> {
+    pub(super) fn try_acquire_ai_test_guard(&self) -> Result<AiTestBusyGuard, DebugApiReject> {
         if self
             .ai_test_busy
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -2511,7 +2185,7 @@ impl BuiltinVoice {
         laser_host::voice_has_active_laser_job(&self.host.api_service)
     }
 
-    /// 核查是否存在活动/未知激光任务或进行中的真实语音对话；任一成立立即 409 拒绝（0 外发、0 预扣）。
+    /// 核查是否存在活动/未知激光任务或进行中的真实语音对话；任一成立立即 409 拒绝（0 外发）。
     pub(super) fn check_no_active_laser_or_voice(&self) -> Result<(), DebugApiReject> {
         match self.probe_active_laser_job() {
             Some(false) => {}

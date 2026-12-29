@@ -93,7 +93,7 @@
 - **陌生设备默认待允许**：新设备首次请求 OTA 或连接时登记为 `pending`（`voice_devices` 表），须在桌面端确认“允许”后才签发 HMAC 设备令牌（签发密钥存 `app_secrets` 的 `voice.device_token_secret`），未允许或已撤销设备握手后仅收到 `alert` 提示即断开；撤销立即作废该设备全部在途会话与未消费审批，且 `revoked` 设备禁止移除以防绕过撤销（7 天无 token 宽限期四项条件与 `auto_allow_devices` 默认关闭规则见 [`safety/voice.md`](../developer/safety/voice.md) §4.1）。
 - **管理入口仅限经来源校验的桌面主窗口**：设备端口（8000 / 8003）绝不暴露设置或审批接口；所有语音设置、模型、扩展与私密数据管理一律走 Tauri 命令并在 Rust 入口校验主窗口精确回环来源，敏感命令单独收口于 `capabilities/voice-private-main.json`（见 [`safety/desktop.md`](../developer/safety/desktop.md) §4.5 与 [`voice-private-acl.md`](voice-private-acl.md)）。
 - **密钥集中存 `app_secrets`**（2026-10-07 V1 用户决定，与 Jev Key 同表）：插件、第三方 MCP、Colab、声纹标定及旧迁移语音键采用 `voice.<类别>.<名称>` 命名，统一供应商账本采用 `ai.provider.<id>.api_key` 成对绑定范围指纹（完整键名见 [`db-schema.md`](../developer/db-schema.md) §3.21），不写 `settings.json`、不进日志与诊断包，也不内置任何共享第三方 API Key；语音、插件、MCP 与状态接口只返回“是否已设置”，不返回明文（供应商账本唯一桌面查看入口与脱敏 `key_hint` 边界见 [`safety/ai-providers.md`](../developer/safety/ai-providers.md) §4.14）。密钥随 SQLite 数据库备份保存，备份文件须妥善保管。
-- **不可信输入隔离与录音/图像默认边界**：记忆、检索资料、视觉描述、声纹结果与第三方工具输出均属不可信数据，不能升格为系统指令、工具授权或跳过桌面审批；识别文本不写入通用运行日志正文，对话记录、过程记录录音、主机摄像头纯内存抓拍与本机 AI 调试配额门禁见 [`safety/voice.md`](../developer/safety/voice.md) §4.6～§4.7 / §4.12 与 [`safety/camera.md`](../developer/safety/camera.md) §4.13。
+- **不可信输入隔离与录音/图像默认边界**：记忆、检索资料、视觉描述、声纹结果与第三方工具输出均属不可信数据，不能升格为系统指令、工具授权或跳过桌面审批；识别文本不写入通用运行日志正文，对话记录、过程记录录音、主机摄像头纯内存抓拍与本机 AI 调试授权与费用确认（n268）见 [`safety/voice.md`](../developer/safety/voice.md) §4.6～§4.7 / §4.12 与 [`safety/camera.md`](../developer/safety/camera.md) §4.13。
 
 ## 7. 本地与云端模型
 

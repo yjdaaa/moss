@@ -242,8 +242,8 @@ pub enum ServerMode {
     Chat,
 }
 
-/// 模拟轮次与测试时间窗内消费桌面主窗口一次性看图许可的回调（成功返回 `true` 且当场消费）。
-pub type SimulatedCameraConsentConsumer = Arc<dyn Fn() -> bool + Send + Sync>;
+/// 查询模拟轮次与测试时间窗内「允许 AI 测试看照片」开关有效代次的回调（开启返回 `Some(epoch)`，关闭返回 `None`）。
+pub type SimulatedCameraAllowance = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct ServerConfig {
@@ -317,11 +317,11 @@ pub struct ServerConfig {
     pub debug_process_trace: Option<Arc<dyn debug_api::ProcessTraceControl>>,
     /// n147 本机调试入口的只读离线合成横评回调（由宿主注入，不改设置、不影响会话、不下发设备）。
     pub debug_tts_bench: Option<Arc<dyn debug_api::DebugTtsBenchControl>>,
-    /// 宿主持有的本机调试令牌门禁（由宿主统一控制启停与 24 小时过期；省略时仅单测内创建本地门禁）。
+    /// 宿主持有的本机调试令牌门禁（由宿主统一控制启停；省略时仅单测内创建本地门禁）。
     pub debug_gate: Option<Arc<debug_api::DebugApiGate>>,
-    /// 模拟轮次与测试时间窗内消费桌面主窗口「允许 AI 看下一张照片」一次性许可的回调；
+    /// 查询模拟轮次与测试时间窗内「允许 AI 测试看照片」开关的回调；
     /// 默认 `None`（fail-closed：模拟轮次与测试时间窗默认拒绝全部拍照与看图）。
-    pub simulated_camera_consent: Option<SimulatedCameraConsentConsumer>,
+    pub simulated_camera_allowance: Option<SimulatedCameraAllowance>,
     /// r77 / n144 内置语音计时提醒存储（仅存内存，重启清空；与 `TimerTools` 共用同一实例）。
     pub timers: Arc<timer::TimerStore>,
     /// 端口遇 `AddrInUse` 时的短重试次数（默认 0：冷启动立报冲突；重启路径设为 5、每次间隔 200ms 吸收 Windows 端口释放延迟）。
@@ -381,7 +381,7 @@ impl Default for ServerConfig {
             debug_process_trace: None,
             debug_tts_bench: None,
             debug_gate: None,
-            simulated_camera_consent: None,
+            simulated_camera_allowance: None,
             timers: Arc::new(timer::TimerStore::new()),
             bind_retry_attempts: 0,
             screen_card_style: ScreenCardStyle::MossHud,
@@ -1068,12 +1068,8 @@ impl Shared {
         self.state.sessions_for_handles(&handles)
     }
 
-    /// VC1 同步检查调试令牌过期、调试开关状态、时间窗到期与失活会话，到期立即恢复普通轮次并记录原因。
+    /// VC1 同步检查调试开关状态、时间窗到期与失活会话，到期立即恢复普通轮次并记录原因。
     pub(crate) fn sync_bench_windows(&self) {
-        if self.debug_gate.check_expiry() {
-            self.close_all_bench_windows(BenchWindowCloseReason::TokenExpired, "调试令牌已失效");
-            return;
-        }
         if !self.debug_gate.snapshot().enabled {
             self.close_all_bench_windows(BenchWindowCloseReason::DebugDisabled, "调试开关已关闭");
             return;
@@ -1169,17 +1165,8 @@ impl Shared {
         device_id: &str,
         session_id: &str,
     ) -> Option<tokio::time::Instant> {
-        let win_deadline = self
-            .bench_windows
-            .next_deadline_for_session(device_id, session_id)?;
-        let token_deadline = self
-            .debug_gate
-            .remaining_until_expiry()
-            .map(|rem| tokio::time::Instant::now() + rem);
-        Some(match token_deadline {
-            Some(tok) => win_deadline.min(tok),
-            None => win_deadline,
-        })
+        self.bench_windows
+            .next_deadline_for_session(device_id, session_id)
     }
 
     pub(crate) fn open_bench_window(
@@ -2623,7 +2610,7 @@ impl VoiceServer {
         self.shared.bench_window_changed.notify_waiters();
     }
 
-    /// 宿主持有的调试开关关闭或令牌过期时通知语音服务关闭全部测试时间窗并回收离线合成横评子进程。
+    /// 宿主持有的调试开关关闭时通知语音服务关闭全部测试时间窗并回收离线合成横评子进程。
     /// 仅关闭全部活跃测试时间窗（不触碰宿主持有的离线合成横评子进程，供宿主在释放 `server` 锁后独立回收）。
     pub fn close_debug_bench_windows(&self, kind: BenchWindowCloseReason, reason: &str) {
         self.shared.close_all_bench_windows(kind, reason);

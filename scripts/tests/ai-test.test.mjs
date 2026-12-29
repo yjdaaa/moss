@@ -113,10 +113,8 @@ function sampleManifest(overrides = {}) {
   return {
     schema_version: 1,
     app_version: "0.9.0-test",
-    expires_at: "2026-12-26T12:00:00Z",
     voice_service_running: true,
     busy: { test_running: false, voice_turn_active: false, laser_job_active: false },
-    quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
     slots: [
       {
         slot: "draw_image",
@@ -126,7 +124,7 @@ function sampleManifest(overrides = {}) {
         model_id: "img-v1",
         protocol: "openai_compat",
         may_bill: "no",
-        reserve: 0,
+        max_requests: 0,
         available: true,
         unavailable_reason: null,
         next_step: null,
@@ -139,7 +137,7 @@ function sampleManifest(overrides = {}) {
         model_id: "llm-fast",
         protocol: "openai_compat",
         may_bill: "yes",
-        reserve: 1,
+        max_requests: 1,
         available: true,
         unavailable_reason: null,
         next_step: null,
@@ -152,7 +150,7 @@ function sampleManifest(overrides = {}) {
         model_id: "asr-v1",
         protocol: "openai_compat",
         may_bill: "yes",
-        reserve: 1,
+        max_requests: 1,
         available: true,
         unavailable_reason: null,
         next_step: null,
@@ -166,7 +164,7 @@ function sampleManifest(overrides = {}) {
         path: "/debug/v1/voice/chain-test",
         risk: "safe",
         may_bill: "yes",
-        reserve: 4,
+        max_requests: 4,
         available: true,
         unavailable_reason: null,
         next_step: null,
@@ -261,10 +259,6 @@ test("防过期：真机与付费项不在默认组合中，且拒绝 --all 与�
   for (const id of ["laser.readonly", "laser.dryrun", "voice.live", "voice.e2e", "voice.regression", "camera.capture"]) {
     const def = reg.tests.find((t) => t.id === id);
     assert.equal(def.real_device, true, `${id} 必须标记 real_device: true`);
-  }
-  for (const id of ["voice.live", "voice.e2e", "voice.regression"]) {
-    const def = reg.tests.find((t) => t.id === id);
-    assert.equal(def.quota_exempt, true, `${id} 必须标记 quota_exempt: true`);
   }
   assert.throws(() => parseAiTestArgs(["run"]), (err) => err.exitCode === 4);
   assert.throws(() => parseAiTestArgs(["run", "--all"]), (err) => err.exitCode === 4);
@@ -412,7 +406,6 @@ test("假服务：付费槽位缺 --accept-cost 时 0 次 POST 请求；draw_ima
           http_status: 200,
           warning: null,
           error: null,
-          quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
         }),
       );
       return;
@@ -482,7 +475,6 @@ test("假服务：单模型串行测速（并发=1）、cold 单列、440Hz 说�
           http_status: 200,
           warning: `leak test ${fakeApiKey} Bearer ${secretToken} 192.168.50.9 /dev/cu.usbserial-1420 COM9 ${homedir()}/secret.txt`,
           error: null,
-          quota: { unit: "upstream_requests", limit: 100, reserved: callNum, remaining: 100 - callNum },
         }),
       );
       return;
@@ -509,6 +501,17 @@ test("假服务：单模型串行测速（并发=1）、cold 单列、440Hz 说�
     const runMeta = JSON.parse(readFileSync(join(res.archiveDir, "run.json"), "utf8"));
     assert.equal(runMeta.schema_version, 1);
     assert.equal(runMeta.app_version, "0.9.0-test");
+    assert.deepEqual(runMeta.billable_requests, { kind: "actual", count: 3 });
+    assert.deepEqual(res.payload.billable_requests, runMeta.billable_requests);
+    assert.match(res.reportMd, /本次实际发出 3 次可能收费的请求/);
+    const next = await executeAiTest(
+      ["run", "ai.slot", "--slot", "voice_asr", "--count", "1", "--accept-cost", "--runtime-dir", rtDir],
+      { silent: true },
+    );
+    assert.equal(next.exitCode, 0);
+    assert.deepEqual(next.payload.billable_requests, { kind: "actual", count: 1 });
+    assert.match(next.reportMd, /本次实际发出 1 次可能收费的请求/);
+    assert.equal(callNum, 4);
     assert.ok(runMeta.git && "commit" in runMeta.git && "dirty" in runMeta.git);
     assert.equal(runMeta.platform, process.platform);
     assert.equal(runMeta.status, "passed");
@@ -557,7 +560,7 @@ test("假服务：401 立即停止不重试、409 忙只重试一次、中途断
     }
     if (rec.path === "/debug/v1/ai/slots/voice_llm/test") {
       postCount += 1;
-      if (mode === "auth401") {
+      if (mode.startsWith("auth")) {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
@@ -569,10 +572,9 @@ test("假服务：401 立即停止不重试、409 忙只重试一次、中途断
             protocol: "openai_compat",
             elapsed_ms: 45,
             stages: null,
-            http_status: 401,
+            http_status: Number(mode.slice(4)),
             warning: null,
-            error: { code: "invalid_api_key", category: "authentication", message: "bad key" },
-            quota: { unit: "upstream_requests", limit: 100, reserved: 1, remaining: 99 },
+            error: { code: "denied", category: mode === "auth401" ? "authentication" : "unknown", message: "denied" },
           }),
         );
         return;
@@ -597,7 +599,6 @@ test("假服务：401 立即停止不重试、409 忙只重试一次、中途断
             http_status: 200,
             warning: null,
             error: null,
-            quota: { unit: "upstream_requests", limit: 100, reserved: 1, remaining: 99 },
           }),
         );
         return;
@@ -623,12 +624,24 @@ test("假服务：401 立即停止不重试、409 忙只重试一次、中途断
     postCount = 0;
     mode = "auth401";
     const r401 = await executeAiTest(
-      ["run", "ai.slot", "--slot", "voice_llm", "--count", "3", "--accept-cost", "--runtime-dir", rtDir],
+      ["run", "ai.slot", "--slot", "voice_llm", "--count", "101", "--accept-cost", "--runtime-dir", rtDir],
       { silent: true, busyRetryDelayMs: 10 },
     );
     assert.equal(r401.exitCode, 1);
     assert.equal(postCount, 1, "401 后必须立即停止余下样本");
     assert.ok(r401.payload.diagnosis.some((d) => d.owner === "account_config"));
+
+    for (const status of [402, 403, 429]) {
+      postCount = 0;
+      mode = `auth${status}`;
+      const rejected = await executeAiTest(
+        ["run", "ai.slot", "--slot", "voice_llm", "--count", "3", "--accept-cost", "--runtime-dir", rtDir],
+        { silent: true },
+      );
+      assert.equal(rejected.exitCode, 1);
+      assert.equal(postCount, 1);
+      assert.match(rejected.reportMd, /本次最多可能发出 1 次可能收费的请求/);
+    }
 
     // 2. 409 忙等一次再试一次成功
     postCount = 0;
@@ -669,7 +682,7 @@ test("假服务：401 立即停止不重试、409 忙只重试一次、中途断
   }
 });
 
-test("假服务：429 配额用尽立即停止不重试、指定模型不存在绝不顶替、list 合并运行时 manifest", async () => {
+test("假服务：旧版桌面 429立即停止不重试、指定模型不存在绝不顶替、list 合并运行时 manifest", async () => {
   const rtDir = makeTempDir("moss-fake-quota-");
   let postCount = 0;
 
@@ -685,7 +698,7 @@ test("假服务：429 配额用尽立即停止不重试、指定模型不存在�
         JSON.stringify({
           slot: rec.query.slot,
           models: [
-            { provider_id: "p_llm", provider_name: "假对话供应商", model_id: "llm-fast", protocol: "openai_compat", may_bill: "yes", reserve: 1 },
+            { provider_id: "p_llm", provider_name: "假对话供应商", model_id: "llm-fast", protocol: "openai_compat", may_bill: "yes", max_requests: 1 },
           ],
         }),
       );
@@ -694,7 +707,7 @@ test("假服务：429 配额用尽立即停止不重试、指定模型不存在�
     if (rec.path === "/debug/v1/ai/slots/voice_llm/test") {
       postCount += 1;
       res.writeHead(429, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "quota_exhausted", message: "24小时配额已用尽", next_step: "明天再试", retryable: false }));
+      res.end(JSON.stringify({ error: "quota_exhausted", message: "旧版拒绝请求", next_step: "明天再试", retryable: false }));
       return;
     }
     res.writeHead(404);
@@ -709,7 +722,7 @@ test("假服务：429 配额用尽立即停止不重试、指定模型不存在�
     assert.equal(listRes.exitCode, 0);
     assert.equal(listRes.payload.manifest_connected, true);
     assert.equal(listRes.payload.app_version, "0.9.0-test");
-    assert.equal(listRes.payload.quota.remaining, 100);
+    assert.equal("quota" in listRes.payload, false);
     assert.equal(listRes.payload.slots.length, 3);
 
     // 指定不存在模型 -> 0 次 POST，绝不用默认绑定模型顶替
@@ -729,7 +742,8 @@ test("假服务：429 配额用尽立即停止不重试、指定模型不存在�
       { silent: true },
     );
     assert.equal(quotaOut.exitCode, 3);
-    assert.equal(postCount, 1, "配额用尽必须立即停止，不重试");
+    assert.match(quotaOut.payload.not_tested[0].next_step, /更新 MOSS/);
+    assert.equal(postCount, 1, "旧版 429 必须立即停止，不重试");
   } finally {
     await server.close();
     rmSync(rtDir, { recursive: true, force: true });
@@ -768,7 +782,6 @@ test("假服务：ai.chain 优先选本机真人录音、无录音醒目标明�
           ],
           recognized_chars: 8,
           reply_chars: 12,
-          quota: { unit: "upstream_requests", limit: 100, reserved: 4, remaining: 96 },
         }),
       );
       return;
@@ -1028,14 +1041,14 @@ test("子脚本费用门禁：voice.asr --models cloud 与 voice.live / voice.e2
       { silent: true },
     );
     assert.equal(liveNoConsent.exitCode, 3);
-    assert.match(liveNoConsent.payload.not_tested[0].reason, /不受 24 小时 100 次调试配额限制/);
+    assert.match(liveNoConsent.payload.not_tested[0].reason, /可能产生云端费用/);
 
     const e2eNoConsent = await executeAiTest(
       ["run", "voice.e2e", "--runtime-dir", rtDir],
       { silent: true },
     );
     assert.equal(e2eNoConsent.exitCode, 3);
-    assert.match(e2eNoConsent.payload.not_tested[0].reason, /不受 24 小时 100 次调试配额限制/);
+    assert.match(e2eNoConsent.payload.not_tested[0].reason, /可能产生云端费用/);
   } finally {
     rmSync(rtDir, { recursive: true, force: true });
   }
@@ -1254,7 +1267,6 @@ test("续修 #2：first_token_ms 不造假，headers_ms/first_reasoning_ms/first
           http_status: 200,
           warning: null,
           error: null,
-          quota: { unit: "upstream_requests", limit: 100, reserved: 1, remaining: 99 },
         }),
       );
       return;
@@ -1278,7 +1290,6 @@ test("续修 #2：first_token_ms 不造假，headers_ms/first_reasoning_ms/first
           ],
           recognized_chars: 6,
           reply_chars: 10,
-          quota: { unit: "upstream_requests", limit: 100, reserved: 4, remaining: 96 },
         }),
       );
       return;
@@ -1350,7 +1361,6 @@ test("续修 #3：整链 fallback=true（备用合成顶替）不算主链通过
           ],
           recognized_chars: 5,
           reply_chars: 8,
-          quota: { unit: "upstream_requests", limit: 100, reserved: 4, remaining: 96 },
         }),
       );
       return;
@@ -1393,7 +1403,7 @@ test("续修 #4：未知模型名写“未知”不写死默认名，local_gatew
                 model_id: "qwen3:8b",
                 protocol: "local_gateway",
                 may_bill: "no",
-                reserve: 0,
+                max_requests: 0,
                 available: true,
                 unavailable_reason: null,
                 next_step: null,
@@ -1419,7 +1429,6 @@ test("续修 #4：未知模型名写“未知”不写死默认名，local_gatew
           http_status: 200,
           warning: null,
           error: null,
-          quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
         }),
       );
       return;
@@ -1523,7 +1532,6 @@ test("续修 #6：ai.chain 不要求 voice_service_running，只看 manifest ava
           ],
           recognized_chars: 4,
           reply_chars: 6,
-          quota: { unit: "upstream_requests", limit: 100, reserved: 4, remaining: 96 },
         }),
       );
       return;
@@ -1546,13 +1554,12 @@ test("续修 #6：ai.chain 不要求 voice_service_running，只看 manifest ava
   }
 });
 
-test("续修 #7：409 laser_job_active 直接停止不重试；配额用尽提示重开开关；整链默认超时 200 秒", async () => {
+test("续修 #7：409 laser_job_active 直接停止不重试；整链默认超时 200 秒", async () => {
   const runnersMod = await import("../ai-test/runners.mjs");
   assert.equal(runnersMod.DEFAULT_CHAIN_TIMEOUT_MS, 200_000, "整链默认客户端超时应为 200 秒（大于后端 180 秒上限）");
 
   const rtDir = makeTempDir("moss-laser-busy-");
   let postCount = 0;
-  let remainingQuota = 100;
 
   const server = await startFakeDebugServer((rec, _req, res) => {
     if (rec.path === "/debug/v1/manifest") {
@@ -1560,7 +1567,6 @@ test("续修 #7：409 laser_job_active 直接停止不重试；配额用尽提�
       res.end(
         JSON.stringify(
           sampleManifest({
-            quota: { unit: "upstream_requests", limit: 100, reserved: 100 - remainingQuota, remaining: remainingQuota },
           }),
         ),
       );
@@ -1584,15 +1590,6 @@ test("续修 #7：409 laser_job_active 直接停止不重试；配额用尽提�
     );
     assert.equal(busyRes.exitCode, 3);
     assert.equal(postCount, 1, "409 laser_job_active 必须直接停止，绝不重试");
-
-    remainingQuota = 0;
-    const quotaRes = await executeAiTest(
-      ["run", "ai.slot", "--slot", "voice_llm", "--count", "1", "--accept-cost", "--runtime-dir", rtDir],
-      { silent: true },
-    );
-    assert.equal(quotaRes.exitCode, 3);
-    assert.doesNotMatch(quotaRes.payload.not_tested[0].next_step, /等待 24 小时配额重置/);
-    assert.match(quotaRes.payload.not_tested[0].next_step, /重新打开开关/);
   } finally {
     await server.close();
     rmSync(rtDir, { recursive: true, force: true });
@@ -1860,7 +1857,7 @@ test("契约例外与 voice.live 说明：jev 未绑定返回 not_run 放行并�
     manifestOverrides: {
       slots: [
         ...sampleManifest().slots,
-        { slot: "voice_jev", bound: false, provider_id: null, provider_name: null, model_id: null, protocol: null, may_bill: "no", reserve: 0, available: false, unavailable_reason: "未绑定", next_step: null },
+        { slot: "voice_jev", bound: false, provider_id: null, provider_name: null, model_id: null, protocol: null, may_bill: "no", max_requests: 0, available: false, unavailable_reason: "未绑定", next_step: null },
       ],
     },
   });
@@ -1887,8 +1884,8 @@ function sensesManifestFixture(sensesOverrides = {}) {
         ready: true,
         usb: { enabled: true, bound: true, permission: "authorized", connected_external: true, builtin_blocked: false, ready: true, reason: null },
         lan: { enabled: false, configured: false, ready: false, reason: "局域网摄像头未开启授权" },
-        view_grant: { granted: true, expires_at: 1_900_000_300, ttl_secs: 300 },
-        vision: { ready: true, source_kind: "cloud", model_id: "vl-1", may_bill: "yes", reserve: 1, reason: null },
+        camera_view_enabled: true,
+        vision: { ready: true, source_kind: "cloud", model_id: "vl-1", may_bill: "yes", max_requests: 1, reason: null },
         unavailable_reason: null,
         next_step: null,
       },
@@ -1908,7 +1905,7 @@ function sensesManifestFixture(sensesOverrides = {}) {
         ready: true,
         formal_retrieval_enabled: false,
         formal_extraction_enabled: false,
-        extract_llm: { ready: true, model_id: "llm-fast", may_bill: "yes", reserve: 1, reason: null },
+        extract_llm: { ready: true, model_id: "llm-fast", may_bill: "yes", max_requests: 1, reason: null },
       },
       ...sensesOverrides,
     },
@@ -1927,8 +1924,8 @@ test("感知测试 #1：doctor 根据 manifest.senses 说出摄像头/声纹具�
               ready: false,
               usb: { enabled: true, bound: true, permission: "not_determined", connected_external: false, builtin_blocked: false, ready: false, reason: "系统尚未授予 MOSS 摄像头权限" },
               lan: { enabled: false, configured: false, ready: false, reason: "局域网未开" },
-              view_grant: { granted: false, expires_at: null, ttl_secs: 300 },
-              vision: { ready: false, source_kind: "unconfigured", model_id: null, may_bill: "no", reserve: 0, reason: "未配置看图模型" },
+              camera_view_enabled: false,
+              vision: { ready: false, source_kind: "unconfigured", model_id: null, may_bill: "no", max_requests: 0, reason: "未配置看图模型" },
               unavailable_reason: "系统尚未授予 MOSS 摄像头权限（绝不弹窗）",
               next_step: "请在桌面摄像头页完成系统授权。",
             },
@@ -2003,68 +2000,37 @@ test("感知测试 #2：camera.capture 归档绝不保存图片，--describe 收
   const secretImgB64 = photo.toString("base64");
   let override = {};
   let mode = "ok_with_image";
+  let cameraViewOn = true;
   let postHits = 0;
 
   const server = await startFakeDebugServer((rec, _req, res) => {
     if (rec.path === "/debug/v1/manifest") {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(sensesManifestFixture()));
+      const base = sensesManifestFixture();
+      res.end(JSON.stringify(sensesManifestFixture({ camera: { ...base.senses.camera, camera_view_enabled: cameraViewOn } })));
       return;
     }
     if (rec.path === "/debug/v1/camera/capture") {
       postHits += 1;
       res.writeHead(200, { "Content-Type": "application/json" });
       if (mode === "ok_with_image") {
-        res.end(
-          JSON.stringify({
-            ok: true,
-            source: "usb",
-            device_name: "USB Cam",
-            width: 16,
-            height: 16,
-            bytes: photo.length,
-            capture_ms: 88,
-            quality: { ok: true, status: "ok", mean_luma: 120.5, luma_stddev: 40.2, dark_pixel_ratio: 0.02, sharpness_laplacian_var: 150.0, reason: null, warning: null },
-            image: { mime: "image/jpeg", base64: secretImgB64 },
-            vision: null,
-            consent_consumed: true,
-            ...override,
-            quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
-          }),
-        );
+        res.end(JSON.stringify({
+          ok: true, source: "usb", device_name: "USB Cam", width: 16, height: 16, bytes: photo.length, capture_ms: 88,
+          quality: { ok: true, status: "ok", mean_luma: 120.5, luma_stddev: 40.2, dark_pixel_ratio: 0.02, sharpness_laplacian_var: 150.0, reason: null, warning: null },
+          image: { mime: "image/jpeg", base64: secretImgB64 }, vision: null, camera_view_allowed: true, ...override,
+        }));
       } else if (mode === "dark_fail") {
-        res.end(
-          JSON.stringify({
-            ok: false,
-            source: "usb",
-            device_name: "USB Cam",
-            width: 640,
-            height: 480,
-            bytes: 4000,
-            capture_ms: 60,
-            quality: { ok: false, status: "too_dark", mean_luma: 2.0, luma_stddev: 0.1, dark_pixel_ratio: 1.0, sharpness_laplacian_var: 0.0, reason: "画面近乎全黑", warning: null },
-            image: null,
-            vision: null,
-            consent_consumed: false,
-            quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
-          }),
-        );
+        res.end(JSON.stringify({
+          ok: false, source: "usb", device_name: "USB Cam", width: 640, height: 480, bytes: 4000, capture_ms: 60,
+          quality: { ok: false, status: "too_dark", mean_luma: 2.0, luma_stddev: 0.1, dark_pixel_ratio: 1.0, sharpness_laplacian_var: 0.0, reason: "画面近乎全黑", warning: null },
+          image: null, vision: null, camera_view_allowed: false,
+        }));
       } else if (mode === "contract_bad") {
-        res.end(
-          JSON.stringify({
-            ok: true,
-            source: "usb",
-            device_name: "USB Cam",
-            width: 640,
-            height: 480,
-            bytes: 4000,
-            capture_ms: 60,
-            quality: { ok: false, status: "too_dark", mean_luma: 2.0, luma_stddev: 0.1, dark_pixel_ratio: 1.0, sharpness_laplacian_var: 0.0, reason: "全黑", warning: null },
-            image: null,
-            vision: null,
-            consent_consumed: false,
-          }),
-        );
+        res.end(JSON.stringify({
+          ok: true, source: "usb", device_name: "USB Cam", width: 640, height: 480, bytes: 4000, capture_ms: 60,
+          quality: { ok: false, status: "too_dark", mean_luma: 2.0, luma_stddev: 0.1, dark_pixel_ratio: 1.0, sharpness_laplacian_var: 0.0, reason: "全黑", warning: null },
+          image: null, vision: null, camera_view_allowed: false,
+        }));
       }
       return;
     }
@@ -2074,6 +2040,14 @@ test("感知测试 #2：camera.capture 归档绝不保存图片，--describe 收
 
   try {
     writeFakeDebugRuntime(rtDir, server.port);
+    // 0. 看照片开关关闭时 --include-image -> 0 请求，退出 3 并提示去打开开关
+    cameraViewOn = false;
+    const viewOff = await executeAiTest(["run", "camera.capture", "--include-image", "--runtime-dir", rtDir], { silent: true });
+    assert.equal(viewOff.exitCode, 3);
+    assert.match(viewOff.reportMd, /允许 AI 测试看照片/);
+    assert.equal(postHits, 0);
+    cameraViewOn = true;
+
     // 1. --describe 缺 --accept-cost -> 0 请求，退出 3
     const noCost = await executeAiTest(["run", "camera.capture", "--describe", "--runtime-dir", rtDir], { silent: true });
     assert.equal(noCost.exitCode, 3);
@@ -2090,7 +2064,7 @@ test("感知测试 #2：camera.capture 归档绝不保存图片，--describe 收
 
     for (const [label, patch] of [
       ["缺图", { image: null }],
-      ["未消费许可", { consent_consumed: false }],
+      ["未开启看照片开关", { camera_view_allowed: false }],
       ["类型错误", { image: { mime: "image/png", base64: secretImgB64 } }],
       ["空内容", { image: { mime: "image/jpeg", base64: "" } }],
       ["非规范 Base64", { image: { mime: "image/jpeg", base64: secretImgB64 + "!" } }],
@@ -2153,7 +2127,6 @@ test("感知测试 #3：voice.speaker 旧标定结果不得算本次实测通过
             note: "这是上次标定保存的结果，不是这次实测",
             next_step: "在桌面为每人各录满 3 段测试音",
             elapsed_ms: 3,
-            quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
           }),
         );
       } else {
@@ -2169,7 +2142,6 @@ test("感知测试 #3：voice.speaker 旧标定结果不得算本次实测通过
             report: { threshold: 0.62, margin: 0.05, people: 2, genuine_trials: 6, genuine_accepted: 6, impostor_trials: 6, false_accepts: 0, max_impostor_score: 0.35 },
             reason: null,
             elapsed_ms: 4,
-            quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
           }),
         );
       }
@@ -2227,7 +2199,6 @@ test("感知测试 #4：voice.memory 隔离验证与 --extract 费用门禁及�
             ...(withExtract ? [{ key: "extract", ok: true, elapsed_ms: 15, test_input_marked: true, extracted_count: 1, recalled: true, isolated: true }] : []),
           ],
           extract: withExtract ? { attempted: true, ok: true, test_input_marked: true, model_id: "llm-fast", extracted_count: 1, recalled: true, isolated: true } : null,
-          quota: { unit: "upstream_requests", limit: 100, reserved: withExtract ? 1 : 0, remaining: withExtract ? 99 : 100 },
         }),
       );
       return;
@@ -2291,7 +2262,6 @@ test("感知测试 #5（M1）：voice.memory 返回 ok:false 且 temp_db_cleaned
             { key: "delete_and_forget", ok: true, elapsed_ms: 5 },
           ],
           extract: null,
-          quota: { unit: "upstream_requests", limit: 100, reserved: 0, remaining: 100 },
         }),
       );
       return;
@@ -2424,12 +2394,10 @@ test("voice.asr 云端识别走本机调试入口：预估次数拦截、--limit
   }
 
   let transcribeHits = 0;
-  let quotaRemaining = 4;
   let asrBound = true;
   const server = await startFakeDebugServer((rec, _req, res) => {
     if (rec.path === "/debug/v1/manifest") {
       const m = sampleManifest({
-        quota: { unit: "upstream_requests", limit: 100, reserved: 100 - quotaRemaining, remaining: quotaRemaining },
         slots: [
           {
             slot: "voice_asr",
@@ -2439,7 +2407,7 @@ test("voice.asr 云端识别走本机调试入口：预估次数拦截、--limit
             model_id: asrBound ? "asr-v1" : null,
             protocol: asrBound ? "openai_compat" : null,
             may_bill: asrBound ? "yes" : "unknown",
-            reserve: 1,
+            max_requests: 1,
             available: asrBound,
             unavailable_reason: asrBound ? null : "云端语音识别槽（voice_asr）尚未绑定模型",
           },
@@ -2452,7 +2420,7 @@ test("voice.asr 云端识别走本机调试入口：预估次数拦截、--limit
             path: "/debug/v1/asr/transcribe",
             risk: "safe",
             may_bill: asrBound ? "yes" : "unknown",
-            reserve: 1,
+            max_requests: 1,
             available: asrBound,
             unavailable_reason: asrBound ? null : "云端语音识别槽（voice_asr）尚未绑定模型",
           },
@@ -2464,7 +2432,6 @@ test("voice.asr 云端识别走本机调试入口：预估次数拦截、--limit
     }
     if (rec.path === "/debug/v1/asr/transcribe") {
       transcribeHits += 1;
-      quotaRemaining = Math.max(0, quotaRemaining - 1);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
@@ -2477,7 +2444,6 @@ test("voice.asr 云端识别走本机调试入口：预估次数拦截、--limit
           protocol: "openai_compat",
           source: "cloud",
           http_status: 200,
-          quota: { unit: "upstream_requests", limit: 100, reserved: 100 - quotaRemaining, remaining: quotaRemaining },
         }),
       );
       return;
@@ -2489,15 +2455,6 @@ test("voice.asr 云端识别走本机调试入口：预估次数拦截、--limit
   try {
     writeFakeDebugRuntime(rtDir, server.port);
 
-    // 2a. 3 条 × 3 档默认噪声 = 9 次 > 剩余 4 次 -> 退出 3 不开跑，写清两个数（9 和 4）
-    const overQuota = await executeAiTest(
-      ["run", "voice.asr", "--models", "cloud", "--accept-cost", "--runtime-dir", rtDir],
-      { silent: true },
-    );
-    assert.equal(overQuota.exitCode, 3);
-    assert.equal(transcribeHits, 0);
-    assert.match(overQuota.payload.not_tested[0].reason, /9/);
-    assert.match(overQuota.payload.not_tested[0].reason, /4/);
 
     // 2b. 同时点名已装本地模型 + 未配置云端 -> 退出 3（绝不因只跑了本地就判通过），写明 cloud 未配置
     const installedDir = join(rtDir, "models", "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17");
@@ -2512,7 +2469,7 @@ test("voice.asr 云端识别走本机调试入口：预估次数拦截、--limit
     assert.match(mixedMissing.payload.not_tested[0].reason, /cloud|voice_asr|云端/);
     assert.equal(transcribeHits, 0);
 
-    // 2c. 恢复绑定 + --limit 2 --noise-levels 0（2 次 <= 剩余 4 次）-> 全链路跑通返回 0
+    // 2c. 恢复绑定 + --limit 2 --noise-levels 0-> 全链路跑通返回 0
     asrBound = true;
     const okRun = await executeAiTest(
       ["run", "voice.asr", "--models", "cloud", "--noise-levels", "0", "--limit", "2", "--accept-cost", "--runtime-dir", rtDir],
@@ -2520,6 +2477,7 @@ test("voice.asr 云端识别走本机调试入口：预估次数拦截、--limit
     );
     assert.equal(okRun.exitCode, 0, JSON.stringify(okRun.payload));
     assert.equal(transcribeHits, 2);
+    assert.deepEqual(okRun.payload.billable_requests, { kind: "actual", count: 2 });
     assert.equal(okRun.payload.results[0].evidence, "cloud_real");
   } finally {
     delete process.env.MOSS_VOICE_LOCAL_EXE;

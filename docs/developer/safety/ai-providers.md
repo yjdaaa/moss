@@ -50,7 +50,7 @@
 - **地址改过要重新确认（n249 / r133）**：供应商换到别的源站后，只有「使用这个模型」能让槽位认下新地址；改音色、出图方式、改图模型或备用模型时发现地址已变，前端不发请求并提示先确认（后端同样拒绝旧范围）。备用供应商的地址变了，原来的出网许可不沿用，要单独点「重新确认备用」，换主模型时清掉备用并说明。回归测试：`frontend/tests/ai-source-switch.browser.mjs`、`frontend/tests/aiProviders.test.mjs`。
 - **桌面独占、零留痕与画板防静默漂移（断言 A06）**：
   - 全部 `/api/ai/providers*` 与 `/api/ai/slots*` 路由仅放行 `CallerContext::Desktop` 且在鉴权前按前缀整条排除 `ProcessTrace`；
-  - 本机 AI 调试入口（§4.6）绝不经 `dispatch_json(..., Desktop)` 借用桌面身份调用通用路由，而是仅经 `ApiService::run_trusted_ai_slot_test` 窄进程内方法执行单槽测速（只接收 `slot`、`provider_id`、`model_id` 与取消信号，并由宿主先过令牌、配额、互斥与激光忙碌门禁），对外 HTTP `/api/ai/providers*` 与 `/api/ai/slots*` 仍只认 `CallerContext::Desktop`（`ai_providers_and_slots_http_routes_remain_desktop_only` 守卫）；
+  - 本机 AI 调试入口（§4.6）绝不经 `dispatch_json(..., Desktop)` 借用桌面身份调用通用路由，而是仅经 `ApiService::run_trusted_ai_slot_test` 窄进程内方法执行单槽测速（只接收 `slot`、`provider_id`、`model_id` 与取消信号，并由宿主先过令牌、费用确认、互斥与激光忙碌门禁），对外 HTTP `/api/ai/providers*` 与 `/api/ai/slots*` 仍只认 `CallerContext::Desktop`（`ai_providers_and_slots_http_routes_remain_desktop_only` 守卫）；
   - 画板 `draw_text` 停用或失效时禁止穿透至付费改图；`RegistryRef` 改图强制校验 `expected_target`（漂移 409 且 0 次上传，前端刷新重弹确认）；Jev 状态不返回密钥或掩码。
   - 旧 `POST /api/jev/reveal` 已于 2026-12-20 整体下线；供应商密钥的查看入口见上文“查看完整密钥只走一个桌面接口”，其他密钥仍只进不出。
   - **脱敏 `key_hint` 例外（2026-12-22 用户确认，n242 / r123）**：为支持原地换密钥辨识当前账号，`RegistryProviderView` 仅在桌面独占的 `/api/ai/providers*` 响应中返回后端实时计算的只读脱敏摘要 `key_hint`（绝不返回明文；长度 `<12` 字符恒返 `••••`，已知前缀白名单最长 ≤6 字符且强制 `head_len + 4 <= len / 2`、超半长退化只露末 4 位，豆包旧版 `APPID:Token` 绝不暴露开头数字 APPID；`GET /api/ai/readiness` 不包含 `key_hint`；读取 `app_secrets` 异常继续 fail-closed 向上传播）。

@@ -363,7 +363,7 @@ fn camera_capture_detects_dark_and_uniform_frames_and_returns_metrics_without_im
             > 50.0
     );
     assert!(ok_res["image"].is_null(), "默认绝不回传图片");
-    assert_eq!(ok_res["consent_consumed"], false);
+    assert_eq!(ok_res["camera_view_allowed"], false);
 
     // 确认运行目录未落盘任何摄像头照片文件
     for entry in walk_files(temp.path()) {
@@ -376,8 +376,7 @@ fn camera_capture_detects_dark_and_uniform_frames_and_returns_metrics_without_im
 }
 
 #[test]
-fn camera_view_grant_is_required_single_use_expires_revokes_on_disable_and_non_refundable_on_failure()
- {
+fn camera_view_switch_allows_multiple_captures_rejects_when_off_and_links_to_debug_switch() {
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
@@ -421,10 +420,17 @@ fn camera_view_grant_is_required_single_use_expires_revokes_on_disable_and_non_r
         lan_snapshot: None,
     });
 
+    // 0. 调试开关关闭时不能打开看照片开关
+    let err_when_debug_off = builtin
+        .local_save(&json!({"debug_camera_view_enabled": true}))
+        .unwrap_err();
+    assert_eq!(err_when_debug_off.code, "debug_inject_disabled");
+    assert!(!builtin.settings().builtin_local.debug_camera_view_enabled);
+
     let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
     let client = blocking_client();
 
-    // 1. 无许可请求 include_image / describe 一律 403 且绝不拍照
+    // 1. 默认关闭：请求 include_image / describe 一律 403 且 0 抓拍
     for payload in [
         json!({"include_image": true}),
         json!({"describe": true, "accept_cost": true}),
@@ -436,14 +442,18 @@ fn camera_view_grant_is_required_single_use_expires_revokes_on_disable_and_non_r
             .send()
             .unwrap();
         assert_eq!(r.status(), 403);
-        assert_eq!(
-            r.json::<Value>().unwrap()["error"],
-            "camera_view_consent_required"
+        let body: Value = r.json().unwrap();
+        assert_eq!(body["error"], "camera_view_consent_required");
+        assert!(
+            body["next_step"]
+                .as_str()
+                .unwrap()
+                .contains("允许 AI 测试看照片")
         );
     }
-    assert_eq!(capture_calls.load(Ordering::SeqCst), 0, "无许可时绝不拍照");
+    assert_eq!(capture_calls.load(Ordering::SeqCst), 0, "关开关时绝不拍照");
 
-    // HTTP 调试入口绝不存在可自签许可的路径
+    // HTTP 调试入口绝不存在可自开开关的路径
     let no_grant_route = client
         .post(format!("{base}/debug/v1/camera/grant"))
         .header("Authorization", format!("Bearer {token}"))
@@ -452,40 +462,28 @@ fn camera_view_grant_is_required_single_use_expires_revokes_on_disable_and_non_r
         .unwrap();
     assert_eq!(no_grant_route.status(), 404);
 
-    // 2. 桌面主窗口签发许可 -> 用一次成功拿图，第二次立刻失效且不拍照
-    let st_granted = builtin.grant_debug_camera_view().unwrap();
-    assert_eq!(
-        st_granted["debug_inject"]["camera_view_grant"]["granted"],
-        true
-    );
-    let first = client
-        .post(format!("{base}/debug/v1/camera/capture"))
-        .header("Authorization", format!("Bearer {token}"))
-        .json(&json!({"include_image": true}))
-        .send()
+    // 2. 桌面主窗口打开长期开关 -> 连续多次拿图均放行，失败后仍保持开启可重拍
+    let st_on = builtin
+        .local_save(&json!({"debug_camera_view_enabled": true}))
         .unwrap();
-    assert_eq!(first.status(), 200);
-    let first_json: Value = first.json().unwrap();
-    assert_eq!(first_json["ok"], true);
-    assert_eq!(first_json["consent_consumed"], true);
-    assert!(first_json["image"]["base64"].as_str().unwrap().len() > 50);
-    assert_eq!(capture_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(st_on["debug_inject"]["camera_view_enabled"], true);
+    assert!(st_on["debug_inject"].get("camera_view_grant").is_none());
+    for expected_calls in 1..=3 {
+        let resp = client
+            .post(format!("{base}/debug/v1/camera/capture"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({"include_image": true}))
+            .send()
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let body: Value = resp.json().unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["camera_view_allowed"], true);
+        assert!(body["image"]["base64"].as_str().unwrap().len() > 50);
+        assert_eq!(capture_calls.load(Ordering::SeqCst), expected_calls);
+    }
 
-    let second = client
-        .post(format!("{base}/debug/v1/camera/capture"))
-        .header("Authorization", format!("Bearer {token}"))
-        .json(&json!({"include_image": true}))
-        .send()
-        .unwrap();
-    assert_eq!(second.status(), 403);
-    assert_eq!(
-        capture_calls.load(Ordering::SeqCst),
-        1,
-        "用完一次后第二次绝不拍照"
-    );
-
-    // 3. 许可先消费再拍摄：抓拍失败也不退许可
-    builtin.grant_debug_camera_view().unwrap();
+    // 抓拍失败不会关闭长期开关，故障排除后可直接再拍
     fail_capture.store(true, Ordering::Release);
     let failed_cap = client
         .post(format!("{base}/debug/v1/camera/capture"))
@@ -494,7 +492,7 @@ fn camera_view_grant_is_required_single_use_expires_revokes_on_disable_and_non_r
         .send()
         .unwrap();
     assert_eq!(failed_cap.status(), 409);
-    assert_eq!(capture_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(capture_calls.load(Ordering::SeqCst), 4);
     fail_capture.store(false, Ordering::Release);
     let after_fail = client
         .post(format!("{base}/debug/v1/camera/capture"))
@@ -502,36 +500,33 @@ fn camera_view_grant_is_required_single_use_expires_revokes_on_disable_and_non_r
         .json(&json!({"include_image": true}))
         .send()
         .unwrap();
-    assert_eq!(after_fail.status(), 403, "抓拍失败后许可不得退还");
-    assert_eq!(capture_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(after_fail.status(), 200, "长期开关打开时失败后无需重新授权");
+    assert_eq!(capture_calls.load(Ordering::SeqCst), 5);
 
-    // 4. 5 分钟到期立即作废
-    builtin.grant_debug_camera_view().unwrap();
-    if let Ok(mut slot) = builtin.debug_camera_view_grant.lock()
-        && let Some(g) = slot.as_mut()
-    {
-        g.expires_at = 1;
-    }
-    let expired = client
+    // 3. 手动关闭看照片开关 -> 立即 403 且 0 抓拍
+    builtin
+        .local_save(&json!({"debug_camera_view_enabled": false}))
+        .unwrap();
+    let after_off = client
         .post(format!("{base}/debug/v1/camera/capture"))
         .header("Authorization", format!("Bearer {token}"))
         .json(&json!({"include_image": true}))
         .send()
         .unwrap();
-    assert_eq!(expired.status(), 403);
-    assert_eq!(capture_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(after_off.status(), 403);
+    assert_eq!(capture_calls.load(Ordering::SeqCst), 5);
 
-    // 5. 关闭调试开关即作废（重开后也不复活）
-    builtin.grant_debug_camera_view().unwrap();
+    // 4. 关闭调试开关会连带持久化关闭看照片开关（重开调试开关后看照片仍为关）
+    builtin
+        .local_save(&json!({"debug_camera_view_enabled": true}))
+        .unwrap();
     builtin
         .local_save(&json!({"debug_text_inject_enabled": false}))
         .unwrap();
-    assert_eq!(
-        builtin.debug_camera_view_grant_status()["granted"],
-        false,
-        "关开关后许可必须立即清除"
-    );
+    assert!(!builtin.is_debug_camera_view_enabled());
+    assert!(!builtin.settings().builtin_local.debug_camera_view_enabled);
     let (base2, token2) = enable_debug_and_get_base(&builtin, temp.path());
+    assert!(!builtin.is_debug_camera_view_enabled());
     let after_reopen = client
         .post(format!("{base2}/debug/v1/camera/capture"))
         .header("Authorization", format!("Bearer {token2}"))
@@ -539,12 +534,13 @@ fn camera_view_grant_is_required_single_use_expires_revokes_on_disable_and_non_r
         .send()
         .unwrap();
     assert_eq!(after_reopen.status(), 403);
+    assert_eq!(capture_calls.load(Ordering::SeqCst), 5);
 
     builtin.shutdown();
 }
 
 #[test]
-fn camera_describe_enforces_accept_cost_quota_no_retry_local_free_and_cancel_on_disable() {
+fn camera_describe_enforces_accept_cost_no_retry_local_free_and_cancel_on_disable() {
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
@@ -604,8 +600,10 @@ fn camera_describe_enforces_accept_cost_quota_no_retry_local_free_and_cancel_on_
     let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
     let client = blocking_client();
 
-    // 1. 缺 accept_cost -> 403 cost_not_accepted（0 拍照、0 消耗许可、0 预扣、0 外发）
-    builtin.grant_debug_camera_view().unwrap();
+    // 1. 缺 accept_cost -> 403 cost_not_accepted（0 拍照、0 外发）
+    builtin
+        .local_save(&json!({"debug_camera_view_enabled": true}))
+        .unwrap();
     let no_cost = client
         .post(format!("{base}/debug/v1/camera/capture"))
         .header("Authorization", format!("Bearer {token}"))
@@ -619,13 +617,12 @@ fn camera_describe_enforces_accept_cost_quota_no_retry_local_free_and_cancel_on_
     );
     assert_eq!(capture_calls.load(Ordering::SeqCst), 0);
     assert_eq!(bad_hits.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        builtin.debug_camera_view_grant_status()["granted"],
-        true,
-        "缺 accept_cost 未拍摄时不消耗许可"
+    assert!(
+        builtin.is_debug_camera_view_enabled(),
+        "缺 accept_cost 被拒不改变看照片开关状态"
     );
 
-    // 2. 带 accept_cost=true -> 预扣 1 次、严格仅发 1 次请求（禁自动重试！）
+    // 2. 带 accept_cost=true -> 严格仅发 1 次请求（禁自动重试！）
     let bad_res: Value = client
         .post(format!("{base}/debug/v1/camera/capture"))
         .header("Authorization", format!("Bearer {token}"))
@@ -637,14 +634,13 @@ fn camera_describe_enforces_accept_cost_quota_no_retry_local_free_and_cancel_on_
     assert_eq!(bad_res["ok"], false);
     assert_eq!(bad_res["vision"]["attempted"], true);
     assert_eq!(bad_res["vision"]["ok"], false);
-    assert_eq!(bad_res["quota"]["reserved"], 1);
     assert_eq!(
         bad_hits.load(Ordering::SeqCst),
         1,
-        "即使上游回 400 提示 stream=true 也绝不得自动重发超过预扣"
+        "即使上游回 400 提示 stream=true 也绝不得自动重发"
     );
 
-    // 3. 切到正常本地识图模型：不扣配额（reserved 仍为 1）、无需 accept_cost，仍须一次性许可
+    // 3. 切到正常本地识图模型：无需 accept_cost，长期开关持续生效
     let (local_url, local_hits) = spawn_fake_openai_server(
         "200 OK",
         "application/json",
@@ -677,7 +673,6 @@ fn camera_describe_enforces_accept_cost_quota_no_retry_local_free_and_cancel_on_
     })
     .unwrap();
 
-    builtin.grant_debug_camera_view().unwrap();
     let local_res = client
         .post(format!("{base}/debug/v1/camera/capture"))
         .header("Authorization", format!("Bearer {token}"))
@@ -694,10 +689,6 @@ fn camera_describe_enforces_accept_cost_quota_no_retry_local_free_and_cancel_on_
             .as_str()
             .unwrap()
             .contains("棋盘格")
-    );
-    assert_eq!(
-        local_json["quota"]["reserved"], 1,
-        "本地识图模型绝不扣减 100 次配额"
     );
     assert_eq!(local_hits.load(Ordering::SeqCst), 1);
 
@@ -719,7 +710,6 @@ fn camera_describe_enforces_accept_cost_quota_no_retry_local_free_and_cancel_on_
             })
         })));
     builtin.local_vision.configure(None);
-    builtin.grant_debug_camera_view().unwrap();
 
     let base_bg = base.clone();
     let token_bg = token.clone();
@@ -1109,7 +1099,7 @@ fn memory_extract_enforces_accept_cost_no_retry_real_extraction_and_fails_when_e
     let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
     let client = blocking_client();
 
-    // 缺 accept_cost -> 403 cost_not_accepted（0 外发、0 预扣）
+    // 缺 accept_cost -> 403 cost_not_accepted（0 外发）
     let r_nocost = client
         .post(format!("{base}/debug/v1/memory/check"))
         .header("Authorization", format!("Bearer {token}"))
@@ -1123,7 +1113,7 @@ fn memory_extract_enforces_accept_cost_no_retry_real_extraction_and_fails_when_e
     );
     assert_eq!(good_hits.load(Ordering::SeqCst), 0);
 
-    // 带 accept_cost=true -> 预扣 1 次，真实提取入临时库并验证召回与隔离
+    // 带 accept_cost=true -> 真实提取入临时库并验证召回与隔离
     let r_ok: Value = client
         .post(format!("{base}/debug/v1/memory/check"))
         .header("Authorization", format!("Bearer {token}"))
@@ -1140,7 +1130,6 @@ fn memory_extract_enforces_accept_cost_no_retry_real_extraction_and_fails_when_e
     assert_eq!(r_ok["extract"]["extracted_count"], 1);
     assert_eq!(r_ok["extract"]["recalled"], true);
     assert_eq!(r_ok["extract"]["isolated"], true);
-    assert_eq!(r_ok["quota"]["reserved"], 1);
     assert_eq!(good_hits.load(Ordering::SeqCst), 1);
 
     // 2. 上游提取不出（返回空 operations）-> 整次 ok=false，严格只发 1 次
@@ -1171,10 +1160,9 @@ fn memory_extract_enforces_accept_cost_no_retry_real_extraction_and_fails_when_e
     assert_eq!(r_empty["extract"]["ok"], false);
     assert_eq!(r_empty["extract"]["extracted_count"], 0);
     assert_eq!(r_empty["temp_db_cleaned"], true);
-    assert_eq!(r_empty["quota"]["reserved"], 2);
     assert_eq!(empty_hits.load(Ordering::SeqCst), 1);
 
-    // 3. 上游返 400 -> 禁自动重试，严格仅 1 次，配额不超
+    // 3. 上游返 400 -> 禁自动重试，严格仅 1 次
     let (err_url, err_hits) = spawn_fake_openai_server(
         "400 Bad Request",
         "application/json",
@@ -1200,12 +1188,7 @@ fn memory_extract_enforces_accept_cost_no_retry_real_extraction_and_fails_when_e
         .unwrap();
     assert_eq!(r_err["ok"], false);
     assert_eq!(r_err["temp_db_cleaned"], true);
-    assert_eq!(r_err["quota"]["reserved"], 3);
-    assert_eq!(
-        err_hits.load(Ordering::SeqCst),
-        1,
-        "400 时绝不能重试导致超过预扣"
-    );
+    assert_eq!(err_hits.load(Ordering::SeqCst), 1, "400 时绝不能重试");
 
     // 4. 关开关取消在途提取：等假上游真正命中后再关开关，并强制要求临时目录存在过且取消后必被删
     let (slow_url, slow_hits) = spawn_fake_openai_server(
@@ -1554,7 +1537,9 @@ fn camera_describe_aborts_with_config_changed_when_vision_config_changes_mid_cap
 
     let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
     let client = blocking_client();
-    builtin.grant_debug_camera_view().unwrap();
+    builtin
+        .local_save(&json!({"debug_camera_view_enabled": true}))
+        .unwrap();
 
     let res = client
         .post(format!("{base}/debug/v1/camera/capture"))
@@ -1577,16 +1562,6 @@ fn camera_describe_aborts_with_config_changed_when_vision_config_changes_mid_cap
         new_hits.load(Ordering::SeqCst),
         0,
         "拍照期间识图配置已变更，绝不得改发新目标"
-    );
-    assert_eq!(
-        builtin.debug_camera_view_grant_status()["granted"],
-        false,
-        "许可已消费不得退还"
-    );
-    assert_eq!(
-        builtin.read_debug_quota_snapshot_for_token(&token).reserved,
-        1,
-        "配额已预扣不得退还"
     );
 
     builtin.shutdown();
@@ -1673,27 +1648,33 @@ fn isolated_temp_dir_cleans_up_on_panic() {
 }
 
 #[test]
-fn debug_token_generation_blocks_stale_session_and_stale_camera_view_grant() {
+fn debug_token_generation_blocks_stale_session_and_stale_camera_view() {
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
     let builtin = init(Some(host)).0.unwrap();
 
-    // 开启第 1 代调试令牌并签发看图许可
+    // 开启第 1 代调试令牌并打开看照片开关
     let _ = enable_debug_and_get_base(&builtin, temp.path());
     let gen1 = builtin.current_debug_auth_grant_for_test();
-    builtin.grant_debug_camera_view().unwrap();
+    builtin
+        .local_save(&json!({"debug_camera_view_enabled": true}))
+        .unwrap();
 
-    // 关开关后重开（第 2 代令牌），并在第 2 代重新签发看图许可
+    // 关开关后重开（第 2 代令牌），看照片开关已连带关闭，再重新打开
     builtin
         .local_save(&json!({"debug_text_inject_enabled": false}))
         .unwrap();
+    assert!(!builtin.is_debug_camera_view_enabled());
     let _ = enable_debug_and_get_base(&builtin, temp.path());
     let gen2 = builtin.current_debug_auth_grant_for_test();
     assert_ne!(gen1.generation, gen2.generation);
-    builtin.grant_debug_camera_view().unwrap();
+    assert!(!builtin.is_debug_camera_view_enabled());
+    builtin
+        .local_save(&json!({"debug_camera_view_enabled": true}))
+        .unwrap();
 
-    // 拿着第 1 代的旧 auth 凭证直调三项执行入口，必须全部被 DebugTestSession 代次核对拒绝，且不消耗第 2 代看图许可
+    // 拿着第 1 代的旧 auth 凭证直调三项执行入口，必须全部被 DebugTestSession 代次核对拒绝
     let (tx1, rx1) = tokio::sync::watch::channel(false);
     let err_cam = builtin
         .execute_debug_camera_capture(
@@ -1710,11 +1691,7 @@ fn debug_token_generation_blocks_stale_session_and_stale_camera_view_grant() {
         )
         .unwrap_err();
     assert_eq!(err_cam.http_status, 401);
-    assert_eq!(
-        builtin.debug_camera_view_grant_status()["granted"],
-        true,
-        "旧代请求被拦截后绝不得消费新代的看图许可"
-    );
+    assert!(builtin.is_debug_camera_view_enabled());
 
     let (tx2, rx2) = tokio::sync::watch::channel(false);
     let err_spk = builtin
@@ -2318,7 +2295,9 @@ fn camera_describe_local_vision_aborts_with_config_changed_when_disabled_during_
         })));
 
     let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
-    builtin.grant_debug_camera_view().unwrap();
+    builtin
+        .local_save(&json!({"debug_camera_view_enabled": true}))
+        .unwrap();
     let res = blocking_client()
         .post(format!("{base}/debug/v1/camera/capture"))
         .header("Authorization", format!("Bearer {token}"))
@@ -2538,7 +2517,9 @@ fn round4_m4_camera_capture_invalidates_frame_on_mid_capture_policy_or_device_ch
 
     // 场景 2：include_image=true，抓拍途中换摄像头 -> 必须 409 config_changed 且绝不返回照片
     scenario.store(2, Ordering::Release);
-    builtin.grant_debug_camera_view().unwrap();
+    builtin
+        .local_save(&json!({"debug_camera_view_enabled": true}))
+        .unwrap();
     let res2 = blocking_client()
         .post(format!("{base}/debug/v1/camera/capture"))
         .header("Authorization", format!("Bearer {token}"))
@@ -2584,7 +2565,6 @@ fn round4_m4_camera_capture_invalidates_frame_on_mid_capture_policy_or_device_ch
         .camera_runtime
         .refresh_policy_cache(&builtin.settings_file(), &builtin.settings().builtin_vision);
     scenario.store(3, Ordering::Release);
-    builtin.grant_debug_camera_view().unwrap();
     let res3 = blocking_client()
         .post(format!("{base}/debug/v1/camera/capture"))
         .header("Authorization", format!("Bearer {token}"))
@@ -2598,11 +2578,6 @@ fn round4_m4_camera_capture_invalidates_frame_on_mid_capture_policy_or_device_ch
         "M4(场景3 抓拍途中关摄像头)：送识图模型前必须复核并返 409：{body3}"
     );
     assert_eq!(body3["error"], "config_changed");
-    assert_eq!(builtin.debug_camera_view_grant_status()["granted"], false);
-    assert_eq!(
-        builtin.read_debug_quota_snapshot_for_token(&token).reserved,
-        1
-    );
     assert_eq!(
         vision_hits.load(Ordering::SeqCst),
         0,
@@ -2614,7 +2589,6 @@ fn round4_m4_camera_capture_invalidates_frame_on_mid_capture_policy_or_device_ch
         .vision_save(&json!({"voice_cameras": {"usb_enabled": true}}))
         .unwrap();
     scenario.store(4, Ordering::Release);
-    builtin.grant_debug_camera_view().unwrap();
     let builtin_mid_vision = builtin.clone();
     let vision_hits_before4 = vision_hits.load(Ordering::SeqCst);
     let revoker = std::thread::spawn(move || {

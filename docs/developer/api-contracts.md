@@ -17,7 +17,7 @@
 | [`api-contracts/voice-device-ota.md`](api-contracts/voice-device-ota.md) | NV17、n163、n61 | 小智 OTA 与彩屏预览路由、固件导入与逐台推送、常连待机语音通知、设备唤醒词/全屏画风与 USB 一键配网 |
 | [`api-contracts/v1-auth-and-approvals.md`](api-contracts/v1-auth-and-approvals.md) | §5 | `/v1` 能力/事件/配对/桌面审批接口、鉴权规则、语音中心基础命令、本机声音克隆与本地模型下载管理 |
 | [`api-contracts/voice-diagnostics.md`](api-contracts/voice-diagnostics.md) | §5.0、§5.1、§5.4–§5.5 | 语音事件与耗时诊断包、第三方 MCP（NV9）、过程记录录音试听与标注/回归集、对话记录长期保存与导出、整体测试真人录音语料 |
-| [`api-contracts/voice-debug-api.md`](api-contracts/voice-debug-api.md) | §5.3 | 本机回环 AI 调试入口（`/debug/v1/*`）、24 小时 100 次持久化配额、测试时间窗与数字音频对照 |
+| [`api-contracts/voice-debug-api.md`](api-contracts/voice-debug-api.md) | §5.3 | 本机回环 AI 调试入口（`/debug/v1/*`）、手动关闭前持续有效的令牌与单次费用确认、测试时间窗与数字音频对照 |
 | [`api-contracts/camera.md`](api-contracts/camera.md) | §3.16（交叉索引 NV12） | 局域网 MJPEG 摄像头代理配置、会话、停流与二进制视频流 |
 | [`api-contracts/desktop-commands.md`](api-contracts/desktop-commands.md) | NV19、NV14、桌面 Tauri 命令清单、§3.15、§5.2 | 长期记忆、本地音乐、其他 `generate_handler!` 桌面命令、`/api/settings`、过程记录与应用内更新 |
 

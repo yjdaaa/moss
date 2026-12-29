@@ -594,7 +594,7 @@ impl GptSovitsTts {
         })
     }
 
-    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链与离线合成横评使用，保证实际外发次数不超过预扣配额）。
+    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链与离线合成横评使用，保证实际外发次数不超过预估）。
     pub fn without_http_retries(mut self) -> Result<Self, ProviderError> {
         self.client = probe_client()?;
         Ok(self)

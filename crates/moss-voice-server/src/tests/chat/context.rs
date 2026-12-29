@@ -2137,7 +2137,7 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
     );
     host_cam.fail_usb.store(false, Ordering::Release);
 
-    // 5) 模拟轮次（n262 取代 n235 ③ / n252 ⑦）：未获桌面主窗口一次性看图许可时，usb / lan / auto / xiaozhi 一律默认拒绝（0 采集）
+    // 5) 模拟轮次（n270 取代 n262 / n263 一次性许可）：未打开「允许 AI 测试看照片」开关时，usb / lan / auto / xiaozhi 一律默认拒绝（0 采集）
     let llm_sim = Arc::new(CapturingLlm {
         rounds: Mutex::new(VecDeque::from([
             call_round(vec![
@@ -2227,16 +2227,16 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
             None,
             Some(Arc::new(move || {
                 tally.fetch_add(1, Ordering::SeqCst);
-                true
+                Some(1)
             })),
         );
         while events.recv().await.is_some() {}
         task.await.unwrap();
         let expected = usize::from(source != "invalid");
-        assert_eq!(
-            consumed.load(Ordering::SeqCst),
-            expected,
-            "选源失败不能消耗许可"
+        let checks = consumed.load(Ordering::SeqCst);
+        assert!(
+            (expected == 0 && checks == 0) || (expected == 1 && checks >= 2),
+            "{source}:{checks}"
         );
         assert_eq!(
             host_cam.usb_calls.load(Ordering::SeqCst) + host_cam.lan_calls.load(Ordering::SeqCst),

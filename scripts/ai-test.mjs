@@ -3,7 +3,7 @@
 // - 子命令：list / describe <id> / doctor / run <id> [...] / compare <目录A> <目录B>
 // - 必须点名测试（不提供“全部跑一遍”）；真机项与付费项显式隔离；并发恒为 1；
 // - 统一退出码：0 通过且至少一个有效样本；1 未通过或工具出错；2 违反安全检查；
-//   3 没测（没连接 / 没授权 / 配额用完 / 未实现）；4 参数写错。
+//   3 没测（没连接 / 没授权 / 未实现）；4 参数写错。
 
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -159,17 +159,13 @@ export function parseAiTestArgs(argv) {
       }
       if (out.targets.length === 1 && (def.runner?.kind === "ai_slot" || def.runner?.kind === "ai_chain")) {
         const fm = new Map(parsedFlags.map((f) => [f.flag, f.value]));
+        const count = Number(fm.get("--count") ?? 1);
+        if (!Number.isSafeInteger(count) || count < 1) throw makeArgError("--count 必须为正整数");
         if (def.runner.kind === "ai_slot") {
           const validSlots = (reg.slots || []).map((s) => s.id);
           const slot = fm.get("--slot");
           if (!slot || !validSlots.includes(slot)) throw makeArgError(`ai.slot 必须指定有效 --slot（${validSlots.join(", ")}）`);
-          if (fm.has("--count") && (!Number.isInteger(Number(fm.get("--count"))) || Number(fm.get("--count")) < 1 || Number(fm.get("--count")) > 100)) {
-            throw makeArgError("--count 必须为 1~100 的整数");
-          }
         } else {
-          if (fm.has("--count") && (!Number.isInteger(Number(fm.get("--count"))) || Number(fm.get("--count")) < 1 || Number(fm.get("--count")) > 50)) {
-            throw makeArgError("--count 必须为 1~50 的整数");
-          }
           if (fm.has("--local-override")) {
             try {
               const p = JSON.parse(String(fm.get("--local-override")));
@@ -212,15 +208,14 @@ function mergeListWithManifest(reg, manifestState) {
     manifest_reason: manifestState.reason,
     app_version: manifestState.manifest?.app_version ?? null,
     voice_service_running: manifestState.manifest?.voice_service_running ?? null,
-    quota: manifestState.manifest?.quota ?? null,
     busy: manifestState.manifest?.busy ?? null,
     slots: manifestState.manifest?.slots ?? [],
     tests: (reg.tests || []).map((t) => {
       const rt = rtMap.get(t.id) || (t.runner?.path ? rtMap.get(t.runner.path) : null);
       return {
         id: t.id, domain: t.domain, title: t.title, status: t.status, risk: t.risk,
-        real_device: Boolean(t.real_device), quota_exempt: Boolean(t.quota_exempt),
-        may_bill: rt?.may_bill || t.may_bill, reserve: rt?.reserve ?? null,
+        real_device: Boolean(t.real_device),
+        may_bill: rt?.may_bill || t.may_bill, max_requests: rt?.max_requests ?? null,
         evidence: t.evidence, requires: t.requires, docs: t.docs,
         runtime_available: t.status === "planned" ? false : (rt ? Boolean(rt.available) : null),
         unavailable_reason: t.status === "planned" ? "还没做，没测（后端调试接口待实现）" : (rt?.unavailable_reason ?? null),
@@ -235,12 +230,12 @@ function mergeListWithManifest(reg, manifestState) {
 function formatListText(p) {
   const lines = [
     "MOSS AI 自主测试清单",
-    `- 运行时调试清单：${p.manifest_connected ? `已连接（app=${p.app_version ?? "未知"}，24h 配额剩余 ${p.quota?.remaining ?? "未知"}/${p.quota?.limit ?? 100}）` : `未连接（${p.manifest_reason}）`}`,
+    `- 运行时调试清单：${p.manifest_connected ? `已连接（app=${p.app_version ?? "未知"}）` : `未连接（${p.manifest_reason}）`}`,
     "", "已登记测试项（必须点名运行，不提供“全部跑一遍”）：",
   ];
   for (const t of p.tests) {
     const flags = [
-      t.status === "planned" && "planned/未实现", t.real_device && "真机", t.quota_exempt && "不受100次配额限制",
+      t.status === "planned" && "planned/未实现", t.real_device && "真机",
       `计费:${t.may_bill}`, `证据:${t.evidence}`,
       t.runtime_available === true && "运行时可用",
       t.runtime_available === false && t.status !== "planned" && `运行时不可用:${t.unavailable_reason || "见doctor"}`,
@@ -260,7 +255,7 @@ function formatDescribeText(d) {
   const lines = [
     `测试项：${d.id} — ${d.title}`,
     `- 领域：${d.domain} | 状态：${d.status} | 风险：${d.risk} | 证据等级：${d.evidence}`,
-    `- 真机项：${d.real_device ? "是（必须单独点名）" : "否"} | 计费：${d.may_bill}${d.quota_exempt ? "（不受 24h 100 次调试配额限制，须先问用户）" : ""}`,
+    `- 真机项：${d.real_device ? "是（必须单独点名）" : "否"} | 计费：${d.may_bill}`,
     `- 说明：${d.description}`,
     `- 前提：${(d.requires || []).join(", ") || "无"}`,
     `- 允许参数：${(d.runner?.allowed_args || []).join(" ") || "无"}`,
@@ -277,7 +272,7 @@ function formatDoctorText(doc) {
   const ownerLabel = { user: "用户", ai: "AI/开发者", wait: "等待任务结束", not_implemented: "待后端实现" };
   const lines = [
     "MOSS AI 自主测试前提检查（doctor，纯只读）",
-    `- 运行时调试入口：${doc.manifest_connected ? `已连接（24h 配额剩余 ${doc.quota?.remaining ?? "未知"}/${doc.quota?.limit ?? 100}）` : `未连接（${doc.manifest_reason}）`}`,
+    `- 运行时调试入口：${doc.manifest_connected ? "已连接" : `未连接（${doc.manifest_reason}）`}`,
     "", "各项测试就绪度：",
   ];
   for (const t of doc.tests) {
@@ -374,7 +369,16 @@ export async function executeAiTest(argv, options = {}) {
     finalized = true;
     const finishedAtMs = Date.now();
     const agg = overrideStatus ? { status: overrideStatus, exit_code: overrideExit ?? 1 } : aggregateRunVerdict(targetResults);
-    const finalRunMeta = { ...initialRunMeta, finished_at: new Date(finishedAtMs).toISOString(), duration_ms: Math.max(0, finishedAtMs - startedAtMs), status: agg.status, exit_code: agg.exit_code };
+    const unknown = interrupted || targetResults.some((r) => r.billable_requests?.count === null);
+    const count = targetResults.reduce((n, r) => n + (r.billable_requests?.count ?? 0), 0);
+    const upper = targetResults.some((r) => r.billable_requests?.kind === "upper_bound");
+    const billable_requests = unknown
+      ? { kind: "unknown", count: null }
+      : { kind: upper ? "upper_bound" : "actual", count };
+    const costNote = unknown
+      ? "本次无法确定可能收费的上游请求次数。"
+      : `本次${upper ? "最多可能发出" : "实际发出"} ${count} 次可能收费的请求。`;
+    const finalRunMeta = { ...initialRunMeta, billable_requests, finished_at: new Date(finishedAtMs).toISOString(), duration_ms: Math.max(0, finishedAtMs - startedAtMs), status: agg.status, exit_code: agg.exit_code };
     const summary = {
       schema_version: 1, run_id: runId, started_at: startedAt, finished_at: finalRunMeta.finished_at,
       duration_ms: finalRunMeta.duration_ms, status: agg.status, exit_code: agg.exit_code,
@@ -382,7 +386,8 @@ export async function executeAiTest(argv, options = {}) {
       results: targetResults.map(({ samples: _omit, ...rest }) => rest),
       stats_by_group: summarizeSampleGroups(allSamples),
       diagnosis: diagnoseSamples(allSamples, { concurrency: 1 }),
-      notes: [...new Set(targetResults.flatMap((r) => r.notes || []))],
+      billable_requests,
+      notes: [costNote, ...new Set(targetResults.flatMap((r) => r.notes || []))],
     };
     return archive.finalize({ finalRunMeta, samples: allSamples, summary });
   };
@@ -413,7 +418,7 @@ export async function executeAiTest(argv, options = {}) {
           test_id: def.id, title: def.title, domain: def.domain, status: "not_tested", exit_code: 3, evidence: def.evidence,
           valid_samples: 0, passed_samples: 0, failed_samples: 0, voided_samples: 0, started_at: now, finished_at: now,
           duration_ms: null, child_archive_rel: null, reason: "还没做，没测（后端调试接口尚未实现）", next_step: "等待后续后端实现该调试接口后再测。",
-          notes: [], quota_after: null, samples: [],
+          notes: [], samples: [],
         });
         continue;
       }
@@ -430,7 +435,7 @@ export async function executeAiTest(argv, options = {}) {
       } else if (def.runner.kind === "voice_memory") {
         res = await runVoiceMemoryTest({ testDef: def, parsedFlags, archive, manifestState, busyRetryDelayMs: options.busyRetryDelayMs ?? 2_000, timeoutMs: options.requestTimeoutMs ?? DEFAULT_SLOT_TIMEOUT_MS, logStderr });
       } else {
-        res = await runScriptTest({ testDef: def, parsedFlags, runtimeDir, archive, manifestState, redactOpts: runRedactOpts, jsonMode: opts.json, onChild: (c) => { activeChild = c; } });
+        res = await runScriptTest({ testDef: def, parsedFlags, runtimeDir, archive, manifestState, redactOpts: runRedactOpts, jsonMode: opts.json, logStderr, onChild: (c) => { activeChild = c; } });
       }
       targetResults.push(res);
       if (Array.isArray(res.samples)) allSamples.push(...res.samples);
