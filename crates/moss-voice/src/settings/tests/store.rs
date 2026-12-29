@@ -297,9 +297,19 @@ fn save_keeps_other_keys_and_round_trips() {
     assert_eq!(saved["voice"]["builtin_models"]["tts"]["kind"], "doubao");
     assert_eq!(saved["voice"]["builtin_local"]["asr"], true);
     assert_eq!(saved["voice"]["builtin_local"]["asr_model"], "sense_voice");
-    // NV6 保存的旧设置没有 *_model：按默认模型读取
+    // NV6 保存的旧设置没有 *_model：按默认模型读取；升级后 debug_camera_view_enabled 默认关闭
     let old: BuiltinLocal =
         serde_json::from_value(serde_json::json!({"asr": true, "tts_speaker": 3})).unwrap();
+    assert!(!old.debug_text_inject_enabled);
+    assert!(!old.debug_camera_view_enabled);
+    assert!(!BuiltinLocal::default().debug_camera_view_enabled);
+    assert!(!BuiltinLocal::new_install().debug_camera_view_enabled);
+    let enabled_cam: BuiltinLocal = serde_json::from_value(serde_json::json!({
+        "debug_text_inject_enabled": true,
+        "debug_camera_view_enabled": true
+    }))
+    .unwrap();
+    assert!(enabled_cam.debug_camera_view_enabled);
     assert_eq!(
         (
             old.vad_model.as_str(),

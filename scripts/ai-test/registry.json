@@ -230,7 +230,7 @@
       "id": "camera.capture",
       "domain": "camera",
       "title": "真实摄像头拍照与识图测试",
-      "description": "经本机调试接口从用户已选定的外置 USB 或局域网摄像头真实拍照（绝不弹窗、绝不用电脑内置/虚拟镜头），默认只回尺寸、耗时、亮度与清晰度（全黑/纯色判失败、不落盘）；加 --include-image 或 --describe 须先在桌面点「允许 AI 看下一张照片」（5 分钟单次有效），归档绝不存图；云端识图另须 --accept-cost。",
+      "description": "经本机调试接口从用户已选定的外置 USB 或局域网摄像头真实拍照（绝不弹窗、绝不用电脑内置/虚拟镜头），默认只回尺寸、耗时、亮度与清晰度（全黑/纯色判失败、不落盘）；加 --include-image 或 --describe 须先在桌面打开「允许 AI 测试看照片」开关（打开后持续有效，直到手动关闭），归档绝不存图；云端识图另须 --accept-cost。",
       "risk": "real_device", "real_device": true, "may_bill": "no",
       "requires": ["moss_running", "debug_switch", "camera_connected", "user_confirm"],
       "evidence": "device_real", "status": "ready",

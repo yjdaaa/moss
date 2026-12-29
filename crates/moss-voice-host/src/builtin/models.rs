@@ -38,24 +38,8 @@ impl BuiltinVoice {
                 return Ok(status);
             }
         }
-        let debug_inject_patch = match patch.get("debug_text_inject_enabled") {
-            Some(v) => Some(
-                v.as_bool()
-                    .ok_or_else(|| invalid("本机 AI 调试注入开关取值不正确"))?,
-            ),
-            None => None,
-        };
-        if let Some(enabled) = debug_inject_patch {
-            self.set_debug_text_inject_enabled(enabled)?;
-            let only_debug_inject = patch
-                .as_object()
-                .is_some_and(|obj| obj.keys().all(|k| k == "debug_text_inject_enabled"));
-            if only_debug_inject {
-                let mut status = self.status();
-                status["restarted"] = Value::Bool(false);
-                status["hot_applied"] = Value::Bool(true);
-                return Ok(status);
-            }
+        if let Some(status) = self.apply_debug_switch_patches(patch)? {
+            return Ok(status);
         }
         // n213 保留时长：永久 / 365 / 90 / 30 天，对话记录与过程记录共用；改短会删数据，须带 `chat_log_retention_confirmed`
         if let Some(raw) = patch.get("chat_log_retention_days") {

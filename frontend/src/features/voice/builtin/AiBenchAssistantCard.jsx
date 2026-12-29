@@ -17,8 +17,8 @@ import { voiceApi } from "../../../shared/voice/voiceApi.js";
 import { gotoVoiceGroup } from "../../../ui/VoiceLayout.jsx";
 import { LaserBenchSection } from "../LaserBenchSection.jsx";
 import {
-  DEBUG_CAMERA_VIEW_GRANT_CONFIRM_OPTIONS,
-  DEBUG_CAMERA_VIEW_GRANT_CONFIRM_TEXT,
+  DEBUG_CAMERA_VIEW_CONFIRM_OPTIONS,
+  DEBUG_CAMERA_VIEW_CONFIRM_TEXT,
   DEBUG_TEXT_INJECT_CONFIRM_OPTIONS,
   DEBUG_TEXT_INJECT_CONFIRM_TEXT,
   aiBenchChecklistView,
@@ -29,7 +29,6 @@ import {
   voiceErrorText,
 } from "../../../shared/voice/voiceState.js";
 import { BenchRecordingsSection } from "./BenchRecordingsSection.jsx";
-import { formatTime } from "./shared.js";
 
 /**
  * VD6 / LD / n151「AI 联调与测试」（挂在「设置 → 高级 › AI 测试与验收」）：
@@ -133,18 +132,40 @@ export function AiBenchAssistantCard({
     );
   };
 
-  const grantCameraViewOnce = async () => {
-    const ok = await showConfirm(
-      DEBUG_CAMERA_VIEW_GRANT_CONFIRM_TEXT,
-      DEBUG_CAMERA_VIEW_GRANT_CONFIRM_OPTIONS,
+  const toggleDebugCameraView = async (on) => {
+    if (!debugInject?.enabled) return;
+    if (on) {
+      const ok = await showConfirm(
+        DEBUG_CAMERA_VIEW_CONFIRM_TEXT,
+        DEBUG_CAMERA_VIEW_CONFIRM_OPTIONS,
+      );
+      if (!ok) return;
+    }
+    await act?.(on ? "开启允许 AI 测试看照片" : "关闭允许 AI 测试看照片", () =>
+      voiceApi.localSave({ debug_camera_view_enabled: on }),
     );
-    if (!ok) return;
-    await act?.("允许 AI 看下一张照片", () => voiceApi.debugCameraViewGrant());
   };
+
+  const renderCameraViewRow = () => (
+    <Row
+      id="voice-debug-camera-view-row"
+      title="允许 AI 测试看照片"
+      subtitle="打开后一直有效，直到你关闭；只用你选定的摄像头"
+      disabled={!debugInject?.enabled}
+      trailing={(
+        <Switch
+          id="voice-debug-camera-view-switch"
+          checked={Boolean(debugInject?.cameraViewEnabled)}
+          disabled={Boolean(busy) || !debugInject?.enabled}
+          label="允许 AI 测试看照片"
+          onChange={(next) => void toggleDebugCameraView(next)}
+        />
+      )}
+    />
+  );
 
   const renderDebugInjectMeta = () => {
     if (!debugInject?.enabled) return null;
-    const grant = debugInject.cameraViewGrant;
     return (
       <CardBlock className="m-advanced-stack">
         <div className="m-advanced-meta-line" id="voice-debug-inject-meta">
@@ -153,22 +174,6 @@ export function AiBenchAssistantCard({
             {debugInject.active && debugInject.port
               ? ` · 入口 127.0.0.1:${debugInject.port}${debugInject.voiceRunning ? "" : " · 模型测试可用，真小智测试要先启动语音"}`
               : " · 入口未就绪"}
-          </span>
-        </div>
-        <div className="m-advanced-meta-line" id="voice-debug-camera-view-grant-row">
-          <Button
-            size="sm"
-            variant="sec"
-            id="voice-debug-camera-view-grant-btn"
-            disabled={Boolean(busy)}
-            onClick={() => void grantCameraViewOnce()}
-          >
-            允许 AI 看下一张照片
-          </Button>
-          <span id="voice-debug-camera-view-grant-status">
-            {grant?.granted
-              ? `已允许看下一张 · 到期 ${formatTime(grant.expiresAt)}（单次有效，用完或关开关即作废）`
-              : "默认不回传照片也不送识图；点击后 5 分钟内单次有效，关开关即作废"}
           </span>
         </div>
       </CardBlock>
@@ -296,6 +301,7 @@ export function AiBenchAssistantCard({
                   className="m-advanced-item-wrap"
                 >
                   {rowNode}
+                  {renderCameraViewRow()}
                   {renderDebugInjectMeta()}
                 </div>
               );
@@ -421,6 +427,7 @@ export function AiBenchAssistantCard({
                   </div>
                 )}
               />
+              {renderCameraViewRow()}
               {renderDebugInjectMeta()}
             </div>
           </Group>

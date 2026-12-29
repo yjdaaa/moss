@@ -30,4 +30,4 @@
   - 工具先查看图模型再选摄像头，没有可用模型时只说原因、不拍照。
   - 旧设置里关着视觉总开关但允许过主机摄像头的，升级后两路主机摄像头改为关闭，要用户到摄像头页重新打开。
   - 并在 `CameraTurnLatch` 原子限制本轮仅拍 1 次（并发/重试被拦返 `Reply` 防吞首路结果，失败/询问返 `Speak` 绝不换源，强制转发旧工具不写 `sticky`），`allowed_devices` 可收窄允许调用主机摄像头的小智（前后端均按 32 台上限报错），`HostCameraSource::capture` 在超时/丢弃/停服时经 `CancelOnDrop` + `CancelBridgeGuard`（创建失败 fail-closed）实时取消，`vision_save` 推进 `VisionAuthTracker` 单调代次并在关开关、换设备、改 `allowed_devices` 或禁工具时清主机展示帧与摘要；
-  - `host_capture_count` 经 `builtin_status` 触发 `voice-camera` 系统通知；**主机摄像头（USB/LAN）照片全程纯内存、零落盘、不进 `ProcessTrace` 附件**（按用户选择保留小智 `/mcp/vision/explain` 成功路径 `trace.save_file`）；模拟轮次所有来源统一按 §4.6 的一次性许可门禁执行（n262 取代 n235 ③ / n252 ⑦）。
+  - `host_capture_count` 经 `builtin_status` 触发 `voice-camera` 系统通知；**主机摄像头（USB/LAN）照片全程纯内存、零落盘、不进 `ProcessTrace` 附件**（按用户选择保留小智 `/mcp/vision/explain` 成功路径 `trace.save_file`）；模拟轮次与测试时间窗内所有来源统一受 §4.6 「允许 AI 测试看照片」长期开关门禁约束（n268 取代 n262 / n263 一次性许可规定）。

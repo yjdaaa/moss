@@ -67,7 +67,6 @@ fn main() {
         "voice_camera_devices",
         "voice_camera_request_permission",
         "voice_camera_test",
-        "voice_debug_camera_view_grant",
         "voice_plugins_status",
         "voice_plugins_save",
         // NV19 长期记忆、资料目录与恢复摘要（n67 起在经来源校验的本机主窗口操作）

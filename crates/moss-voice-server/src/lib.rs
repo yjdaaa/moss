@@ -242,8 +242,8 @@ pub enum ServerMode {
     Chat,
 }
 
-/// 模拟轮次与测试时间窗内消费桌面主窗口一次性看图许可的回调（成功返回 `true` 且当场消费）。
-pub type SimulatedCameraConsentConsumer = Arc<dyn Fn() -> bool + Send + Sync>;
+/// 查询模拟轮次与测试时间窗内「允许 AI 测试看照片」开关有效代次的回调（开启返回 `Some(epoch)`，关闭返回 `None`）。
+pub type SimulatedCameraAllowance = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct ServerConfig {
@@ -319,9 +319,9 @@ pub struct ServerConfig {
     pub debug_tts_bench: Option<Arc<dyn debug_api::DebugTtsBenchControl>>,
     /// 宿主持有的本机调试令牌门禁（由宿主统一控制启停；省略时仅单测内创建本地门禁）。
     pub debug_gate: Option<Arc<debug_api::DebugApiGate>>,
-    /// 模拟轮次与测试时间窗内消费桌面主窗口「允许 AI 看下一张照片」一次性许可的回调；
+    /// 查询模拟轮次与测试时间窗内「允许 AI 测试看照片」开关的回调；
     /// 默认 `None`（fail-closed：模拟轮次与测试时间窗默认拒绝全部拍照与看图）。
-    pub simulated_camera_consent: Option<SimulatedCameraConsentConsumer>,
+    pub simulated_camera_allowance: Option<SimulatedCameraAllowance>,
     /// r77 / n144 内置语音计时提醒存储（仅存内存，重启清空；与 `TimerTools` 共用同一实例）。
     pub timers: Arc<timer::TimerStore>,
     /// 端口遇 `AddrInUse` 时的短重试次数（默认 0：冷启动立报冲突；重启路径设为 5、每次间隔 200ms 吸收 Windows 端口释放延迟）。
@@ -381,7 +381,7 @@ impl Default for ServerConfig {
             debug_process_trace: None,
             debug_tts_bench: None,
             debug_gate: None,
-            simulated_camera_consent: None,
+            simulated_camera_allowance: None,
             timers: Arc::new(timer::TimerStore::new()),
             bind_retry_attempts: 0,
             screen_card_style: ScreenCardStyle::MossHud,

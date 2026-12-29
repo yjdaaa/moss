@@ -1884,7 +1884,7 @@ function sensesManifestFixture(sensesOverrides = {}) {
         ready: true,
         usb: { enabled: true, bound: true, permission: "authorized", connected_external: true, builtin_blocked: false, ready: true, reason: null },
         lan: { enabled: false, configured: false, ready: false, reason: "局域网摄像头未开启授权" },
-        view_grant: { granted: true, expires_at: 1_900_000_300, ttl_secs: 300 },
+        camera_view_enabled: true,
         vision: { ready: true, source_kind: "cloud", model_id: "vl-1", may_bill: "yes", max_requests: 1, reason: null },
         unavailable_reason: null,
         next_step: null,
@@ -1924,7 +1924,7 @@ test("感知测试 #1：doctor 根据 manifest.senses 说出摄像头/声纹具�
               ready: false,
               usb: { enabled: true, bound: true, permission: "not_determined", connected_external: false, builtin_blocked: false, ready: false, reason: "系统尚未授予 MOSS 摄像头权限" },
               lan: { enabled: false, configured: false, ready: false, reason: "局域网未开" },
-              view_grant: { granted: false, expires_at: null, ttl_secs: 300 },
+              camera_view_enabled: false,
               vision: { ready: false, source_kind: "unconfigured", model_id: null, may_bill: "no", max_requests: 0, reason: "未配置看图模型" },
               unavailable_reason: "系统尚未授予 MOSS 摄像头权限（绝不弹窗）",
               next_step: "请在桌面摄像头页完成系统授权。",
@@ -2000,66 +2000,37 @@ test("感知测试 #2：camera.capture 归档绝不保存图片，--describe 收
   const secretImgB64 = photo.toString("base64");
   let override = {};
   let mode = "ok_with_image";
+  let cameraViewOn = true;
   let postHits = 0;
 
   const server = await startFakeDebugServer((rec, _req, res) => {
     if (rec.path === "/debug/v1/manifest") {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(sensesManifestFixture()));
+      const base = sensesManifestFixture();
+      res.end(JSON.stringify(sensesManifestFixture({ camera: { ...base.senses.camera, camera_view_enabled: cameraViewOn } })));
       return;
     }
     if (rec.path === "/debug/v1/camera/capture") {
       postHits += 1;
       res.writeHead(200, { "Content-Type": "application/json" });
       if (mode === "ok_with_image") {
-        res.end(
-          JSON.stringify({
-            ok: true,
-            source: "usb",
-            device_name: "USB Cam",
-            width: 16,
-            height: 16,
-            bytes: photo.length,
-            capture_ms: 88,
-            quality: { ok: true, status: "ok", mean_luma: 120.5, luma_stddev: 40.2, dark_pixel_ratio: 0.02, sharpness_laplacian_var: 150.0, reason: null, warning: null },
-            image: { mime: "image/jpeg", base64: secretImgB64 },
-            vision: null,
-            consent_consumed: true,
-            ...override,
-          }),
-        );
+        res.end(JSON.stringify({
+          ok: true, source: "usb", device_name: "USB Cam", width: 16, height: 16, bytes: photo.length, capture_ms: 88,
+          quality: { ok: true, status: "ok", mean_luma: 120.5, luma_stddev: 40.2, dark_pixel_ratio: 0.02, sharpness_laplacian_var: 150.0, reason: null, warning: null },
+          image: { mime: "image/jpeg", base64: secretImgB64 }, vision: null, camera_view_allowed: true, ...override,
+        }));
       } else if (mode === "dark_fail") {
-        res.end(
-          JSON.stringify({
-            ok: false,
-            source: "usb",
-            device_name: "USB Cam",
-            width: 640,
-            height: 480,
-            bytes: 4000,
-            capture_ms: 60,
-            quality: { ok: false, status: "too_dark", mean_luma: 2.0, luma_stddev: 0.1, dark_pixel_ratio: 1.0, sharpness_laplacian_var: 0.0, reason: "画面近乎全黑", warning: null },
-            image: null,
-            vision: null,
-            consent_consumed: false,
-          }),
-        );
+        res.end(JSON.stringify({
+          ok: false, source: "usb", device_name: "USB Cam", width: 640, height: 480, bytes: 4000, capture_ms: 60,
+          quality: { ok: false, status: "too_dark", mean_luma: 2.0, luma_stddev: 0.1, dark_pixel_ratio: 1.0, sharpness_laplacian_var: 0.0, reason: "画面近乎全黑", warning: null },
+          image: null, vision: null, camera_view_allowed: false,
+        }));
       } else if (mode === "contract_bad") {
-        res.end(
-          JSON.stringify({
-            ok: true,
-            source: "usb",
-            device_name: "USB Cam",
-            width: 640,
-            height: 480,
-            bytes: 4000,
-            capture_ms: 60,
-            quality: { ok: false, status: "too_dark", mean_luma: 2.0, luma_stddev: 0.1, dark_pixel_ratio: 1.0, sharpness_laplacian_var: 0.0, reason: "全黑", warning: null },
-            image: null,
-            vision: null,
-            consent_consumed: false,
-          }),
-        );
+        res.end(JSON.stringify({
+          ok: true, source: "usb", device_name: "USB Cam", width: 640, height: 480, bytes: 4000, capture_ms: 60,
+          quality: { ok: false, status: "too_dark", mean_luma: 2.0, luma_stddev: 0.1, dark_pixel_ratio: 1.0, sharpness_laplacian_var: 0.0, reason: "全黑", warning: null },
+          image: null, vision: null, camera_view_allowed: false,
+        }));
       }
       return;
     }
@@ -2069,6 +2040,14 @@ test("感知测试 #2：camera.capture 归档绝不保存图片，--describe 收
 
   try {
     writeFakeDebugRuntime(rtDir, server.port);
+    // 0. 看照片开关关闭时 --include-image -> 0 请求，退出 3 并提示去打开开关
+    cameraViewOn = false;
+    const viewOff = await executeAiTest(["run", "camera.capture", "--include-image", "--runtime-dir", rtDir], { silent: true });
+    assert.equal(viewOff.exitCode, 3);
+    assert.match(viewOff.reportMd, /允许 AI 测试看照片/);
+    assert.equal(postHits, 0);
+    cameraViewOn = true;
+
     // 1. --describe 缺 --accept-cost -> 0 请求，退出 3
     const noCost = await executeAiTest(["run", "camera.capture", "--describe", "--runtime-dir", rtDir], { silent: true });
     assert.equal(noCost.exitCode, 3);
@@ -2085,7 +2064,7 @@ test("感知测试 #2：camera.capture 归档绝不保存图片，--describe 收
 
     for (const [label, patch] of [
       ["缺图", { image: null }],
-      ["未消费许可", { consent_consumed: false }],
+      ["未开启看照片开关", { camera_view_allowed: false }],
       ["类型错误", { image: { mime: "image/png", base64: secretImgB64 } }],
       ["空内容", { image: { mime: "image/jpeg", base64: "" } }],
       ["非规范 Base64", { image: { mime: "image/jpeg", base64: secretImgB64 + "!" } }],

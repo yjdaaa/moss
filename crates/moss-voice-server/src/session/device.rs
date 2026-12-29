@@ -2744,10 +2744,10 @@ impl<'a> Session<'a> {
                         .debug_auth_generation
                         .unwrap_or_else(|| gate.snapshot().generation),
                 };
-                let Some(consume) =
+                let Some(allowance) =
                     self.shared
                         .config
-                        .simulated_camera_consent
+                        .simulated_camera_allowance
                         .as_ref()
                         .filter(|_| {
                             device.ready
@@ -2767,7 +2767,7 @@ impl<'a> Session<'a> {
                     turn.turn_number,
                     grant,
                     waiting.clone(),
-                    consume,
+                    allowance,
                 ) else {
                     let _ = call
                         .reply

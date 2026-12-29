@@ -482,7 +482,8 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 debug_listener_live_ports: Arc::new(Mutex::new(std::collections::HashMap::new())),
                 ai_test_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 active_ai_test_cancels: Mutex::new(Vec::new()),
-                debug_camera_view_grant: Mutex::new(None),
+                debug_camera_view_enabled: std::sync::atomic::AtomicBool::new(false),
+                debug_camera_view_epoch: std::sync::atomic::AtomicU64::new(0),
                 last_error: Mutex::new(None),
                 diagnostics,
                 scheme_latencies,
@@ -896,10 +897,8 @@ impl BuiltinVoice {
                 debug_process_trace: Some(debug_trace_control),
                 debug_tts_bench: Some(debug_tts_bench),
                 debug_gate: Some(self.debug_gate.clone()),
-                simulated_camera_consent: Some(Arc::new(move || {
-                    weak_for_camera_consent.upgrade().is_some_and(|builtin| {
-                        builtin.consume_debug_camera_view_grant_for_simulated_turn()
-                    })
+                simulated_camera_allowance: Some(Arc::new(move || {
+                    weak_for_camera_consent.upgrade()?.active_debug_camera_view_epoch(None)
                 })),
                 timers,
                 bind_retry_attempts,

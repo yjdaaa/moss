@@ -642,13 +642,29 @@ export async function openVoiceCenter({ local, newContext }) {
       }
       if (settings.clear_debug_traces) state.builtin.debug_traces = [];
       if (Object.prototype.hasOwnProperty.call(settings, "debug_text_inject_enabled")) {
+        const enabled = Boolean(settings.debug_text_inject_enabled);
+        state.builtin.local.settings.debug_text_inject_enabled = enabled;
+        if (!enabled) state.builtin.local.settings.debug_camera_view_enabled = false;
         state.builtin.debug_inject = {
           ...(state.builtin.debug_inject || {}),
-          enabled: Boolean(settings.debug_text_inject_enabled),
-          active: Boolean(settings.debug_text_inject_enabled),
-          port: settings.debug_text_inject_enabled ? 18009 : null,
+          enabled,
+          active: enabled,
+          port: enabled ? 18009 : null,
           token_file_rel: "debug/voice-debug.token",
-          camera_view_grant: { granted: false, granted_at: null, expires_at: null, ttl_secs: 300 },
+          camera_view_enabled: enabled ? Boolean(state.builtin.local.settings.debug_camera_view_enabled) : false,
+        };
+      }
+      if (Object.prototype.hasOwnProperty.call(settings, "debug_camera_view_enabled")) {
+        const camOn = Boolean(settings.debug_camera_view_enabled);
+        if (camOn && !state.builtin.debug_inject?.enabled) {
+          const err = new Error("请先开启本机 AI 调试注入");
+          err.code = "debug_inject_disabled";
+          throw err;
+        }
+        state.builtin.local.settings.debug_camera_view_enabled = camOn;
+        state.builtin.debug_inject = {
+          ...(state.builtin.debug_inject || {}),
+          camera_view_enabled: camOn && Boolean(state.builtin.debug_inject?.enabled),
         };
       }
       const keys = Object.keys(settings || {});
@@ -666,21 +682,9 @@ export async function openVoiceCenter({ local, newContext }) {
         "screen_pack_auto_keep",
         "auto_allow_devices",
         "debug_text_inject_enabled",
+        "debug_camera_view_enabled",
       ].includes(k));
       return { ...structuredClone(state.builtin), restarted: false, hot_applied: hotOnly };
-    },
-    voice_debug_camera_view_grant: async () => {
-      if (!state.builtin.debug_inject?.enabled) {
-        const err = new Error("请先开启本机 AI 调试注入");
-        err.code = "debug_inject_disabled";
-        throw err;
-      }
-      const nowSec = Math.floor(Date.now() / 1000);
-      state.builtin.debug_inject = {
-        ...state.builtin.debug_inject,
-        camera_view_grant: { granted: true, granted_at: nowSec, expires_at: nowSec + 300, ttl_secs: 300 },
-      };
-      return structuredClone(state.builtin);
     },
     // 2026-11-07：下载请求故意慢一点，验证等待期间其他模型的按钮不被锁住
     voice_local_model_download: async ({ id }) => {

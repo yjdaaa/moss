@@ -37,7 +37,6 @@ use moss_voice_server::debug_api::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 
 use super::chain_test::{
     ChainTestOptions, ChainTestSnapshot, apply_chain_test_local_override,
@@ -767,13 +766,6 @@ impl Drop for AiTestBusyGuard {
     }
 }
 
-pub(super) fn token_fingerprint_hex(token: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(token.as_bytes());
-    let digest = hasher.finalize();
-    digest.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 pub(super) struct DebugListenerHandle {
     pub(super) generation: u64,
     pub(super) port: u16,
@@ -821,12 +813,13 @@ impl Drop for ClearHostDebugPortOnDrop {
 
 pub(super) struct ActiveAiTestCancelEntry {
     pub(super) generation: u64,
+    pub(super) camera_view_epoch: Option<u64>,
     pub(super) tx: tokio::sync::watch::Sender<bool>,
 }
 
 pub(super) struct ActiveAiTestCancelGuard {
-    builtin: std::sync::Weak<BuiltinVoice>,
-    tx: tokio::sync::watch::Sender<bool>,
+    pub(super) builtin: std::sync::Weak<BuiltinVoice>,
+    pub(super) tx: tokio::sync::watch::Sender<bool>,
 }
 
 impl Drop for ActiveAiTestCancelGuard {
@@ -843,16 +836,21 @@ impl Drop for ActiveAiTestCancelGuard {
 /// 构造时原子完成：令牌代次核对 -> 全局单飞互斥 -> 激光/真实对话互斥 -> 按令牌代次登记取消通道；
 /// 外发前必须经由本会话（或携带同一 `DebugAuthGrant`）再次核对代次一致，否则拒绝且 0 外发。
 pub(super) struct DebugTestSession {
-    builtin: Arc<BuiltinVoice>,
-    auth: DebugAuthGrant,
-    cancel_rx: tokio::sync::watch::Receiver<bool>,
-    _busy_guard: AiTestBusyGuard,
-    _active_cancel: ActiveAiTestCancelGuard,
+    pub(super) builtin: Arc<BuiltinVoice>,
+    pub(super) auth: DebugAuthGrant,
+    pub(super) camera_view_epoch: Option<u64>,
+    pub(super) cancel_rx: tokio::sync::watch::Receiver<bool>,
+    pub(super) _busy_guard: AiTestBusyGuard,
+    pub(super) _active_cancel: ActiveAiTestCancelGuard,
 }
 
 impl DebugTestSession {
     pub(super) fn auth(&self) -> DebugAuthGrant {
         self.auth
+    }
+
+    pub(super) fn camera_view_epoch(&self) -> Option<u64> {
+        self.camera_view_epoch
     }
 
     pub(super) fn cancel_rx(&self) -> tokio::sync::watch::Receiver<bool> {
@@ -1965,46 +1963,13 @@ impl BuiltinVoice {
         self.begin_debug_test_session_with_cancel(auth, cancel_tx, cancel_rx)
     }
 
-    /// 同 [`Self::begin_debug_test_session`]，绑定调用方（如 HTTP 处理器 `CancelOnDrop`）持有的取消通道。
     pub(super) fn begin_debug_test_session_with_cancel(
         self: &Arc<Self>,
         auth: DebugAuthGrant,
         cancel_tx: tokio::sync::watch::Sender<bool>,
         cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<DebugTestSession, DebugApiReject> {
-        self.verify_debug_auth_grant(auth)?;
-        let busy_guard = self.try_acquire_ai_test_guard()?;
-        self.check_no_active_laser_or_voice()?;
-        let active_cancel = self.register_active_ai_test_cancel_for(auth, cancel_tx)?;
-        Ok(DebugTestSession {
-            builtin: self.clone(),
-            auth,
-            cancel_rx,
-            _busy_guard: busy_guard,
-            _active_cancel: active_cancel,
-        })
-    }
-
-    /// 在持有 `active_ai_test_cancels` 锁的前提下二次核对 `auth` 代次一致后登记取消通道，
-    /// 彻底消除“关开关/重开/退出广播取消之后旧代任务才登记”的 TOCTOU 竞态。
-    fn register_active_ai_test_cancel_for(
-        &self,
-        auth: DebugAuthGrant,
-        tx: tokio::sync::watch::Sender<bool>,
-    ) -> Result<ActiveAiTestCancelGuard, DebugApiReject> {
-        let mut list = self
-            .active_ai_test_cancels
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.verify_debug_auth_grant(auth)?;
-        list.push(ActiveAiTestCancelEntry {
-            generation: auth.generation,
-            tx: tx.clone(),
-        });
-        Ok(ActiveAiTestCancelGuard {
-            builtin: self.self_weak.clone(),
-            tx,
-        })
+        self.begin_debug_test_session_for(auth, false, cancel_tx, cancel_rx)
     }
 
     /// 向全部在途调试测试广播取消信号（关开关或退出桌面时调用；纯叶锁不阻塞）。
@@ -2191,7 +2156,7 @@ impl BuiltinVoice {
     }
 
     /// 抢占调试入口全局单飞互斥锁（私有，仅通过 [`Self::begin_debug_test_session`] 进入）。
-    fn try_acquire_ai_test_guard(&self) -> Result<AiTestBusyGuard, DebugApiReject> {
+    pub(super) fn try_acquire_ai_test_guard(&self) -> Result<AiTestBusyGuard, DebugApiReject> {
         if self
             .ai_test_busy
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)

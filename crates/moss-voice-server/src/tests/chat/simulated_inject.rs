@@ -3566,7 +3566,7 @@ fn round4_m5_simulated_turn_denies_camera_and_history_photo_by_default() {
         "M5：模拟轮次必须默认拒绝 camera_look_tool（含显式 xiaozhi）"
     );
 
-    // 2. 端到端会话测试：历史照片绝不能被模拟轮次复用，且未获桌面一次性许可时调用拍照工具直接被拒
+    // 2. 端到端会话测试：历史照片绝不能被模拟轮次复用，且未打开「允许 AI 测试看照片」开关时调用拍照工具直接被拒
     struct KeepHistoryVisionFactory;
     impl crate::vision::VisionFactory for KeepHistoryVisionFactory {
         fn ready(&self) -> bool {
@@ -3647,7 +3647,7 @@ fn round4_m5_simulated_turn_denies_camera_and_history_photo_by_default() {
             .is_some_and(|d| d.status == "done")
     });
 
-    // 再跑模拟轮次（无一次性看图许可）：不得复用历史照片，且设备拍照工具必须被拦截
+    // 再跑模拟轮次（看照片开关关闭）：不得复用历史照片，且设备拍照工具必须被拦截
     let sim_ack = server.inject_text(DEVICE, "再拍一张看看", true).unwrap();
     wait_until("模拟轮次完成", || {
         server
@@ -3671,7 +3671,7 @@ fn round4_m5_simulated_turn_denies_camera_and_history_photo_by_default() {
             .tools
             .iter()
             .any(|t| t.name == "device__self_camera_take_photo" && t.blocked),
-        "M5：无一次性许可时，模拟轮次调用拍照工具必须被拦截：{:?}",
+        "M5：未打开看照片开关时，模拟轮次调用拍照工具必须被拦截：{:?}",
         sim_detail.tools
     );
 
@@ -3679,11 +3679,11 @@ fn round4_m5_simulated_turn_denies_camera_and_history_photo_by_default() {
 }
 
 #[test]
-fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explain_endpoint() {
+fn round4_m5_simulated_camera_follows_long_lived_switch_and_guards_explain_endpoint() {
     use crate::vision::{VisionFactory, VisionSession};
     use moss_voice_providers::BoxFuture;
     use moss_voice_providers::vision::{VisionProvider, VisionReply};
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::AtomicU64;
 
     struct CountingVisionProvider {
         calls: Arc<AtomicUsize>,
@@ -3743,8 +3743,18 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
     }
 
     let vision_calls = Arc::new(AtomicUsize::new(0));
-    let one_shot_grant = Arc::new(AtomicBool::new(false));
-    let grant_for_cfg = one_shot_grant.clone();
+    let camera_epoch = Arc::new(AtomicU64::new(0));
+    let next_epoch = Arc::new(AtomicU64::new(1));
+    let set_switch = {
+        let (camera_epoch, next_epoch) = (camera_epoch.clone(), next_epoch.clone());
+        move |on: bool| {
+            camera_epoch.store(
+                if on { next_epoch.fetch_add(1, Ordering::SeqCst) } else { 0 },
+                Ordering::Release,
+            );
+        }
+    };
+    let switch_cfg = camera_epoch.clone();
 
     let questions = Arc::new(Mutex::new(Vec::new()));
     let temp = tempfile::tempdir().unwrap();
@@ -3784,8 +3794,9 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
                 calls: vision_calls.clone(),
                 questions: questions.clone(),
             })),
-            simulated_camera_consent: Some(Arc::new(move || {
-                grant_for_cfg.swap(false, Ordering::AcqRel)
+            simulated_camera_allowance: Some(Arc::new(move || {
+                let epoch = switch_cfg.load(Ordering::Acquire);
+                (epoch > 0).then_some(epoch)
             })),
             idle_timeout: Duration::from_secs(60),
             ..ServerConfig::default()
@@ -3816,8 +3827,7 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
             .any(|s| s.device_tools.iter().any(|t| t == "self.camera.take_photo"))
     });
 
-    // 1) 开启测试时间窗，直接向 /mcp/vision/explain 上传 1x1 PNG：
-    //    无一次性许可 -> 403 vision_simulated_consent_required 且 0 次识图外发
+    // 1) 开启测试时间窗，直接向 /mcp/vision/explain 上传 1x1 PNG：看照片开关关闭 -> 403 且 0 次识图外发
     let now = crate::unix_now();
     let debug_host = TestDebugHost::for_server(&server);
     let _port = debug_host.enable(&server, "tok_m5_explain_0123456789abcdef0123456789", now);
@@ -3869,32 +3879,20 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
     );
     assert_eq!(vision_calls.load(Ordering::SeqCst), 0);
 
-    // 授予 1 次桌面一次性许可 -> /mcp/vision/explain 放行 1 次、不写入 VisionPhotos，第 2 次立刻被拒
-    one_shot_grant.store(true, Ordering::Release);
-    let allowed = post_explain("看看前面");
-    assert_eq!(allowed.status(), 200);
-    assert_eq!(vision_calls.load(Ordering::SeqCst), 1);
-    assert!(
-        !one_shot_grant.load(Ordering::Acquire),
-        "M5：一次性许可必须当场消费"
-    );
-    assert!(
-        server.shared.vision_photos.take(DEVICE).is_none(),
-        "M5：测试时间窗内即使获一次性许可，也不得把模拟照片写入 VisionPhotos 留给后续轮次"
-    );
-    let second_denied = post_explain("看看前面");
-    assert_eq!(second_denied.status(), 403);
-    assert_eq!(vision_calls.load(Ordering::SeqCst), 1);
-
-    // 关闭测试时间窗后（真实对话）：无需调试许可即可正常走 /mcp/vision/explain
-    server.close_bench_window(
-        DEVICE,
-        crate::BenchWindowCloseReason::ScriptClosed,
-        "关闭时间窗恢复真实对话",
-    );
-    let real_ok = post_explain("看看前面");
-    assert_eq!(real_ok.status(), 200, "M5：真实对话看图行为不得受影响");
+    // 打开桌面长期开关 -> /mcp/vision/explain 连续多次均放行且不写入 VisionPhotos；关闭后立刻 403
+    set_switch(true);
+    assert_eq!(post_explain("看看前面").status(), 200);
+    assert_eq!(post_explain("再看一次").status(), 200);
     assert_eq!(vision_calls.load(Ordering::SeqCst), 2);
+    assert!(server.shared.vision_photos.take(DEVICE).is_none());
+    set_switch(false);
+    assert_eq!(post_explain("关开关后再看").status(), 403);
+    assert_eq!(vision_calls.load(Ordering::SeqCst), 2);
+
+    // 关闭测试时间窗后（真实对话）：无需调试看照片开关即可正常走 /mcp/vision/explain
+    server.close_bench_window(DEVICE, crate::BenchWindowCloseReason::ScriptClosed, "关闭时间窗");
+    assert_eq!(post_explain("看看前面").status(), 200);
+    assert_eq!(vision_calls.load(Ordering::SeqCst), 3);
     let _ = server.shared.vision_photos.take(DEVICE);
 
     let start = |question: &str, simulated| {
@@ -3940,10 +3938,9 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
     };
 
     // 模拟拍照下发后打断，真实拍照已下发才收到前一张照片。
-    one_shot_grant.store(true, Ordering::Release);
+    set_switch(true);
     let interrupted = start("旧模拟问题", true);
     let (_, old) = next_capture(&mut device);
-    assert!(!one_shot_grant.load(Ordering::Acquire));
     send_json(
         &mut device,
         r#"{"type":"abort","reason":"wake_word_detected"}"#,
@@ -3990,32 +3987,23 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
     );
     assert_eq!(finish(&real_literal).outcome, "done");
 
-    // 参数错误时没有下发，许可应留给下一次实际拍照。
-    one_shot_grant.store(true, Ordering::Release);
+    // 参数错误时没有下发；长期开关仍保持开启。
     finish(&start("   ", true));
-    assert!(one_shot_grant.load(Ordering::Acquire));
+    assert_ne!(camera_epoch.load(Ordering::Acquire), 0);
 
-    // 设备没拍成后可立刻重测，两次实际下发各用一份许可。
+    // 设备没拍成后无需重开开关即可连续重测，且每次仍签发独立 15 秒一次性随机票据。
     let failed = start("拍照失败", true);
     let (id, failed_wire) = next_capture(&mut device);
-    assert!(!one_shot_grant.load(Ordering::Acquire));
     // 回显跨过设备结果的 1500 字截断点，不能向模型泄露半截票据。
     let error = format!("Failed to capture photo {}{failed_wire}", "错".repeat(1440));
-    reply_mcp(
-        &mut device,
-        &id,
-        serde_json::json!({"isError":true,"content":[{"type":"text","text":error}]}),
-    );
+    reply_mcp(&mut device, &id, serde_json::json!({"isError":true,"content":[{"type":"text","text":error}]}));
     finish(&failed);
     let partial_ticket = &failed_wire[..32];
     let seen = format!("{:?}", llm.seen.lock().unwrap());
-    assert!(seen.contains("Failed to capture photo"));
-    assert!(!seen.contains(partial_ticket), "设备回显应在截断前去票");
-    one_shot_grant.store(true, Ordering::Release);
+    assert!(seen.contains("Failed to capture photo") && !seen.contains(partial_ticket));
     let question = "__moss_camera_simulated__:用户自己的文字:看看前面";
     let retry = start(question, true);
     let (id, tagged) = next_capture(&mut device);
-    assert!(!one_shot_grant.load(Ordering::Acquire));
     assert_ne!(tagged, question);
     assert!(tagged.ends_with(question));
     assert_eq!(post_explain(&failed_wire).status(), 403);
@@ -4023,25 +4011,21 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
     assert_eq!(questions.lock().unwrap().last().unwrap(), question);
     assert_eq!(post_explain(&tagged).status(), 403);
     assert!(server.shared.vision_photos.take(DEVICE).is_none());
-    reply_mcp(
-        &mut device,
-        &id,
-        serde_json::json!({"content":[{"type":"text","text":tagged}]}),
-    );
+    reply_mcp(&mut device, &id, serde_json::json!({"content":[{"type":"text","text":tagged}]}));
     let detail = finish(&retry);
-    assert!(
-        detail
-            .tools
-            .iter()
-            .any(|t| t.name == "device__self_camera_take_photo" && !t.blocked)
-    );
+    assert!(detail.tools.iter().any(|t| t.name == "device__self_camera_take_photo" && !t.blocked));
+    // 开关开启时连续第二轮仍放行；上传前关闭再重开（ABA）则旧票据立即作废，关开关后拒绝拍照
+    let second_sim = start("连续第二张", true);
+    let (id2, tagged2) = next_capture(&mut device);
+    assert_ne!(tagged2, tagged);
+    set_switch(false);
+    set_switch(true);
+    assert_eq!(post_explain(&tagged2).status(), 403);
+    reply_mcp(&mut device, &id2, serde_json::json!({"isError":true,"content":[]}));
+    finish(&second_sim);
+    set_switch(false);
     let denied = finish(&start("再拍一张", true));
-    assert!(
-        denied
-            .tools
-            .iter()
-            .any(|t| t.name == "device__self_camera_take_photo" && t.blocked)
-    );
+    assert!(denied.tools.iter().any(|t| t.name == "device__self_camera_take_photo" && t.blocked));
 
     let prefix = tagged.strip_suffix(question).unwrap();
     let nonce = prefix
@@ -4076,8 +4060,8 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
     assert!(!recorded.contains(nonce));
     assert!(!recorded.contains(partial_ticket));
 
-    // 伪造、已撤销、重复的票据均不得消费刚签发的新许可或落入真实分支。
-    one_shot_grant.store(true, Ordering::Release);
+    // 伪造、已撤销、重复的票据均不得放行或落入真实分支。
+    set_switch(true);
     let before = vision_calls.load(Ordering::SeqCst);
     for invalid in [
         &old,
@@ -4087,15 +4071,12 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
     ] {
         assert_eq!(post_explain(invalid).status(), 403);
     }
-    assert!(one_shot_grant.load(Ordering::Acquire));
     assert_eq!(vision_calls.load(Ordering::SeqCst), before);
     assert!(server.shared.vision_photos.take(DEVICE).is_none());
     let switched = start("切换调试授权", true);
     let (id, stale) = next_capture(&mut device);
     debug_host.enable(&server, "tok_n263_reopened_0123456789abcdef0123456789", now);
-    one_shot_grant.store(true, Ordering::Release);
     assert_eq!(post_explain(&stale).status(), 403);
-    assert!(one_shot_grant.load(Ordering::Acquire));
     reply_mcp(
         &mut device,
         &id,

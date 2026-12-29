@@ -99,8 +99,12 @@ try {
   );
   // n259：桌面端官方小智模式下也显示宿主调试开关、收费风险与语音未运行诚实提示
   const officialDebugSwitch = page.locator("#voice-group-ai-testing #voice-debug-inject-switch");
+  const officialCamRow = page.locator("#voice-group-ai-testing #voice-debug-camera-view-row");
+  const officialCamSwitch = page.locator("#voice-group-ai-testing #voice-debug-camera-view-switch");
   await officialDebugSwitch.waitFor({ state: "visible" });
   assert.equal(await officialDebugSwitch.isChecked(), false, "官方模式下调试开关默认关闭");
+  assert.equal(await officialCamRow.getAttribute("aria-disabled"), "true", "官方模式下调试关闭时看照片行置灰");
+  assert.equal(await officialCamSwitch.isDisabled(), true, "官方模式下调试关闭时看照片开关禁用");
   const debugWarning = /一直有效，直到手动关闭.*本机能读到令牌的程序.*可能产生模型费用/;
   const debugRow = page.locator("#voice-ai-bench-item-debug_inject");
   assert.match(await debugRow.innerText(), debugWarning);
@@ -110,8 +114,14 @@ try {
   await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.getAttribute("aria-checked") === "true");
   assert.doesNotMatch(await debugRow.innerText(), /已用|到期|配额/);
   assert.match(await debugRow.innerText(), /模型测试可用，真小智测试要先启动语音/);
+  assert.equal(await officialCamSwitch.isDisabled(), false, "官方模式下打开调试开关后看照片开关解锁");
+  await officialCamSwitch.click();
+  await confirmDialog("开启看照片");
+  await page.waitForFunction(() => document.querySelector("#voice-debug-camera-view-switch")?.getAttribute("aria-checked") === "true");
   await officialDebugSwitch.click();
   await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.getAttribute("aria-checked") === "false");
+  assert.equal(await officialCamSwitch.isChecked(), false, "官方模式下关调试开关同步关闭看照片开关");
+  assert.equal(await officialCamSwitch.isDisabled(), true, "官方模式下关调试开关后看照片开关重新禁用");
   const officialDryRunToggle = page.locator("#voice-group-ai-testing #voice-laser-dry-run-toggle");
   assert.equal(await officialDryRunToggle.isChecked(), false, "空跑开关默认关闭");
   assert.equal(await officialDryRunToggle.isDisabled(), true, "r79：未连接激光机时必须禁用空跑开关");

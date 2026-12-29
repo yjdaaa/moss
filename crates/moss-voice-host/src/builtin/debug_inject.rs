@@ -316,8 +316,192 @@ impl BuiltinVoice {
         })
     }
 
+    pub(super) fn disable_debug_camera_view_in_memory(&self) {
+        self.debug_camera_view_enabled
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.debug_camera_view_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(super) fn broadcast_cancel_active_camera_view_tests(&self) {
+        if let Ok(list) = self.active_ai_test_cancels.lock() {
+            for entry in list.iter() {
+                if entry.camera_view_epoch.is_some() {
+                    let _ = entry.tx.send(true);
+                }
+            }
+        }
+    }
+
+    pub(super) fn register_active_ai_test_cancel_for(
+        &self,
+        auth: moss_voice_server::debug_api::DebugAuthGrant,
+        tx: tokio::sync::watch::Sender<bool>,
+    ) -> Result<super::ai_test::ActiveAiTestCancelGuard, super::ai_test::DebugApiReject> {
+        let mut list = self
+            .active_ai_test_cancels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.verify_debug_auth_grant(auth)?;
+        list.push(super::ai_test::ActiveAiTestCancelEntry {
+            generation: auth.generation,
+            camera_view_epoch: None,
+            tx: tx.clone(),
+        });
+        Ok(super::ai_test::ActiveAiTestCancelGuard {
+            builtin: self.self_weak.clone(),
+            tx,
+        })
+    }
+
+    /// 构造调试测试会话并在持有 `active_ai_test_cancels` 锁的前提下同步核对令牌代次与按需看照片开关。
+    pub(super) fn begin_debug_test_session_for(
+        self: &Arc<Self>,
+        auth: moss_voice_server::debug_api::DebugAuthGrant,
+        require_camera_view: bool,
+        cancel_tx: tokio::sync::watch::Sender<bool>,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<super::ai_test::DebugTestSession, super::ai_test::DebugApiReject> {
+        self.verify_debug_auth_grant(auth)?;
+        let busy_guard = self.try_acquire_ai_test_guard()?;
+        self.check_no_active_laser_or_voice()?;
+        let mut list = self
+            .active_ai_test_cancels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.verify_debug_auth_grant(auth)?;
+        let camera_view_epoch = if require_camera_view {
+            Some(self.active_debug_camera_view_epoch(Some(auth)).ok_or_else(|| {
+                super::ai_test_senses::camera_view_disabled_reject(
+                    "请求要求回传照片或送识图模型，但「允许 AI 测试看照片」开关未开启，已拒绝拍照",
+                )
+            })?)
+        } else {
+            None
+        };
+        list.push(super::ai_test::ActiveAiTestCancelEntry {
+            generation: auth.generation,
+            camera_view_epoch,
+            tx: cancel_tx.clone(),
+        });
+        drop(list);
+        Ok(super::ai_test::DebugTestSession {
+            builtin: self.clone(),
+            auth,
+            camera_view_epoch,
+            cancel_rx,
+            _busy_guard: busy_guard,
+            _active_cancel: super::ai_test::ActiveAiTestCancelGuard {
+                builtin: self.self_weak.clone(),
+                tx: cancel_tx,
+            },
+        })
+    }
+
+    pub(super) fn enable_debug_camera_view_in_memory(&self) {
+        self.debug_camera_view_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.debug_camera_view_enabled
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// 处理 `local_save` 里的调试总开关与「允许 AI 测试看照片」开关热更新。
+    /// 若补丁只含这两个键则返回 `Ok(Some(status))` 直接热生效；否则返回 `Ok(None)` 继续处理其余字段。
+    pub(super) fn apply_debug_switch_patches(
+        &self,
+        patch: &Value,
+    ) -> Result<Option<Value>, CenterError> {
+        let invalid = |message: &str| CenterError::new("voice_settings_invalid", 400, message);
+        let debug_inject_patch = match patch.get("debug_text_inject_enabled") {
+            Some(v) => Some(
+                v.as_bool()
+                    .ok_or_else(|| invalid("本机 AI 调试注入开关取值不正确"))?,
+            ),
+            None => None,
+        };
+        let debug_camera_view_patch = match patch.get("debug_camera_view_enabled") {
+            Some(v) => Some(
+                v.as_bool()
+                    .ok_or_else(|| invalid("允许 AI 测试看照片开关取值不正确"))?,
+            ),
+            None => None,
+        };
+        if debug_inject_patch == Some(false) && debug_camera_view_patch == Some(true) {
+            return Err(CenterError::new(
+                "debug_inject_disabled",
+                403,
+                "本机 AI 调试注入关闭时不能打开「允许 AI 测试看照片」",
+            ));
+        }
+        if let Some(enabled) = debug_inject_patch {
+            self.set_debug_text_inject_enabled(enabled)?;
+        }
+        if let Some(enabled) = debug_camera_view_patch {
+            self.set_debug_camera_view_enabled(enabled)?;
+        }
+        if debug_inject_patch.is_some() || debug_camera_view_patch.is_some() {
+            let only_debug_flags = patch.as_object().is_some_and(|obj| {
+                obj.keys().all(|k| {
+                    matches!(
+                        k.as_str(),
+                        "debug_text_inject_enabled" | "debug_camera_view_enabled"
+                    )
+                })
+            });
+            if only_debug_flags {
+                let mut status = self.status();
+                status["restarted"] = Value::Bool(false);
+                status["hot_applied"] = Value::Bool(true);
+                return Ok(Some(status));
+            }
+        }
+        Ok(None)
+    }
+
+    /// 热切换「允许 AI 测试看照片」开关：依附于 `debug_text_inject_enabled`，
+    /// 调试开关关着时禁止打开；关闭立即失效并取消在途看照片/识图测试，重启保持持久化状态。
+    pub(super) fn set_debug_camera_view_enabled(&self, enabled: bool) -> Result<(), CenterError> {
+        let _server_guard = self
+            .server
+            .lock()
+            .map_err(|_| internal("内置语音服务状态锁失败"))?;
+        if !enabled {
+            self.disable_debug_camera_view_in_memory();
+            self.broadcast_cancel_active_camera_view_tests();
+            moss_voice::settings::update_voice(&self.settings_file(), |s| {
+                s.builtin_local.debug_camera_view_enabled = false;
+                Ok(())
+            })
+            .map_err(|msg| CenterError::new("voice_settings_write_failed", 500, msg))?;
+            return Ok(());
+        }
+        if !self.debug_gate.is_enabled_valid()
+            || !self.settings().builtin_local.debug_text_inject_enabled
+        {
+            return Err(CenterError::new(
+                "debug_inject_disabled",
+                403,
+                "请先开启「允许本机 AI 调试注入」开关，再开启「允许 AI 测试看照片」",
+            ));
+        }
+        if self
+            .debug_camera_view_enabled
+            .load(std::sync::atomic::Ordering::Acquire)
+            && self.settings().builtin_local.debug_camera_view_enabled
+        {
+            return Ok(());
+        }
+        moss_voice::settings::update_voice(&self.settings_file(), |s| {
+            s.builtin_local.debug_camera_view_enabled = true;
+            Ok(())
+        })
+        .map_err(|msg| CenterError::new("voice_settings_write_failed", 500, msg))?;
+        self.enable_debug_camera_view_in_memory();
+        Ok(())
+    }
+
     /// 热切换 `debug_text_inject_enabled`：开启生成 0600 随机令牌并启动宿主持有的 `127.0.0.1` 调试入口；
-    /// 关闭立即作废令牌、广播取消在途测试、关闭全部测试时间窗、删文件并在释放 `server` 锁后回收子进程与停监听。
+    /// 关闭立即作废令牌、联动关闭看照片开关、广播取消在途测试、关闭全部测试时间窗、删文件并在释放 `server` 锁后回收子进程与停监听。
     /// 整个过程不断开已连接小智，也绝不拿着 `server` 锁等模型加载结束。
     pub(super) fn set_debug_text_inject_enabled(&self, enabled: bool) -> Result<(), CenterError> {
         if !enabled {
@@ -326,7 +510,7 @@ impl BuiltinVoice {
                     .server
                     .lock()
                     .map_err(|_| internal("内置语音服务状态锁失败"))?;
-                self.clear_debug_camera_view_grant();
+                self.disable_debug_camera_view_in_memory();
                 self.debug_gate.disable();
                 self.broadcast_cancel_active_ai_tests();
                 if let Some(server) = server_guard.as_ref() {
@@ -339,6 +523,7 @@ impl BuiltinVoice {
                 remove_debug_files(&self.host.runtime_root.path);
                 let write_err = moss_voice::settings::update_voice(&self.settings_file(), |s| {
                     s.builtin_local.debug_text_inject_enabled = false;
+                    s.builtin_local.debug_camera_view_enabled = false;
                     Ok(())
                 })
                 .err()
@@ -362,12 +547,18 @@ impl BuiltinVoice {
 
         let issued_at = unix_now_secs();
         let token = generate_random_token().map_err(internal)?;
-        self.clear_debug_camera_view_grant();
+        let was_enabled = self.debug_gate.is_enabled_valid();
+        if !was_enabled {
+            self.disable_debug_camera_view_in_memory();
+        } else {
+            self.debug_camera_view_epoch
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         write_token_file_0600(&self.debug_dir(), &self.debug_token_path(), &token)
             .map_err(internal)?;
 
         let rollback_in_lock = |server_opt: Option<&VoiceServer>| -> Option<u64> {
-            self.clear_debug_camera_view_grant();
+            self.disable_debug_camera_view_in_memory();
             self.debug_gate.disable();
             self.broadcast_cancel_active_ai_tests();
             if let Some(server) = server_opt {
@@ -420,6 +611,9 @@ impl BuiltinVoice {
         }
         if let Err(msg) = moss_voice::settings::update_voice(&self.settings_file(), |s| {
             s.builtin_local.debug_text_inject_enabled = true;
+            if !was_enabled {
+                s.builtin_local.debug_camera_view_enabled = false;
+            }
             Ok(())
         }) {
             let stopped_gen = rollback_in_lock(server_guard.as_ref());
@@ -435,7 +629,15 @@ impl BuiltinVoice {
 
     /// 只有启动时才读取持久化授权。旧版已过期或不完整的凭据不能恢复。
     pub(super) fn restore_debug_api_on_startup(&self) {
-        if !self.settings().builtin_local.debug_text_inject_enabled {
+        let local = self.settings().builtin_local;
+        if !local.debug_text_inject_enabled {
+            self.disable_debug_camera_view_in_memory();
+            if local.debug_camera_view_enabled {
+                let _ = moss_voice::settings::update_voice(&self.settings_file(), |s| {
+                    s.builtin_local.debug_camera_view_enabled = false;
+                    Ok(())
+                });
+            }
             return;
         }
         let now = unix_now_secs();
@@ -457,6 +659,11 @@ impl BuiltinVoice {
             return;
         };
         self.debug_gate.enable(token, meta.issued_at);
+        if local.debug_camera_view_enabled {
+            self.enable_debug_camera_view_in_memory();
+        } else {
+            self.disable_debug_camera_view_in_memory();
+        }
         let preferred_port = if cfg!(test) { 0 } else { DEFAULT_DEBUG_PORT };
         match self.ensure_host_debug_listener(preferred_port) {
             Ok(port) => {
@@ -486,10 +693,10 @@ impl BuiltinVoice {
         }
     }
 
-    /// 桌面程序退出时：先在内存里关闭门禁（阻断一切在途请求登记），再广播取消与停监听，
-    /// 同时保留磁盘上令牌与元数据供下次启动恢复。
+    /// 桌面程序退出时：先在内存里关闭门禁与看照片开关（阻断一切在途请求登记），再广播取消与停监听，
+    /// 同时保留磁盘上令牌、元数据与开关设置供下次启动恢复。
     pub(super) fn stop_debug_api_listener_for_shutdown(&self) {
-        self.clear_debug_camera_view_grant();
+        self.disable_debug_camera_view_in_memory();
         self.debug_gate.disable();
         self.stop_host_debug_listener();
         self.sync_live_voice_ports_current();
@@ -510,7 +717,7 @@ impl BuiltinVoice {
             .ok()
             .and_then(|g| g.as_ref().map(VoiceServer::bench_windows))
             .unwrap_or_default();
-        let camera_view_grant = self.debug_camera_view_grant_status();
+        let camera_view_enabled = self.is_debug_camera_view_enabled();
         json!({
             "enabled": enabled,
             "active": enabled && port.is_some(),
@@ -519,7 +726,7 @@ impl BuiltinVoice {
             "issued_at": enabled.then_some(active.issued_at),
             "token_file_rel": DEBUG_TOKEN_REL,
             "meta_file_rel": DEBUG_META_REL,
-            "camera_view_grant": camera_view_grant,
+            "camera_view_enabled": camera_view_enabled,
             "bench_windows": bench_windows,
         })
     }

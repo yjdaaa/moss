@@ -186,6 +186,59 @@ html.is-phone .m-advanced-sheet-foot .m-btn {
   min-height: 44px;
 }
 
+/* 手机窄屏下调试总开关行含状态胶囊与开关，允许控件折行避免左栏被挤成单字列 */
+html.is-phone #voice-ai-bench-item-debug_inject > .m-row:first-child {
+  flex-wrap: wrap;
+}
+
+html.is-phone #voice-ai-bench-item-debug_inject > .m-row:first-child > .m-row-t {
+  flex: 1 1 200px;
+}
+
+html.is-phone #voice-ai-bench-item-debug_inject > .m-row:first-child > .m-row-ctrl {
+  margin-left: auto;
+}
+
+/* 触屏手机上开关外框保持 ≥ 44px 可点高度，视觉滑轨与平板一致 */
+html.is-phone .m-advanced-stack .m-switch {
+  width: 54px;
+  height: 44px;
+  background: transparent;
+  box-shadow: none;
+  border-radius: var(--m-r-in);
+}
+
+html.is-phone .m-advanced-stack .m-switch::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 50%;
+  width: 52px;
+  height: 32px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: var(--m-sw-off);
+  box-shadow: var(--m-sw-track-sh);
+  transition: background var(--m-dur-mid) var(--m-ease);
+}
+
+html.is-phone .m-advanced-stack .m-switch[aria-checked="true"]::before {
+  background: var(--m-sw-on);
+  box-shadow: none;
+}
+
+html.is-phone .m-advanced-stack .m-switch::after {
+  left: 3px;
+  top: 50%;
+  width: 28px;
+  height: 28px;
+  transform: translateY(-50%);
+}
+
+html.is-phone .m-advanced-stack .m-switch[aria-checked="true"]::after {
+  transform: translate(20px, -50%);
+}
+
 .m-settings-sub-gap {
   margin-top: 18px;
 }

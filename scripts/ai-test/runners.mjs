@@ -135,7 +135,7 @@ export function validateDebugResponse(kind, d, expected = {}) {
       return { ok: false, reason: "quality.ok=false（如全黑或纯色）但顶层 ok=true" };
     }
     if (expected.includeImage) {
-      if (d.consent_consumed !== true) return { ok: false, reason: "未确认消费一次性看图许可" };
+      if (d.camera_view_allowed !== true) return { ok: false, reason: "未确认已开启「允许 AI 测试看照片」开关" };
       const encoded = d.image?.base64;
       if (d.image?.mime !== "image/jpeg" || typeof encoded !== "string" || !encoded) {
         return { ok: false, reason: "请求了照片但缺少 JPEG 图片" };
@@ -852,10 +852,10 @@ export async function runCameraCaptureTest({
       camInfo.next_step || "请在 MOSS 桌面端「摄像头」页连接并授权外置 USB 或局域网摄像头。",
     );
   }
-  if ((includeImage || describe) && camInfo?.view_grant && camInfo.view_grant.granted !== true) {
+  if ((includeImage || describe) && camInfo && camInfo.camera_view_enabled !== true) {
     return notTested(
-      "请求查看照片或识图，但尚未在桌面主窗口点击「允许 AI 看下一张照片」（5 分钟内单次有效），未拍照",
-      "请用户在 MOSS 桌面端「AI 中心 › AI 测试与验收」点击「允许 AI 看下一张照片」后再运行。",
+      "请求查看照片或识图，但尚未在桌面主窗口打开「允许 AI 测试看照片」开关，未拍照",
+      "请用户在 MOSS 桌面端「设置 → 高级 › AI 测试与验收」打开「允许 AI 测试看照片」开关后再运行。",
     );
   }
 
@@ -886,7 +886,7 @@ export async function runCameraCaptureTest({
   };
   const notes = [];
   if (includeImage) {
-    notes.push("已按用户一次性许可请求照片；按隐私规则，归档文件（samples.jsonl/summary.json/report.md）不保存图片像素，仅保留尺寸与质量指标。");
+    notes.push("已按「允许 AI 测试看照片」开关请求照片；按隐私规则，归档文件（samples.jsonl/summary.json/report.md）不保存图片像素，仅保留尺寸与质量指标。");
   }
 
   return runDebugSamplingLoop({
@@ -945,7 +945,7 @@ export async function runCameraCaptureTest({
           capture_ms: d.capture_ms,
           quality: d.quality,
           image_returned_not_archived: Boolean(d.image?.base64),
-          consent_consumed: Boolean(d.consent_consumed),
+          camera_view_allowed: Boolean(d.camera_view_allowed),
         },
         vision,
         category: d.ok ? null : (d.quality?.ok ? "other" : "setting"),
@@ -1931,8 +1931,8 @@ export async function runDoctor({ runtimeDir = null } = {}) {
       }
       if (cam.ready === true) {
         const srcs = [cam.usb?.ready && "外置 USB", cam.lan?.ready && "局域网"].filter(Boolean).join(" / ");
-        const grantHint = cam.view_grant?.granted ? "；已允许 AI 看下一张照片" : "；默认不回传图片（需看图/识图时请在桌面点「允许 AI 看下一张照片」）";
-        return chk(true, "user", `已就绪（${srcs || "可用"}${grantHint}）`, "如需看图或识图，在桌面「AI 中心 › AI 测试与验收」点击「允许 AI 看下一张照片」。");
+        const viewHint = cam.camera_view_enabled === true ? "；已开启「允许 AI 测试看照片」" : "；默认不回传图片（需看图/识图时请在桌面开启「允许 AI 测试看照片」）";
+        return chk(true, "user", `已就绪（${srcs || "可用"}${viewHint}）`, "如需看图或识图，在桌面「设置 → 高级 › AI 测试与验收」打开「允许 AI 测试看照片」开关。");
       }
       return chk(
         false,

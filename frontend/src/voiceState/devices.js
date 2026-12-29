@@ -357,20 +357,17 @@ export const DEBUG_TEXT_INJECT_CONFIRM_OPTIONS = {
   confirmText: "开启调试注入",
 };
 
-/** 桌面主窗口「允许 AI 看下一张照片」一次性许可确认文案（5 分钟有效、单次消费、关开关作废）。 */
-export const DEBUG_CAMERA_VIEW_GRANT_CONFIRM_TEXT =
-  "点击确认后，允许本机 AI 调试入口在接下来 5 分钟内获取下一张已选外置 USB / 局域网摄像头照片或送当前识图模型分析：\n" +
-  "• 仅限单次使用，用完一次或拍摄失败即作废；\n" +
-  "• 关闭调试开关、满 5 分钟或重启 MOSS 立即作废；\n" +
-  "• 绝不调用电脑内置或虚拟摄像头，照片全程纯内存不落盘。";
+/** 开启「允许 AI 测试看照片」前的确认文案与弹窗选项（n268）。 */
+export const DEBUG_CAMERA_VIEW_CONFIRM_TEXT =
+  "打开后一直有效，直到你手动关闭（关闭本机 AI 调试开关时会一并关闭）。期间 AI 测试可多次获取你选定的摄像头画面，照片可能会发给你绑定的云端识图模型，可能产生模型费用。";
 
-export const DEBUG_CAMERA_VIEW_GRANT_CONFIRM_OPTIONS = {
-  title: "允许 AI 看下一张照片？",
+export const DEBUG_CAMERA_VIEW_CONFIRM_OPTIONS = {
+  title: "开启允许 AI 测试看照片？",
   tone: "warning",
-  confirmText: "允许看下一张",
+  confirmText: "开启看照片",
 };
 
-/** 本机 AI 调试文字注入状态视图（VA5 / n259；绝不包含令牌原文）。 */
+/** 本机 AI 调试文字注入状态视图（VA5 / n259 / n268；绝不包含令牌原文）。 */
 export function debugInjectStateView(status) {
   const info = status?.debug_inject && typeof status.debug_inject === "object" ? status.debug_inject : {};
   const enabled = info.enabled === true || status?.local?.settings?.debug_text_inject_enabled === true;
@@ -378,20 +375,17 @@ export function debugInjectStateView(status) {
   const port = Number.isInteger(info.port) && info.port > 0 ? info.port : null;
   const tokenFileRel = String(info.token_file_rel || "debug/voice-debug.token");
   const voiceRunning = status?.running === true;
-  const grantObj = info.camera_view_grant && typeof info.camera_view_grant === "object" ? info.camera_view_grant : null;
-  const grantExpiresAt = Number(grantObj?.expires_at) > 0 ? Number(grantObj.expires_at) : 0;
-  const cameraViewGrant = {
-    granted: Boolean(enabled && grantObj?.granted === true && grantExpiresAt > 0),
-    expiresAt: enabled && grantObj?.granted === true ? grantExpiresAt : 0,
-    ttlSecs: Number.isInteger(grantObj?.ttl_secs) && grantObj.ttl_secs > 0 ? grantObj.ttl_secs : 300,
-  };
+  const cameraViewEnabled = Boolean(
+    enabled &&
+      (info.camera_view_enabled === true || status?.local?.settings?.debug_camera_view_enabled === true),
+  );
   return {
     enabled,
     active,
     port,
     tokenFileRel,
     voiceRunning,
-    cameraViewGrant,
+    cameraViewEnabled,
     showDeviceInput(device, online) {
       return Boolean(enabled && online && device?.status === "allowed");
     },

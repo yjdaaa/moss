@@ -195,6 +195,8 @@ try {
   }
   const origVpForBench = page.viewportSize();
   await page.setViewportSize({ width: 720, height: 1000 });
+  await flushUi();
+  await page.locator("#voice-group-ai-testing").waitFor({ state: "visible" });
   const narrowBench = await page.evaluate(() => {
     const hub = document.getElementById("voice-group-ai-testing");
     return {
@@ -207,7 +209,11 @@ try {
       path: path.join(process.env.VOICE_QA_DIR, "voice-ai-bench-hub-narrow.png"),
     });
   }
-  if (origVpForBench) await page.setViewportSize(origVpForBench);
+  if (origVpForBench) {
+    await page.setViewportSize(origVpForBench);
+    await flushUi();
+    await page.locator("#voice-group-ai-testing").waitFor({ state: "visible" });
+  }
   const hubOrderOk = await page.evaluate(() => {
     const ids = [
       "voice-ai-bench-checklist",
@@ -226,29 +232,119 @@ try {
   assert.equal(hubOrderOk, true, "VD6/LD/n151：AI 联调与测试内部顺序（状态清单 → 提示词复制 → 默认折叠高级分组［含外放与录音台］→ 激光空跑与测试说明）必须严格一致");
   assert.equal(await page.locator("#voice-debug-inject-box").count(), 0, "不再在底部重复渲染第二份调试注入开关卡片");
   assert.equal(await page.locator("#voice-asr-corpus-section").count(), 0, "识别语料已并入完整过程记录与对话记录与排障");
-  // 验证合并进清单首行的调试注入开关仍保留确认弹窗、原 id 与开启后令牌元信息
+  // 验证调试注入开关与依附其下的「允许 AI 测试看照片」长期开关（置灰、首次打开确认、手动关、连带关、窄屏/深色/触屏 44px）
   const debugSwitch = page.locator("#voice-ai-bench-item-debug_inject #voice-debug-inject-switch");
+  const camRow = page.locator("#voice-ai-bench-item-debug_inject #voice-debug-camera-view-row");
+  const camSwitch = page.locator("#voice-ai-bench-item-debug_inject #voice-debug-camera-view-switch");
   assert.equal(await debugSwitch.isChecked(), false, "调试注入开关默认关闭");
+  await camRow.waitFor({ state: "visible" });
+  assert.match(await camRow.innerText(), /允许 AI 测试看照片[\s\S]*打开后一直有效，直到你关闭；只用你选定的摄像头/);
+  assert.equal(await camRow.getAttribute("aria-disabled"), "true", "调试开关关闭时看照片行必须置灰");
+  assert.equal(await camSwitch.isDisabled(), true, "调试开关关闭时看照片开关必须禁用");
+  assert.equal(await camSwitch.isChecked(), false, "看照片开关默认关闭");
+  assert.equal(await page.locator("#voice-debug-camera-view-grant-btn").count(), 0, "旧一次性许可按钮必须彻底移除");
   await debugSwitch.click();
   await confirmDialog("开启调试注入");
   await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.getAttribute("aria-checked") === "true");
   await page.locator("#voice-ai-bench-item-debug_inject #voice-debug-inject-meta").waitFor({ state: "visible" });
-  // 桌面主窗口「允许 AI 看下一张照片」一次性许可按钮：先确认再调 voice_debug_camera_view_grant，关开关后隐藏
-  const grantBtn = page.locator("#voice-ai-bench-item-debug_inject #voice-debug-camera-view-grant-btn");
-  await grantBtn.waitFor({ state: "visible" });
-  await grantBtn.click();
-  await confirmDialog("允许看下一张");
-  await page.locator("#voice-ai-bench-item-debug_inject #voice-debug-camera-view-grant-status").filter({ hasText: "已允许看下一张" }).waitFor({ state: "visible" });
-  assert.ok(calls.some((c) => c.command === "voice_debug_camera_view_grant"), "确认后必须调用主窗口命令 voice_debug_camera_view_grant");
+  assert.equal(await camRow.getAttribute("aria-disabled"), null, "打开调试开关后看照片行解锁");
+  assert.equal(await camSwitch.isDisabled(), false, "打开调试开关后看照片开关可用");
+  assert.equal(await camSwitch.isChecked(), false, "打开调试开关不会自动打开看照片开关");
+  // 首次打开需确认并说明可能发给绑定的云端识图模型；点取消保持关闭
+  await camSwitch.click();
+  assert.match(await page.getByTestId("app-dialog").innerText(), /云端识图模型/);
+  await page.getByTestId("app-dialog").locator('[data-dialog-action="cancel"]').click();
+  await page.getByTestId("app-dialog").waitFor({ state: "detached" });
+  assert.equal(await camSwitch.isChecked(), false, "取消确认不得开启看照片开关");
+  // 确认打开
+  await camSwitch.click();
+  await confirmDialog("开启看照片");
+  await page.waitForFunction(() => document.querySelector("#voice-debug-camera-view-switch")?.getAttribute("aria-checked") === "true");
+  assert.ok(
+    calls.some((c) => c.command === "voice_local_save" && c.args?.settings?.debug_camera_view_enabled === true),
+    "确认后必须调用主窗口命令 voice_local_save 保存 debug_camera_view_enabled: true",
+  );
+  assert.equal(calls.some((c) => c.command === "voice_debug_camera_view_grant"), false, "不得调用已移除的旧命令");
   if (process.env.VOICE_QA_DIR) {
+    await page.clock.fastForward(400);
+    await flushUi();
     await page.locator(".m-main").evaluate((el) => el.scrollTo(0, 0));
     await page.locator("#voice-group-ai-testing").screenshot({
       path: path.join(process.env.VOICE_QA_DIR, "voice-ai-bench-hub-switch-on.png"),
     });
+    // 深色主题截图与校验
+    const prevTheme = await page.evaluate(() => document.documentElement.getAttribute("data-theme") || "");
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await page.clock.fastForward(400);
+    await flushUi();
+    await page.locator("#voice-group-ai-testing").screenshot({
+      path: path.join(process.env.VOICE_QA_DIR, "voice-ai-bench-hub-dark.png"),
+    });
+    await page.evaluate((t) => {
+      if (t) document.documentElement.setAttribute("data-theme", t);
+      else document.documentElement.removeAttribute("data-theme");
+    }, prevTheme);
+    await flushUi();
   }
+  // 窄屏与触屏（手机 375px、平板竖屏 768px、平板横屏 1024px）零溢出且触屏可点区 ≥ 44px
+  for (const [label, vp, cls] of [
+    ["手机 375px", { width: 375, height: 844 }, ["is-phone", "is-handset"]],
+    ["平板竖屏 768px", { width: 768, height: 1024 }, ["is-phone", "is-tablet", "is-tablet-portrait"]],
+    ["平板横屏 1024px", { width: 1024, height: 768 }, ["is-tablet", "is-tablet-landscape"]],
+  ]) {
+    await page.setViewportSize(vp);
+    await page.clock.fastForward(200);
+    await flushUi();
+    await page.locator("#voice-debug-camera-view-switch").waitFor({ state: "visible" });
+    await page.evaluate((classes) => {
+      document.documentElement.classList.remove("is-phone", "is-handset", "is-tablet", "is-tablet-portrait", "is-tablet-landscape");
+      for (const c of classes) document.documentElement.classList.add(c);
+    }, cls);
+    await page.clock.fastForward(400);
+    await flushUi();
+    const geom = await page.evaluate((classes) => {
+      const root = document.documentElement;
+      for (const c of classes) root.classList.add(c);
+      const row = document.getElementById("voice-debug-camera-view-row");
+      const sw = document.getElementById("voice-debug-camera-view-switch");
+      const rr = row.getBoundingClientRect();
+      const sr = sw.getBoundingClientRect();
+      return {
+        rowOverflow: row.scrollWidth > row.clientWidth + 1,
+        swInside: sr.left >= rr.left - 1 && sr.right <= rr.right + 1,
+        swW: sr.width,
+        swH: sr.height,
+      };
+    }, cls);
+    assert.equal(geom.rowOverflow, false, `${label} 下看照片行不得横向溢出`);
+    assert.equal(geom.swInside, true, `${label} 下看照片开关不得穿出行边界`);
+    assert.ok(geom.swW >= 44 && geom.swH >= 44, `${label} 触屏可点区须 ≥ 44px，实测 ${geom.swW}x${geom.swH}`);
+    if (process.env.VOICE_QA_DIR) {
+      await page.locator("#voice-group-ai-testing").screenshot({
+        path: path.join(process.env.VOICE_QA_DIR, `voice-ai-bench-hub-${vp.width}.png`),
+        animations: "disabled",
+      });
+    }
+  }
+  await page.evaluate(() => document.documentElement.classList.remove("is-phone", "is-handset", "is-tablet", "is-tablet-portrait", "is-tablet-landscape"));
+  if (origVpForBench) {
+    await page.setViewportSize(origVpForBench);
+    await page.clock.fastForward(200);
+    await flushUi();
+    await page.locator("#voice-debug-camera-view-switch").waitFor({ state: "visible" });
+  }
+  // 手动关闭看照片开关：立即关闭无需弹窗，再开并关调试总开关验证连带关闭
+  await camSwitch.click();
+  await page.waitForFunction(() => document.querySelector("#voice-debug-camera-view-switch")?.getAttribute("aria-checked") === "false");
+  assert.equal(await page.getByTestId("app-dialog").count(), 0, "手动关闭看照片开关不弹确认框");
+  await camSwitch.click();
+  await confirmDialog("开启看照片");
+  await page.waitForFunction(() => document.querySelector("#voice-debug-camera-view-switch")?.getAttribute("aria-checked") === "true");
   await debugSwitch.click();
   await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.getAttribute("aria-checked") === "false");
-  assert.equal(await grantBtn.count(), 0, "关闭调试开关后必须隐藏看图许可按钮");
+  assert.equal(await camSwitch.isChecked(), false, "关闭调试开关时必须连带关闭看照片开关");
+  assert.equal(await camSwitch.isDisabled(), true, "关闭调试开关后看照片开关重新禁用");
+  assert.equal(await camRow.getAttribute("aria-disabled"), "true", "关闭调试开关后看照片行重新置灰");
   // 测试时间窗：平铺警告条持续刷新；刷新失败或到期立刻停止宣称「已锁定」，警告色与窄屏可见
   const activeBanner = page.locator("#voice-ai-bench-active-banner");
   const statusCalls = () => calls.filter((c) => c.command === "voice_builtin_status").length;

@@ -4411,25 +4411,15 @@ test("立即结束测试：成功后本地立刻摘掉目标设备的锁定标�
   assert.equal(withBenchWindowEnded(null, "d1"), null);
 });
 
-test("一次性看图许可状态视图：仅在调试开关开启且许可有效时为 granted，关闭或缺失一律为 false", async () => {
-  const { debugInjectStateView } = await import("../src/shared/voice/voiceState.js");
-  const granted = debugInjectStateView({
-    debug_inject: {
-      enabled: true,
-      active: true,
-      port: 18009,
-      camera_view_grant: { granted: true, expires_at: 1_900_000_300, ttl_secs: 300 },
-    },
-  });
-  assert.equal(granted.cameraViewGrant.granted, true);
-  assert.equal(granted.cameraViewGrant.expiresAt, 1_900_000_300);
-
-  const disabled = debugInjectStateView({
-    debug_inject: {
-      enabled: false,
-      active: false,
-      camera_view_grant: { granted: true, expires_at: 1_900_000_300, ttl_secs: 300 },
-    },
-  });
-  assert.equal(disabled.cameraViewGrant.granted, false, "调试开关关闭时许可视图必须为 false");
+test("允许 AI 测试看照片开关视图与确认文案：依附调试开关，关调试时恒为 false", async () => {
+  const { DEBUG_CAMERA_VIEW_CONFIRM_OPTIONS, DEBUG_CAMERA_VIEW_CONFIRM_TEXT, debugInjectStateView } = await import("../src/shared/voice/voiceState.js");
+  assert.match(DEBUG_CAMERA_VIEW_CONFIRM_TEXT, /一直有效.*手动关闭.*云端识图模型/);
+  assert.equal(DEBUG_CAMERA_VIEW_CONFIRM_OPTIONS.tone, "warning");
+  const enabled = debugInjectStateView({ debug_inject: { enabled: true, active: true, port: 18009, camera_view_enabled: true } });
+  assert.equal(enabled.cameraViewEnabled, true);
+  assert.equal(Object.hasOwn(enabled, "cameraViewGrant"), false);
+  const fromSettings = debugInjectStateView({ local: { settings: { debug_text_inject_enabled: true, debug_camera_view_enabled: true } }, debug_inject: { enabled: true, active: true, port: 18009 } });
+  assert.equal(fromSettings.cameraViewEnabled, true);
+  const disabled = debugInjectStateView({ local: { settings: { debug_text_inject_enabled: false, debug_camera_view_enabled: true } }, debug_inject: { enabled: false, active: false, camera_view_enabled: true } });
+  assert.equal(disabled.cameraViewEnabled, false, "调试开关关闭时看照片开关必须为 false");
 });

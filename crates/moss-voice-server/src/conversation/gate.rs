@@ -129,7 +129,7 @@ impl Turn {
             let camera_latch = self.camera_latch.clone();
             let camera_sticky = self.camera_sticky.clone();
             let permission = self.permission.clone();
-            let simulated_camera_consent = self.simulated_camera_consent.clone();
+            let simulated_camera_allowance = self.simulated_camera_allowance.clone();
             set.spawn(async move {
                 let began = Instant::now();
                 let device_target = device
@@ -165,10 +165,10 @@ impl Turn {
                 };
                 let mut blocked_reason = if effective_simulated {
                     if is_camera_tool {
-                        // 先确认有受控拍照路径。选源失败、缺设备、未下发都不消费许可。
+                        // 先确认有受控拍照路径与已注入的看图开关回调。
                         let routed = ((is_camera_look || redirect_legacy_camera) && host_look.is_some())
                             || device_target.is_some_and(|(_, name)| name == "self.camera.take_photo");
-                        (!look_disabled && (!routed || simulated_camera_consent.is_none()))
+                        (!look_disabled && (!routed || simulated_camera_allowance.is_none()))
                             .then(|| crate::sim_guard::SIMULATED_CAMERA_DENIED_REASON.to_owned())
                     } else {
                         let trusted_ro = tools.trusted_read_only(&call.function.name);
@@ -216,7 +216,7 @@ impl Turn {
                             permission.clone(),
                             turn_trace.clone(),
                             effective_simulated,
-                            simulated_camera_consent.as_ref(),
+                            simulated_camera_allowance.as_ref(),
                         ),
                     )
                     .await

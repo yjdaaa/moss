@@ -149,10 +149,12 @@ pub struct BuiltinVoice {
     debug_listener_live_ports: Arc<Mutex<std::collections::HashMap<u64, u16>>>,
     /// 调试入口全站测试单飞互斥标记（同一时间最多运行一个测试）
     ai_test_busy: Arc<std::sync::atomic::AtomicBool>,
-    /// 活跃调试测试（槽位/整链/离线合成）按令牌代次标记的取消广播发送端：关开关、重开或退出桌面时精准中止
+    /// 活跃调试测试（槽位/整链/离线合成/摄像头等）按令牌代次标记的取消广播发送端：关开关、重开或退出桌面时精准中止
     active_ai_test_cancels: Mutex<Vec<ai_test::ActiveAiTestCancelEntry>>,
-    /// 桌面主窗口「允许 AI 看下一张照片」签发的一次性 5 分钟有效内存许可（关开关/过期/重开/重启均自动作废）
-    debug_camera_view_grant: Mutex<Option<ai_test_senses::CameraViewGrant>>,
+    /// 桌面主窗口「允许 AI 测试看照片」开关内存态（与设置项同步，退出仅清内存不写盘）
+    debug_camera_view_enabled: std::sync::atomic::AtomicBool,
+    /// 「允许 AI 测试看照片」开关与调试授权联动代次（每次状态变化或调试令牌换代递增，防抓拍/识图途中关了又开）
+    debug_camera_view_epoch: std::sync::atomic::AtomicU64,
     memory: Arc<MemoryService>,
     speaker: Arc<moss_voice_server::speaker_enrollment::SpeakerEnrollment>,
     speaker_backend: Arc<DesktopSpeakerBackend>,
@@ -424,7 +426,8 @@ fn normalize_agent_save(
 impl BuiltinVoice {
     /// MOSS 退出时停止内置语音服务、Colab CLI 后台进程及本地 Jev（OneJev / Laya）子进程（在急停之后调用）。
     pub fn shutdown(&self) {
-        // 退出一开始立即在内存里关调试门禁并广播取消（不等试听收尾与停服），同时保留磁盘令牌供重启恢复。
+        // 退出一开始立即在内存里关调试门禁与看照片开关并广播取消（不等试听收尾与停服），同时保留磁盘令牌与设置供重启恢复。
+        self.disable_debug_camera_view_in_memory();
         self.debug_gate.disable();
         self.broadcast_cancel_active_ai_tests();
         self.camera_runtime.signal_cancel();
