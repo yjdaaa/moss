@@ -1,14 +1,35 @@
 use super::*;
 use laser_runtime::agent_store::AgentPermissionMode;
 
+enum PolicyApproval {
+    Home,
+    Agent(AgentPermissionMode),
+}
+
 impl ApprovalService {
     /// 创建审批。可信调用方 + 原请求编号生成作用域哈希；相同编号但不同内容返回冲突。
     /// 审批与“创建”审计（以及删除 `confirmed` 的审计）在同一事务中写入，审计写不进去就不创建。
     pub fn create(&self, request: NewApproval) -> Result<ApprovalRecord, ApprovalError> {
-        self.create_with_policy(request, None)
+        self.create_inner(request, None)
     }
 
-    /// 唯一允许按设置放行的类型。模式由宿主重建的执行计划给出，绝不读取模型入参来决定是否放行。
+    /// Only the home coordinator can choose this route. Never publish a
+    /// transient pending card for a policy-authorized device.
+    pub fn create_home_by_policy(
+        &self,
+        request: NewApproval,
+    ) -> Result<ApprovalRecord, ApprovalError> {
+        if request.kind != ApprovalKind::HomeControl
+            || request.request_id.is_some()
+            || request.facts != request.request
+            || request.facts.get("approved_by") != Some(&serde_json::json!("policy"))
+        {
+            return Err(ApprovalError::Mismatch);
+        }
+        self.create_inner(request, Some(PolicyApproval::Home))
+    }
+
+    /// 唯一允许按 Agent 权限模式放行的入口。模式由宿主重建的执行计划给出，绝不读取模型入参来决定是否放行。
     pub fn create_agent_run(
         &self,
         request: NewApproval,
@@ -31,13 +52,16 @@ impl ApprovalService {
         {
             return Err(ApprovalError::Mismatch);
         }
-        self.create_with_policy(request, (mode != AgentPermissionMode::Ask).then_some(mode))
+        self.create_inner(
+            request,
+            (mode != AgentPermissionMode::Ask).then_some(PolicyApproval::Agent(mode)),
+        )
     }
 
-    fn create_with_policy(
+    fn create_inner(
         &self,
         request: NewApproval,
-        policy: Option<AgentPermissionMode>,
+        policy: Option<PolicyApproval>,
     ) -> Result<ApprovalRecord, ApprovalError> {
         if request.target_record.trim().is_empty() {
             return Err(ApprovalError::InvalidRequest("缺少目标记录".into()));
@@ -183,30 +207,20 @@ impl ApprovalService {
                 ))
                 .map_err(audit_failed)?;
             }
-            if let Some(mode) = policy {
-                if !db.transition_approval(
-                    &record.approval_id,
-                    ApprovalStatus::Pending,
-                    ApprovalStatus::Approved,
-                    now,
-                    None,
-                )? {
-                    return Err(ApprovalError::Consumed);
-                }
+            if let Some(policy) = policy {
+                let (client, detail) = match policy {
+                    PolicyApproval::Home => ("home_policy", AuditDetail::default()),
+                    PolicyApproval::Agent(mode) => (
+                        SYSTEM_CLIENT,
+                        AuditDetail {
+                            reason: Some(format!("本机 Agent 按模式放行：{}", mode.as_str())),
+                            ..AuditDetail::default()
+                        },
+                    ),
+                };
+                Self::approve_pending(db, &record, now, client, detail)?;
                 record.status = ApprovalStatus::Approved;
                 record.decided_at = Some(now);
-                db.append_audit(&audit_entry(
-                    now,
-                    SYSTEM_CLIENT,
-                    AuditAction::ApprovalApproved,
-                    AuditResult::Ok,
-                    &record,
-                    AuditDetail {
-                        reason: Some(format!("本机 Agent 按模式放行：{}", mode.as_str())),
-                        ..AuditDetail::default()
-                    },
-                ))
-                .map_err(audit_failed)?;
             }
             Ok(())
         })?;

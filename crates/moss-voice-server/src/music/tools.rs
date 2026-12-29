@@ -213,7 +213,13 @@ mod tests {
             fn permitted(&self, _: &ToolContext) -> bool {
                 false
             }
-            fn invoke(&self, _: &ToolContext, _: &str, _: &Value) -> Value {
+            fn invoke(
+                &self,
+                _: &ToolContext,
+                _: &str,
+                _: &Value,
+                _: Option<&crate::home_tools::HomeCall>,
+            ) -> Value {
                 json!({})
             }
         }

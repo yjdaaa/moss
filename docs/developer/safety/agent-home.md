@@ -27,7 +27,9 @@
 - **家居开启与审批（NV15）**：
   - `HttpsHomeTransport::submit_once` 生产发送条件全部由用户在语音中心“隐私与家居 → 家居”完成（HTTPS 地址、令牌、勾选白名单实体、明确同意语音控制，`GRANT` 绑定白名单与凭据版本，改任一项失效；修改/撤销令牌、保存白名单 `voice_home_save` 与关闭语音控制 `consent(false)` 均在 `send_fence` 下同步将 SQLite `approvals` 表未结 `home_control` 审批置为 `expired`，消除不可批准的幽灵待批单，其中关闭语音控制保留只读查询授权）。
   - 界面“连接并读取设备”只在用户点击时经 `voice_home_discover({input:{scope:"entities"}})` 只读一次 `/api/states` 取设备清单（实体 ID、名称、分类；仅限白名单允许的七类设备，不含状态与属性），沿用同一 `pinned_client` 出口与主窗口来源校验，用本机已保存的令牌但绝不回传页面，勾选只改草稿，写入白名单仍走 `voice_home_save`，不授予任何语音权限。
-  - 语音只能生成审批，每个动作须在“家居审批”逐次核对批准（通用审批接口按设计拒绝 HomeControl，只能走 `voice_home_approval_approve`）；未用真实 Home Assistant 验收。
+  - 2026-12-29 用户确认，默认 `ask`，人工批准只走 `voice_home_approval_approve`，通用接口拒绝 HomeControl。只有经来源校验的桌面主窗口可改策略。灯、开关和插座、空调、播放器首次改成 `allow` 要确认，门锁、报警器、窗帘固定询问。旧配置缺少 `direct_confirmed` 时按 `ask` 读取，备份恢复清除确认并重置为 `ask`。
+  - 策略单独保存时核对配置与凭据版本，只更新指定实体，在发送栅栏内推进现有匹配的只读与控制许可、保留授权随机数，同事务过期未结审批。不会新发许可。设置写入后若授权事务失败，版本不匹配即拒绝控制，界面提示重新核对。
+  - 仅在 `Turn::wait_release` 和工具闩放行后检查同批全部控制目标。含需批准或无法识别的目标时整批走人工审批，场景不能绕过实体白名单。全为直接执行时创建并在同一事务内按策略批准，摘要含 `approved_by=policy`，审计来源 `home_policy`。模拟轮次、测试时间窗、失效轮次和已取消的异步调用不得发送。实际 POST 前在栅栏内再核对轮次、授权和配置指纹。
 - **Schema 校验与单次提交闭环**：
   - `moss-home::voice_home` 校验 HA 状态与服务 schema，拒绝未勾选实体、`unknown`/`unavailable`、模型篡改增加属性及高风险域自动放行；对外状态仅保留最少数值，丢弃 PIN/密码/token 与嵌套属性。
   - 只读 GET 与控制 POST 共用 `moss_home::home_readonly::pinned_client`（私网 IP 检查、一次性固定解析、HTTPS、无代理、不跟随重定向）。

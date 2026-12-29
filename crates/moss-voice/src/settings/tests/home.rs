@@ -24,6 +24,16 @@ fn nv15_portable_profile_excludes_secrets_and_resets_all_authorizations() {
         "other_private_secret":fake_token
     });
     std::fs::write(&origin, initial.to_string()).unwrap();
+    let (mut legacy, revision) = read_home_offline(&origin).unwrap();
+    assert_eq!(legacy.entities[0].policy, HomeApprovalPreference::Ask);
+    legacy.entities[0].policy = HomeApprovalPreference::Allow;
+    legacy.entities[0].direct_confirmed = true;
+    save_home_offline(&origin, &legacy, revision).unwrap();
+    let clean = temp.path().join("clean.json");
+    save_home_offline(&clean, &legacy, 0).unwrap();
+    save(&clean, &load(&clean)).unwrap();
+    assert_eq!(read_home_offline(&clean).unwrap().0, legacy);
+    assert_eq!(read_home_offline(&origin).unwrap().0, legacy);
     let backup = export_home_portable(&origin).unwrap();
     assert!(!backup.contains(fake_token));
     assert!(!backup.contains("builtin_llm") && !backup.contains("mcp_servers"));
@@ -40,7 +50,7 @@ fn nv15_portable_profile_excludes_secrets_and_resets_all_authorizations() {
         restored
             .entities
             .iter()
-            .all(|e| !e.enabled && e.policy == HomeApprovalPreference::Ask)
+            .all(|e| !e.enabled && !e.direct_confirmed && e.policy == HomeApprovalPreference::Ask)
     );
     assert_eq!(restored.entities.len(), 2);
     assert_eq!(save_home_offline(&destination, &restored, 0).unwrap(), 1);
@@ -96,6 +106,7 @@ fn nv15_home_configuration_is_inert_default_denied_and_never_accepts_secret_fiel
             alias: "书桌灯".into(),
             enabled: true,
             policy: HomeApprovalPreference::Ask,
+            direct_confirmed: false,
             media: vec![],
         }],
     };
@@ -137,6 +148,7 @@ fn nv15_home_entity_allowlist_never_grants_dangerous_device_automatic_control() 
         alias: "门锁".into(),
         enabled: true,
         policy: HomeApprovalPreference::Allow,
+        direct_confirmed: true,
         media: vec![],
     };
     let base = BuiltinHomeAssistant {
@@ -166,6 +178,7 @@ fn nv15_home_entity_allowlist_never_grants_dangerous_device_automatic_control() 
             entities: vec![BuiltinHomeEntity {
                 entity_id: id.into(),
                 policy: HomeApprovalPreference::Ask,
+                direct_confirmed: false,
                 ..entry.clone()
             }],
             ..base.clone()
@@ -179,6 +192,7 @@ fn nv15_home_entity_allowlist_never_grants_dangerous_device_automatic_control() 
                 alias: "台灯".into(),
                 enabled: true,
                 policy: HomeApprovalPreference::Ask,
+                direct_confirmed: false,
                 media: vec![],
             },
             BuiltinHomeEntity {
@@ -186,6 +200,7 @@ fn nv15_home_entity_allowlist_never_grants_dangerous_device_automatic_control() 
                 alias: " 台灯 ".into(),
                 enabled: true,
                 policy: HomeApprovalPreference::Ask,
+                direct_confirmed: false,
                 media: vec![],
             },
         ],
@@ -201,6 +216,7 @@ fn nv15_saved_aliases_cannot_shadow_another_entity_id() {
         alias: "台灯".into(),
         enabled: true,
         policy: HomeApprovalPreference::Ask,
+        direct_confirmed: false,
         media: vec![],
     };
     let second = BuiltinHomeEntity {
@@ -208,6 +224,7 @@ fn nv15_saved_aliases_cannot_shadow_another_entity_id() {
         alias: "风扇".into(),
         enabled: false,
         policy: HomeApprovalPreference::Ask,
+        direct_confirmed: false,
         media: vec![],
     };
     let mut settings = BuiltinHomeAssistant {
@@ -266,6 +283,7 @@ fn nv15_home_versioned_save_rejects_stale_overwrite_and_preserves_other_sections
             alias: "台灯".into(),
             enabled: true,
             policy: HomeApprovalPreference::Ask,
+            direct_confirmed: false,
             media: vec![],
         }],
     };
