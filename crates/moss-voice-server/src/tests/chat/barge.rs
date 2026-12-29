@@ -95,6 +95,26 @@ fn first_frame(device: &mut Device) {
     while !matches!(device.read().unwrap(), Message::Binary(_)) {}
 }
 
+/// 等待服务端真正发出指定数量的下行音频帧，同时保留期间的全部文本消息避免漏检异常句首。
+fn wait_frames(device: &mut Device, count: usize) -> Vec<Item> {
+    let mut items = Vec::new();
+    let mut frames = 0;
+    while frames < count {
+        match device.read().unwrap() {
+            Message::Text(text) => {
+                let value: Value = serde_json::from_str(text.as_str()).unwrap();
+                items.push(Item::Text(value));
+            }
+            Message::Binary(_) => {
+                items.push(Item::Frame);
+                frames += 1;
+            }
+            _ => {}
+        }
+    }
+    items
+}
+
 fn interrupted(server: &VoiceServer) -> bool {
     server
         .status()
@@ -105,6 +125,10 @@ fn interrupted(server: &VoiceServer) -> bool {
 
 #[test]
 fn realtime_barge_replays_head_immediately_and_keeps_only_started_sentences() {
+    // 提前编好插话音频，避免调试构建下 Opus 编码耗时挤占“第一句中途打断”的窗口。
+    let mut barge_pcm = tone(UP, 500.0, 480, 8000.0);
+    barge_pcm.extend(silence(UP, 500));
+    let barge = uplink(&barge_pcm);
     for stream in [false, true] {
         let capture = Arc::new(CaptureStream::default());
         let (server, registry, asr, llm) = start_barge(
@@ -115,13 +139,13 @@ fn realtime_barge_replays_head_immediately_and_keeps_only_started_sentences() {
         );
         let mut device = chat_device(&server, &registry, 1);
         begin(&mut device, "realtime");
-        first_frame(&mut device);
-        std::thread::sleep(Duration::from_millis(350));
+        // 首句 1200ms = 20 帧（开头突发 5 帧 + 每 60ms 一帧）；等实际发出 12 帧（已过 420ms > 300ms 开播保护，
+        // 4*12/20 = 2 字稳保 heard 以“第一”开头，且距第 20 帧第二句仍有 480ms 余量），消除 CI 调度抖动。
+        let mut before = wait_frames(&mut device, 12);
         // 听到插话先暂停；说完识别出“换话题”才确认打断（此时才发 tts stop）
-        let mut barge = tone(UP, 500.0, 480, 8000.0);
-        barge.extend(silence(UP, 500));
-        send_audio(&mut device, 1, &uplink(&barge));
-        let previous = texts(&collect_items(&mut device));
+        send_audio(&mut device, 1, &barge);
+        before.extend(collect_items(&mut device));
+        let previous = texts(&before);
         assert!(!previous.iter().any(|text| text.contains("未播出的第二句")));
         let deadline = Instant::now() + Duration::from_secs(2);
         while !interrupted(&server) && Instant::now() < deadline {

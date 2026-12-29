@@ -307,6 +307,21 @@ fn verify_one_escape(kind: EscapeKind, exit_case: ExitCase, iter: usize) -> Resu
 }
 
 fn verify_escape_matrix_twenty_times(kind: EscapeKind) {
+    // 预热一次 /usr/bin/python3，避免 macOS 云机冷启动磁盘与 dyld 加载超 2 秒导致 Timeout#0 尚未写 ready 即超时；
+    // 不改变后续 4×20=80 次进程逃逸与 100% 回收断言。
+    if matches!(kind, EscapeKind::DoubleForkSetsid) {
+        let status = Command::new("/usr/bin/python3")
+            .args(["-c", ""])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("prewarm /usr/bin/python3");
+        assert!(
+            status.success(),
+            "prewarm /usr/bin/python3 failed: {status}"
+        );
+    }
     // CI 3 核 macOS 虚拟机下 4 组矩阵本身由 nextest 并发运行，每组拆成 2 条线程（超时组与其余三组）
     // 以避免 16 路并发拉起数十个调试二进制互相挤爆调度；仍严格执行全部 4×20=80 次断言。
     let groups: Vec<Vec<ExitCase>> = if std::env::var_os("CI").is_some() {

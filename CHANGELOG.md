@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复 macOS CI 并发抢核失败并移除挤占缓存配额的 sccache
+
+- **现象**：推送 `8394b12e` 实跑 CI（`52550791885`）后 13/14 任务全绿（8 路浏览器分片 4m11s、Windows release+E2E 冷编 15m37s），但 macOS `rust-lint` 在 `DoubleForkSetsid/Timeout#0` 与 `barge` 播报截断处失败；同时 `sccache` 写入上千碎片并报 856 次写错，将 `v1-rust-*`、Playwright、Gradle 与 npm 缓存挤出 10 GB 仓库配额。
+- **根因与修复**：`ci.yml` 与 `release.yml` 彻底移除 `sccache-action` 及相关环境变量，仅保留总计约 5.5 GB 的 `Swatinem/rust-cache@v2`（`v1-rust`）与工具链缓存，并在 `release-gates.test.mjs` 加防回归断言。`.config/nextest.toml` 将 `moss-agent` 4 组 320 轮压测改为 `threads-required = "num-test-threads"` 全局独占，避免与实时语音测试抢 3 核；`responsible_tests.rs` 对 `DoubleForkSetsid` 预热一次 `/usr/bin/python3` 避免冷启动超 2 秒；`barge.rs` 提前编码插话音频并改用 `wait_frames(&mut device, 12)` 帧驱动等待替代 350ms 盲等，不放宽任何断言。
+- **验证**：`barge` 目标用例 5/5 连续通过、`moss-agent` 单测、`rustfmt`、`clippy`、YAML 语法校验及 `node scripts/verify.mjs --affected` 静态门禁与全量受影响单测通过（`partial`：macOS/Android 云端分支待推送后由 GitHub Actions 验证）。
+- **关联**：`.config/nextest.toml`、`crates/moss-agent/src/unix_process/responsible_tests.rs`、`crates/moss-voice-server/src/tests/chat/barge.rs`、`.github/workflows/{ci,release}.yml`、`scripts/tests/release-gates.test.mjs`。
+
 ### 修复 macOS 压测并发超时并重构 CI 与 Release 并行及缓存加速
 
 - **现象**：macOS `rust-lint` 在 4 组 320 轮进程回收压测并行争抢时偶发超时；CI 实测 44.5 分钟（Windows 因 `cache-on-failure: true` 锁死残缺缓存及两次分离构建重编 839 个 release crate，浏览器单机 62 项占 27.4 分钟）；发版因缓存键不互通与 macOS 双架构串行构建耗时 38.3 分钟。

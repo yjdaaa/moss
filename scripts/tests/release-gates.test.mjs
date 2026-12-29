@@ -527,11 +527,11 @@ test("[#25] CI 覆盖 Windows UI E2E、helper 编译测试与 Android 无上传 
   assert.match(ciYml, /cargo build --release -p moss-host -p moss-desktop --features moss-desktop\/custom-protocol/);
   assert.match(ciYml, /Add-MpPreference -ExclusionPath/);
   assert.match(ciYml, /CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER:\s*rust-lld\.exe/);
-  assert.match(ciYml, /mozilla-actions\/sccache-action@v0\.0\.11/);
+  assert.doesNotMatch(ciYml, /sccache-action|SCCACHE_GHA_ENABLED/, "禁止启用 GHA sccache 避免碎片挤爆 10 GB 缓存配额");
   assert.match(ciYml, /shared-key:\s*windows-release/);
   assert.match(ciYml, /shared-key:\s*android-aarch64/);
 
-  assert.match(releaseYml, /mozilla-actions\/sccache-action@v0\.0\.11/);
+  assert.doesNotMatch(releaseYml, /sccache-action|SCCACHE_GHA_ENABLED/, "禁止启用 GHA sccache 避免碎片挤爆 10 GB 缓存配额");
   assert.match(releaseYml, /shared-key:\s*windows-release/);
   assert.match(releaseYml, /shared-key:\s*windows-offline-voice/);
   assert.match(releaseYml, /shared-key:\s*android-aarch64/);
@@ -539,7 +539,7 @@ test("[#25] CI 覆盖 Windows UI E2E、helper 编译测试与 Android 无上传 
   assert.match(releaseYml, /target:\s*\[aarch64-apple-darwin,\s*x86_64-apple-darwin\]/);
   assert.match(releaseYml, /MOSS_MACOS_PREBUILT_UNIVERSAL:\s*'1'/);
   assert.match(releaseYml, /lipo -create/);
-  assert.match(nextestToml, /macos-process-reap-stress\s*=\s*\{\s*max-threads\s*=\s*1\s*\}/);
+  assert.match(nextestToml, /threads-required\s*=\s*"num-test-threads"/);
 });
 
 test("[#26/#21] release-macos.yml 先解析绑定目标标签与版本再 checkout，且默认禁用未闭环 sidecar", () => {
