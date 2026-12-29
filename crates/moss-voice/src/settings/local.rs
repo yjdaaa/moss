@@ -164,7 +164,7 @@ pub struct BuiltinLocal {
     /// 开启后在本机生成随机令牌文件并仅在 127.0.0.1 开放受限调试入口，手动关闭前一直有效，模拟轮次禁止任何物理动作。
     #[serde(default)]
     pub debug_text_inject_enabled: bool,
-    /// 允许 AI 测试看照片开关（2026-12-29 n268，默认关）：依附于 `debug_text_inject_enabled`，
+    /// 允许 AI 测试看照片开关（2026-12-29 n270，默认关）：依附于 `debug_text_inject_enabled`，
     /// 仅允许经来源校验的桌面主窗口在调试开关开启时打开，打开后持续有效直到手动关闭（重启保持），
     /// 手动关闭调试开关时同步关闭。
     #[serde(default)]

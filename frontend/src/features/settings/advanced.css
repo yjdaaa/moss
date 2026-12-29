@@ -192,7 +192,7 @@ html.is-phone #voice-ai-bench-item-debug_inject > .m-row:first-child {
 }
 
 html.is-phone #voice-ai-bench-item-debug_inject > .m-row:first-child > .m-row-t {
-  flex: 1 1 200px;
+  flex: 1 0 180px;
 }
 
 html.is-phone #voice-ai-bench-item-debug_inject > .m-row:first-child > .m-row-ctrl {

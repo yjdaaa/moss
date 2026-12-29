@@ -117,6 +117,7 @@ pub fn pinned_client(base: &Url) -> Result<Client, DiscoveryError> {
     }
     let mut builder = Client::builder()
         .https_only(true)
+        .retry(reqwest::retry::never())
         .no_proxy()
         .redirect(Policy::none())
         .connect_timeout(Duration::from_secs(3))
@@ -516,6 +517,7 @@ mod tests {
                     alias: "台灯".into(),
                     enabled: true,
                     policy: HomeApprovalPreference::Ask,
+                    direct_confirmed: false,
                     media: vec![],
                 },
                 BuiltinHomeEntity {
@@ -523,6 +525,7 @@ mod tests {
                     alias: "风扇".into(),
                     enabled: true,
                     policy: HomeApprovalPreference::Ask,
+                    direct_confirmed: false,
                     media: vec![],
                 },
             ],

@@ -53,8 +53,8 @@
   - `manifest.tests` 同步列出 `voice.asr.cloud`（`max_requests:1`）
 - **`/debug/v1/camera/capture`（响应与错误）**：
   - n260 / r142 真实外置 USB / 局域网摄像头拍照与识图测试（统一走 `VerifiedDebugBytes`/`DebugTestSession` 令牌代次入口；绝不触发系统权限弹窗、绝不用内置或虚拟摄像头、绝不改设置、纯内存不落盘）。
-  - 未就绪返非 200（`camera_permission_not_determined`/`camera_permission_denied`/`camera_builtin_forbidden`/`camera_device_not_found`/`camera_unavailable`/`camera_view_consent_required`/`cost_not_accepted`/`config_changed`）；
-  - `include_image` 或 `describe` 须先由桌面主窗口「设置 → 高级 › AI 测试与验收」打开「允许 AI 测试看照片」长期开关（`builtin_local.debug_camera_view_enabled`，默认关闭，依附于调试总开关，重启保持、手动关闭调试开关时同步关闭、手动关闭立即取消在途请求）；`describe:true` 禁全部自动重发（本地识图免费，云端/回环网关/Colab 须 `accept_cost:true`），在启动模型/建客户端后紧贴外发前复核令牌代次、看照片开关代次与当前识图目标（变化即返 403/409 且不外发）。
+  - 未就绪返非 200（`camera_permission_not_determined`/`camera_permission_denied`/`camera_builtin_forbidden`/`camera_device_not_found`/`camera_unavailable`/`camera_view_consent_required`［仅抓拍外发前开关未开］/`camera_view_revoked`［抓拍或识图途中手动关开关，不计入外发前 0 次白名单］/`cost_not_accepted`/`config_changed`）；
+  - `include_image` 或 `describe` 须先由桌面主窗口「设置 → 高级 › AI 测试与验收」打开「允许 AI 测试看照片」长期开关（`builtin_local.debug_camera_view_enabled`，默认关闭，依附于调试总开关，重启保持、手动关闭调试开关时同步关闭、手动关闭立即取消在途请求）；`describe:true` 禁全部自动重发（本地识图免费，云端/回环网关/Colab 须 `accept_cost:true`），在启动模型/建客户端后紧贴外发前复核令牌代次、看照片开关代次与当前识图目标（途中关开关返 409 `camera_view_revoked`，其他变更返 409 `config_changed`，均不外发）。
   - 抓拍后、送识图前、响应返回前复核摄像头授权代次、来源、设备、令牌代次与看照片开关代次，变化即作废并丢弃照片（仅查指标也复核摄像头与令牌代次）。
   - 成功抓拍返 200 `{ok, source, device_name, width, height, bytes, capture_ms, quality:{ok, status:"ok"\|"too_dark"\|"uniform_or_blank"\|"image_too_small"\|"invalid_jpeg", mean_luma, luma_stddev, dark_pixel_ratio, sharpness_laplacian_var, reason, warning, thresholds}, image:null\|{mime, base64}, vision:null\|{attempted, ok, source_kind, model_id, elapsed_ms, description, error}, camera_view_allowed}`（默认 `image:null`、`camera_view_allowed:false`；平均亮度低且 `luma_stddev < 12` 或暗像素占比 `>= 98%` 即判全黑，纯色亦 `ok:false`）
 - **`/debug/v1/speaker/check`（响应与错误）**：
@@ -86,7 +86,7 @@
   - **不改用户设置、不影响在线会话、不向小智设备下发音频**，关闭调试开关仅清缓存不置服务停机标志（重开开关可继续加载重型合成），停止内置服务时彻底回收缓存进程。
   - 空文本/超长/非法语速或格式返回 400，模型未装或不存在 404，推理引擎缺失、显存冲突或正在卸载 409，空音频 502，超 **4 MiB** 返回 413 `audio_too_large`
 
-**n262–n263 / n268 调试验收与隔离规则**
+**n262–n263 / n270 调试验收与隔离规则**
 
 - `camera.capture --include-image` 要求 `camera_view_allowed:true` 和非空 `image/jpeg`，Base64 必须规范且能解码为尺寸和字节数相符的 JPEG，否则报 `contract_mismatch`。图片不归档。`run.json` 的 `argv` 只留白名单值，两种传参写法的路径都记为 `<path>`。
 - `asr/transcribe` 的成功、失败和费用拒绝消息均使用脱敏供应商名。云端对比包括默认 `--models cloud`，逐条核对开跑时的 `provider_id` 和 `model_id`，不符即停，不混算。
@@ -96,6 +96,6 @@
 - 不提供任何直接调用工具、修改其他设置或下发设备命令的接口。
 - 配套桌面 Tauri 命令沿用主窗口来源校验（`require_main_window`）：`voice_local_save({debug_text_inject_enabled, debug_camera_view_enabled})` 热启停上述入口与「允许 AI 测试看照片」长期开关（内置语音与官方小智模式均可开启，不断开在线小智；调试开关关闭时拒绝打开看照片开关返 403 `debug_inject_disabled`，手动关闭调试开关同步关闭看照片开关与全部测试时间窗，退出/重启保持持久化开关状态；旧命令 `voice_debug_camera_view_grant` 已整套移除）；
 - `voice_device_request({deviceId, request:"inject_text", value:{text}})` 仅在调试开关开启时走同一模拟注入链路（关闭时返回 403 `debug_inject_disabled`）；`voice_device_request({deviceId, request:"close_bench_window"})` 供桌面“立即结束测试”按钮主动关闭该设备的测试时间窗（即使当前处于两个时间窗切换间隙无活跃窗口，仍写入 `user_stopped` 并阻止脚本重开）；
-- `max_requests` 表示单次调用最多可能发出的收费请求数，供脚本开跑前估算。宿主不累计次数。脚本仅在本次运行的结果与归档中记录 `billable_requests:{kind,count}`，实际数为 `actual`，仅能估算最多次数为 `upper_bound`，中断等无法确定时为 `unknown` 和 `null`。
+- `max_requests` 表示单次调用最多可能发出的收费请求数，供脚本开跑前估算。宿主不累计次数。脚本仅在本次运行的结果与归档中记录 `billable_requests:{kind,count}`，实际数为 `actual`，仅能估算最多次数为 `upper_bound`（仅确定在外发前拦截的拒绝码计 `0`，其余 4xx［含途中关开关返回的 `camera_view_revoked`］、5xx、超时与断连均按当次最多次数计入 `upper_bound`，整次含任一不确定项即标 `upper_bound`），中断等无法确定时为 `unknown` 和 `null`。
 - `voice_builtin_status` 返回无密钥字段 `debug_inject{enabled, active, host, port, issued_at, token_file_rel, meta_file_rel, camera_view_enabled, bench_windows[]}` 与 `process_trace_enabled: bool`，`manifest.senses.camera.camera_view_enabled` 同步反映该开关；在线会话对象附带 `bench_window`、`latest_turn`、`recent_peak_level`，`debug_traces[]` 每条附带 `date`、`simulated`、`bench_window`、`input_source`（`live_mic` / `e2e_playback` / `digital_inject` / `text_inject`）、`has_audio`、`trace_audio_file?`、`reference_text?`、
 - `label_source?`（工具摘要附带 `blocked` / `block_reason`；`diagnostics_bundle()` 导出时自动剥离 `reference_text` / `label_source` / `has_audio` / `trace_audio_file`）。

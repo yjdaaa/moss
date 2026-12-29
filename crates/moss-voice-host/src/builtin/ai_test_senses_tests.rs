@@ -444,7 +444,12 @@ fn camera_view_switch_allows_multiple_captures_rejects_when_off_and_links_to_deb
         assert_eq!(r.status(), 403);
         let body: Value = r.json().unwrap();
         assert_eq!(body["error"], "camera_view_consent_required");
-        assert!(body["next_step"].as_str().unwrap().contains("允许 AI 测试看照片"));
+        assert!(
+            body["next_step"]
+                .as_str()
+                .unwrap()
+                .contains("允许 AI 测试看照片")
+        );
     }
     assert_eq!(capture_calls.load(Ordering::SeqCst), 0, "关开关时绝不拍照");
 

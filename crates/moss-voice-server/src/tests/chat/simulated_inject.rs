@@ -3744,15 +3744,16 @@ fn round4_m5_simulated_camera_follows_long_lived_switch_and_guards_explain_endpo
 
     let vision_calls = Arc::new(AtomicUsize::new(0));
     let camera_epoch = Arc::new(AtomicU64::new(0));
-    let next_epoch = Arc::new(AtomicU64::new(1));
-    let set_switch = {
-        let (camera_epoch, next_epoch) = (camera_epoch.clone(), next_epoch.clone());
-        move |on: bool| {
-            camera_epoch.store(
-                if on { next_epoch.fetch_add(1, Ordering::SeqCst) } else { 0 },
-                Ordering::Release,
-            );
-        }
+    let next_epoch = AtomicU64::new(1);
+    let set_switch = |on: bool| {
+        camera_epoch.store(
+            if on {
+                next_epoch.fetch_add(1, Ordering::SeqCst)
+            } else {
+                0
+            },
+            Ordering::Release,
+        );
     };
     let switch_cfg = camera_epoch.clone();
 
@@ -3890,7 +3891,11 @@ fn round4_m5_simulated_camera_follows_long_lived_switch_and_guards_explain_endpo
     assert_eq!(vision_calls.load(Ordering::SeqCst), 2);
 
     // 关闭测试时间窗后（真实对话）：无需调试看照片开关即可正常走 /mcp/vision/explain
-    server.close_bench_window(DEVICE, crate::BenchWindowCloseReason::ScriptClosed, "关闭时间窗");
+    server.close_bench_window(
+        DEVICE,
+        crate::BenchWindowCloseReason::ScriptClosed,
+        "关闭时间窗",
+    );
     assert_eq!(post_explain("看看前面").status(), 200);
     assert_eq!(vision_calls.load(Ordering::SeqCst), 3);
     let _ = server.shared.vision_photos.take(DEVICE);
@@ -3963,11 +3968,21 @@ fn round4_m5_simulated_camera_follows_long_lived_switch_and_guards_explain_endpo
         server.shared.vision_photos.take(DEVICE).unwrap().question,
         real_question
     );
-    reply_mcp(
-        &mut device,
-        &id,
-        serde_json::json!({"content":[{"type":"text","text":"真实拍照完成"}]}),
-    );
+    let reply_ok = |d: &mut Device, id: &Value, text: &str| {
+        reply_mcp(
+            d,
+            id,
+            serde_json::json!({"content":[{"type":"text","text":text}]}),
+        );
+    };
+    let reply_err = |d: &mut Device, id: &Value, text: &str| {
+        reply_mcp(
+            d,
+            id,
+            serde_json::json!({"isError":true,"content":[{"type":"text","text":text}]}),
+        );
+    };
+    reply_ok(&mut device, &id, "真实拍照完成");
     assert_eq!(finish(&real).outcome, "done");
 
     // 真问题与协议保留字完全撞名时，无损还原一次，不把文字递归当成指令。
@@ -3980,11 +3995,7 @@ fn round4_m5_simulated_camera_follows_long_lived_switch_and_guards_explain_endpo
         server.shared.vision_photos.take(DEVICE).unwrap().question,
         literal
     );
-    reply_mcp(
-        &mut device,
-        &id,
-        serde_json::json!({"content":[{"type":"text","text":literal}]}),
-    );
+    reply_ok(&mut device, &id, literal);
     assert_eq!(finish(&real_literal).outcome, "done");
 
     // 参数错误时没有下发；长期开关仍保持开启。
@@ -3994,9 +4005,8 @@ fn round4_m5_simulated_camera_follows_long_lived_switch_and_guards_explain_endpo
     // 设备没拍成后无需重开开关即可连续重测，且每次仍签发独立 15 秒一次性随机票据。
     let failed = start("拍照失败", true);
     let (id, failed_wire) = next_capture(&mut device);
-    // 回显跨过设备结果的 1500 字截断点，不能向模型泄露半截票据。
     let error = format!("Failed to capture photo {}{failed_wire}", "错".repeat(1440));
-    reply_mcp(&mut device, &id, serde_json::json!({"isError":true,"content":[{"type":"text","text":error}]}));
+    reply_err(&mut device, &id, &error);
     finish(&failed);
     let partial_ticket = &failed_wire[..32];
     let seen = format!("{:?}", llm.seen.lock().unwrap());
@@ -4011,9 +4021,14 @@ fn round4_m5_simulated_camera_follows_long_lived_switch_and_guards_explain_endpo
     assert_eq!(questions.lock().unwrap().last().unwrap(), question);
     assert_eq!(post_explain(&tagged).status(), 403);
     assert!(server.shared.vision_photos.take(DEVICE).is_none());
-    reply_mcp(&mut device, &id, serde_json::json!({"content":[{"type":"text","text":tagged}]}));
+    reply_ok(&mut device, &id, &tagged);
     let detail = finish(&retry);
-    assert!(detail.tools.iter().any(|t| t.name == "device__self_camera_take_photo" && !t.blocked));
+    assert!(
+        detail
+            .tools
+            .iter()
+            .any(|t| t.name == "device__self_camera_take_photo" && !t.blocked)
+    );
     // 开关开启时连续第二轮仍放行；上传前关闭再重开（ABA）则旧票据立即作废，关开关后拒绝拍照
     let second_sim = start("连续第二张", true);
     let (id2, tagged2) = next_capture(&mut device);
@@ -4021,11 +4036,16 @@ fn round4_m5_simulated_camera_follows_long_lived_switch_and_guards_explain_endpo
     set_switch(false);
     set_switch(true);
     assert_eq!(post_explain(&tagged2).status(), 403);
-    reply_mcp(&mut device, &id2, serde_json::json!({"isError":true,"content":[]}));
+    reply_err(&mut device, &id2, "");
     finish(&second_sim);
     set_switch(false);
     let denied = finish(&start("再拍一张", true));
-    assert!(denied.tools.iter().any(|t| t.name == "device__self_camera_take_photo" && t.blocked));
+    assert!(
+        denied
+            .tools
+            .iter()
+            .any(|t| t.name == "device__self_camera_take_photo" && t.blocked)
+    );
 
     let prefix = tagged.strip_suffix(question).unwrap();
     let nonce = prefix
@@ -4077,11 +4097,7 @@ fn round4_m5_simulated_camera_follows_long_lived_switch_and_guards_explain_endpo
     let (id, stale) = next_capture(&mut device);
     debug_host.enable(&server, "tok_n263_reopened_0123456789abcdef0123456789", now);
     assert_eq!(post_explain(&stale).status(), 403);
-    reply_mcp(
-        &mut device,
-        &id,
-        serde_json::json!({"isError":true,"content":[]}),
-    );
+    reply_err(&mut device, &id, "");
     finish(&switched);
     debug_host.disable(&server);
     assert_eq!(post_explain(&stale).status(), 403);

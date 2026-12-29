@@ -66,8 +66,7 @@ pub(crate) fn is_camera_or_vision_tool(name: &str, device_original: Option<&str>
 }
 
 /// 模拟轮次与测试时间窗拍照/看图默认拒绝文案。
-pub(crate) const SIMULATED_CAMERA_DENIED_REASON: &str =
-    "模拟轮次与测试时间窗默认禁止拍照与看图，需要用户在 MOSS 桌面端「设置 → 高级 › AI 测试与验收」先打开「允许 AI 测试看照片」开关";
+pub(crate) const SIMULATED_CAMERA_DENIED_REASON: &str = "模拟轮次与测试时间窗默认禁止拍照与看图，需要用户在 MOSS 桌面端「设置 → 高级 › AI 测试与验收」先打开「允许 AI 测试看照片」开关";
 
 // 小智固件把 question 原样带回。仅在设备链路加票，模型与过程记录始终使用原问题。
 pub(crate) const SIMULATED_CAMERA_PREFIX: &str = "__moss_camera_simulated__:";
@@ -84,7 +83,8 @@ impl SimulatedCameraRequest {
             .get("question")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if question.trim().is_empty() || question.chars().count() > crate::vision::MAX_QUESTION_CHARS
+        if question.trim().is_empty()
+            || question.chars().count() > crate::vision::MAX_QUESTION_CHARS
         {
             return Err("拍照问题为空或过长".into());
         }
@@ -578,7 +578,7 @@ mod tests {
         );
         assert!(check_simulated_tool("voice_timer_tool", None, "{}", false).is_err());
 
-        // n268（取代 n262 / n263 一次性许可）：模拟轮次与测试时间窗默认拒绝所有拍照与看图工具（含小智自带摄像头与 camera_look_tool），
+        // n270（取代 n262 / n263 一次性许可）：模拟轮次与测试时间窗默认拒绝所有拍照与看图工具（含小智自带摄像头与 camera_look_tool），
         // 仅桌面主窗口开启「允许 AI 测试看照片」开关时放行。
         let device_cam_err = check_simulated_tool(
             "device__self_camera_take_photo",

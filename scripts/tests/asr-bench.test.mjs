@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -936,6 +937,180 @@ test("补充任务 1 & 2 + 本地云端同一张对比表：点名缺失模型�
       assert.equal(badLocal.exitCode, 1, `非法返回 ${JSON.stringify(badOut)} 绝不能判通过`);
     }
   } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("asr-bench 云端计费统计：外发后 4xx 报 upper_bound 且次数不为 0，外发前拒绝报 actual 0，全成功报 actual", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "moss-asr-billable-"));
+  const dayDir = join(tmp, "asr-corpus", "2026-12-29");
+  mkdirSync(dayDir, { recursive: true });
+  for (const [id, ref] of [
+    ["c1", "三毫米椴木刻字"],
+    ["c2", "把功率调到百分之六十"],
+  ]) {
+    writeSyntheticWav16k(join(dayDir, `${id}.wav`));
+    writeFileSync(
+      join(dayDir, `${id}.label.json`),
+      JSON.stringify({ turn_id: id, date: "2026-12-29", reference_text: ref }),
+      "utf8",
+    );
+  }
+
+  let transcribeHits = 0;
+  let respondTranscribe = () => ({ status: 500, body: { error: "unconfigured" } });
+  const server = http.createServer(async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (req.method === "GET" && url.pathname === "/debug/v1/manifest") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          schema_version: 1,
+          slots: [
+            {
+              slot: "voice_asr",
+              bound: true,
+              provider_id: "p_cloud",
+              provider_name: "假云端识别",
+              model_id: "whisper-1",
+              protocol: "openai_compat",
+              may_bill: "yes",
+              max_requests: 1,
+              available: true,
+            },
+          ],
+          tests: [
+            {
+              id: "voice.asr.cloud",
+              domain: "voice",
+              method: "POST",
+              path: "/debug/v1/asr/transcribe",
+              risk: "safe",
+              may_bill: "yes",
+              max_requests: 1,
+              available: true,
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/debug/v1/asr/transcribe") {
+      transcribeHits += 1;
+      const reply = respondTranscribe(transcribeHits);
+      res.writeHead(reply.status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(reply.body));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const port = server.address().port;
+  const token = "fake-asr-billable-token-0123456789abcdef";
+  mkdirSync(join(tmp, "debug"), { recursive: true });
+  writeFileSync(join(tmp, "debug", "voice-debug.json"), JSON.stringify({ port }), "utf8");
+  writeFileSync(join(tmp, "debug", "voice-debug.token"), `${token}\n`, "utf8");
+
+  const okPayload = () => ({
+    status: 200,
+    body: {
+      ok: true,
+      text: "三毫米椴木刻字",
+      elapsed_ms: 95,
+      provider_id: "p_cloud",
+      provider_name: "假云端识别",
+      model_id: "whisper-1",
+      protocol: "openai_compat",
+      source: "cloud",
+      http_status: 200,
+    },
+  });
+
+  try {
+    // 1. 全部成功（2 条）-> actual 2
+    transcribeHits = 0;
+    respondTranscribe = okPayload;
+    const allOk = await runAsrBench({
+      runtimeDir: tmp,
+      models: "cloud",
+      acceptCost: true,
+      noiseLevels: [0],
+      mixNoiseFn: async () => new Map(),
+    });
+    assert.equal(allOk.exitCode, 0);
+    const allOkSummary = JSON.parse(readFileSync(join(allOk.archiveDir, "summary.json"), "utf8"));
+    assert.deepEqual(allOkSummary.billable_requests, { kind: "actual", count: 2 });
+
+    // 2. 外发后仍可能出现的 4xx（首条失败 -> upper_bound 1；第 2 条失败 -> upper_bound 2）
+    for (const [status, code] of [
+      [409, "test_cancelled"],
+      [409, "config_changed"],
+      [403, "debug_disabled"],
+      [401, "unauthorized"],
+    ]) {
+      transcribeHits = 0;
+      respondTranscribe = () => ({ status, body: { error: code, message: `模拟 ${code}` } });
+      const firstFail = await runAsrBench({
+        runtimeDir: tmp,
+        models: "cloud",
+        acceptCost: true,
+        noiseLevels: [0],
+        mixNoiseFn: async () => new Map(),
+      });
+      assert.equal(firstFail.exitCode, 1);
+      assert.equal(transcribeHits, 1, `${status} ${code} 应立即中止后续样本`);
+      const s1 = JSON.parse(readFileSync(join(firstFail.archiveDir, "summary.json"), "utf8"));
+      assert.deepEqual(s1.billable_requests, { kind: "upper_bound", count: 1 }, `首条 ${code} 应报 upper_bound 1`);
+
+      transcribeHits = 0;
+      respondTranscribe = (n) => (n === 1 ? okPayload() : { status, body: { error: code, message: `模拟 ${code}` } });
+      const secondFail = await runAsrBench({
+        runtimeDir: tmp,
+        models: "cloud",
+        acceptCost: true,
+        noiseLevels: [0],
+        mixNoiseFn: async () => new Map(),
+      });
+      assert.equal(secondFail.exitCode, 1);
+      assert.equal(transcribeHits, 2);
+      const s2 = JSON.parse(readFileSync(join(secondFail.archiveDir, "summary.json"), "utf8"));
+      assert.deepEqual(s2.billable_requests, { kind: "upper_bound", count: 2 }, `第 2 条 ${code} 整次应报 upper_bound 2`);
+    }
+
+    // 3. 确定发生在外发前的拒绝码 -> actual 0
+    for (const [status, code] of [
+      [403, "cost_not_accepted"],
+      [409, "test_busy"],
+      [409, "laser_job_active"],
+      [400, "invalid_audio"],
+      [404, "model_not_found"],
+      [409, "slot_unbound"],
+      [409, "slot_unavailable"],
+      [429, "quota_exhausted"],
+    ]) {
+      transcribeHits = 0;
+      respondTranscribe = () => ({ status, body: { error: code, message: `外发前拒绝 ${code}` } });
+      const preRes = await runAsrBench({
+        runtimeDir: tmp,
+        models: "cloud",
+        limit: code === "test_busy" || code === "invalid_audio" || code === "model_not_found" || code === "slot_unbound" || code === "slot_unavailable" ? 1 : 2,
+        acceptCost: true,
+        noiseLevels: [0],
+        mixNoiseFn: async () => new Map(),
+      });
+      assert.equal(preRes.exitCode, 1);
+      const preSummary = JSON.parse(readFileSync(join(preRes.archiveDir, "summary.json"), "utf8"));
+      assert.deepEqual(
+        preSummary.billable_requests,
+        { kind: "actual", count: 0 },
+        `外发前拒绝 ${status} ${code} 应报 actual 0`,
+      );
+    }
+  } finally {
+    await new Promise((r) => server.close(r));
     rmSync(tmp, { recursive: true, force: true });
   }
 });

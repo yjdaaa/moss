@@ -357,7 +357,7 @@ export const DEBUG_TEXT_INJECT_CONFIRM_OPTIONS = {
   confirmText: "开启调试注入",
 };
 
-/** 开启「允许 AI 测试看照片」前的确认文案与弹窗选项（n268）。 */
+/** 开启「允许 AI 测试看照片」前的确认文案与弹窗选项（n270）。 */
 export const DEBUG_CAMERA_VIEW_CONFIRM_TEXT =
   "打开后一直有效，直到你手动关闭（关闭本机 AI 调试开关时会一并关闭）。期间 AI 测试可多次获取你选定的摄像头画面，照片可能会发给你绑定的云端识图模型，可能产生模型费用。";
 
@@ -367,7 +367,7 @@ export const DEBUG_CAMERA_VIEW_CONFIRM_OPTIONS = {
   confirmText: "开启看照片",
 };
 
-/** 本机 AI 调试文字注入状态视图（VA5 / n259 / n268；绝不包含令牌原文）。 */
+/** 本机 AI 调试文字注入状态视图（VA5 / n259 / n270；绝不包含令牌原文）。 */
 export function debugInjectStateView(status) {
   const info = status?.debug_inject && typeof status.debug_inject === "object" ? status.debug_inject : {};
   const enabled = info.enabled === true || status?.local?.settings?.debug_text_inject_enabled === true;

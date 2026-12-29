@@ -80,7 +80,7 @@ node scripts/ai-test.mjs compare <dirA> <dirB>
 ```
 
 - 并发恒为 1；整链客户端超时 200 秒（大于后端 180 秒上限）；遇 401/402/403/429/余额不足或 409 `laser_job_active` 立即停止不重试；409 仅对 `test_busy`/`voice_turn_active` 等一次再试一次。
-- 结果与归档中的 `billable_requests` 只统计本次运行。按实际数（`actual`）或最多可能发出的次数（`upper_bound`）累计。无法确定时标记 `unknown`，有任务上限时不得把未知当成零。旧版桌面返回 429 `quota_exhausted` 时如实报告并提示更新 MOSS。
+- 结果与归档中的 `billable_requests` 只统计本次运行。按实际数（`actual`）或最多可能发出的次数（`upper_bound`）累计：仅确定发生在外发前的拒绝码（如 `cost_not_accepted`、`test_busy`、`laser_job_active`、旧版 `quota_exhausted` 等）计 `0`，其余 4xx（如中途取消 `test_cancelled`、配置变更 `config_changed`、令牌失效 `debug_disabled` / `unauthorized`）、5xx、超时与断连一律按本次请求最多次数计入 `upper_bound`。无法确定时标记 `unknown`，有任务上限时不得把未知当成零。旧版桌面返回 429 `quota_exhausted` 时如实报告并提示更新 MOSS。
 - 加 `--json` 时 stdout 只输出单行 JSON，日志全部走 stderr。
 - 归档默认落在 `<runtime>/ai-test/<run-id>/`（含 `run.json`、`samples.jsonl`、`samples.csv`、`summary.json`、`report.md`），不混入桌面 `localStorage`，`--out-dir` 禁止指向仓库内。
 - 统一退出码：`0` 通过且有效样本 ≥1；`1` 未通过或工具出错；`2` 违反安全检查；`3` 没测（未连接/未授权/缺 `--accept-cost`/未实现）；`4` 参数写错。

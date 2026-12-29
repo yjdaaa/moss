@@ -4,12 +4,26 @@
 
 ## [Unreleased]
 
+### AI 测试看照片由一次性许可改为长期开关「允许 AI 测试看照片」
+
+- **现象**：每次看图测试都要在桌面点一次「允许 AI 看下一张照片」，5 分钟未用或拍失败即作废，连续排查与模拟测试频繁中断。
+- **根因与修复**：**行为变更**（内置语音技术书 n270 / 融合技术书 r160，取代 n262 / n263 一次性许可）：新增持久设置 `builtin_local.debug_camera_view_enabled`（默认与升级后均为关），仅经来源校验的主窗口 `voice_local_save` 可开关，整套删除 `voice_debug_camera_view_grant`、`CameraViewGrant` 及旧按钮。开关依附于 `debug_text_inject_enabled`（调试关时置灰不可开，手动关调试连带关闭，退出重启保持）；打开前确认一次说明可能发往绑定的云端识图模型；入口关闭返 403 `camera_view_consent_required`（0 抓拍 0 外发），抓拍或识图途中手动关闭立即取消并返 409 `camera_view_revoked`（不列入外发前 0 计费白名单）。仅用已选外置 USB / 局域网与小智摄像头、不落盘、云端识图 `--accept-cost` 及小智 15 秒随机票据校验不变。
+- **验证**：新增 `ai_test_camera_view_tests` 并更新 `ai_test_senses_tests`、`simulated_inject`、`moss-desktop` ACL、`voiceState`、`voicePrivacyAcl`、`ai-test`、`ai-test-billable` 与语音中心浏览器回归（含手机 375px / 平板 768px & 1024px / 深色主题与 ≥44px 触控核验）。仅用假摄像头与假服务，未连真实摄像头或付费云端（`unverified`）。
+- **关联**：`moss-voice::settings::BuiltinLocal`、`moss-voice-host::builtin::{debug_inject,ai_test,ai_test_senses}`、`moss-voice-server::{sim_guard,vision}`、`AiBenchAssistantCard.jsx`、`scripts/ai-test/{runners,stats,registry.json}`。
+
 ### 本机 AI 调试开关保持开启直到手动关闭，每次测试单独报告请求次数
 
-- **现象**：跨任务累计次数会中断新测试，调试授权到期还要反复回桌面开启。
-- **根因与修复**：移除自动到期与累计限制，重启恢复原令牌，仅迁移仍有效的旧授权。默认关闭，保留费用确认和外发前代次核对，手动关闭立即撤销并取消在途测试。
-- **验证**：假服务连续 103 次合成、旧文件兼容、关开与重启、两次独立归档及语音中心浏览器 3 项。未连真实设备或云端。
-- **关联**：`debug_inject.rs`、`DebugApiGate`、`DebugTestSession`、`ai-test.mjs`、`AiBenchAssistantCard.jsx`。
+- **现象**：跨任务累计次数会中断新测试，调试授权到期还要反复回桌面开启；外发后才返回取消、配置变更或令牌失效等 4xx 时，脚本曾误计为 0 次。
+- **根因与修复**：移除自动到期与累计限制，重启恢复原令牌（元数据缺失或损坏保持关闭），仅迁移仍有效的旧授权。保留费用确认和外发前代次核对，手动关闭立即撤销并取消在途测试；三个测试脚本共用外发前拒绝码白名单，其余 4xx、5xx、超时与断连一律按当次上限计入 `upper_bound`。
+- **验证**：假服务连续 103 次合成、旧文件与损坏元数据兼容、关开与重启、三脚本外发后 4xx 计费回归及语音中心浏览器 3 项。未连真实设备或云端。
+- **关联**：`debug_inject.rs`、`DebugApiGate`、`DebugTestSession`、`scripts/ai-test/{stats,runners}.mjs`、`scripts/voice-bench/{asr-bench,tts-bench}.mjs`、`AiBenchAssistantCard.jsx`。
+
+### 小智家居可以按设备选择每次问我或直接执行
+
+- **现象**：即使只开灯，每次也要在电脑上批准。
+- **根因与修复**：旧偏好只存不执行。设备按类型分组，首次直接执行须在主窗口确认，改策略保留有效授权并作废旧审批。默认询问，门锁、报警器、窗帘和混合请求从严。语音放行后共用单次发送与审计，结果不明不重发。
+- **验证**：新增 5 项 Rust 回归覆盖轮次、混合请求、单次执行和并发撤销，2 项前端单测和浏览器用例覆盖分组、确认、换地址、触屏与窄屏。未连接真实家居。
+- **关联**：`HomeControlCoordinator`、`HomeTurn`、`voice_home_save`、`VoiceHomeCard`。
 
 ### Fish 合成支持低延迟，Jev 提前建连，模型测试复用连接
 

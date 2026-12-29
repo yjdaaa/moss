@@ -2515,7 +2515,7 @@ impl HostLook {
         self.explain_host_frame_inner(
             context, kind, question, frame, permission, turn_trace, true, None,
         )
-            .await
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]

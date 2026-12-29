@@ -15,7 +15,11 @@ pub struct BuiltinHomeEntity {
     pub entity_id: String,
     pub alias: String,
     pub enabled: bool,
+    #[serde(default)]
     pub policy: HomeApprovalPreference,
+    /// 旧存档的 allow 从未获得直接执行授权。仅桌面策略写入可设置此标志。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct_confirmed: bool,
     #[serde(default)]
     pub media: Vec<BuiltinHomeMedia>,
 }
@@ -162,7 +166,7 @@ pub(super) fn home_snapshot(
     let voice = voice
         .as_object()
         .ok_or(HomeOfflineError::Invalid("语音配置格式无效"))?;
-    let home = voice
+    let mut home = voice
         .get("builtin_home")
         .map(|value| {
             serde_json::from_value::<BuiltinHomeAssistant>(value.clone())
@@ -170,7 +174,6 @@ pub(super) fn home_snapshot(
         })
         .transpose()?
         .unwrap_or_default();
-    home.validate_offline().map_err(HomeOfflineError::Invalid)?;
     let revision = match voice.get("builtin_home_revision") {
         None => 0,
         Some(value) => value
@@ -178,6 +181,12 @@ pub(super) fn home_snapshot(
             .filter(|v| *v <= HOME_REVISION_MAX)
             .ok_or(HomeOfflineError::Invalid("Home Assistant 配置版本无效"))?,
     };
+    for entity in &mut home.entities {
+        if !entity.direct_confirmed {
+            entity.policy = HomeApprovalPreference::Ask;
+        }
+    }
+    home.validate_offline().map_err(HomeOfflineError::Invalid)?;
     Ok((home, revision))
 }
 

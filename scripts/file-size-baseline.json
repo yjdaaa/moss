@@ -14,7 +14,7 @@
     },
     "apps/desktop/src-tauri/src/voice_builtin.rs": {
       "kind": "prod",
-      "max_lines": 1180
+      "max_lines": 1165
     },
     "apps/moss-voice-local/src/kokoro_prosody.rs": {
       "kind": "prod",
@@ -26,7 +26,7 @@
     },
     "crates/laser-api/src/approval/lifecycle.rs": {
       "kind": "prod",
-      "max_lines": 869
+      "max_lines": 837
     },
     "crates/laser-api/src/camera/mod.rs": {
       "kind": "prod",
@@ -306,15 +306,15 @@
     },
     "crates/moss-voice-host/src/builtin/ai_test.rs": {
       "kind": "test",
-      "max_lines": 2261
+      "max_lines": 2226
     },
     "crates/moss-voice-host/src/builtin/ai_test_senses.rs": {
       "kind": "prod",
-      "max_lines": 3091
+      "max_lines": 3041
     },
     "crates/moss-voice-host/src/builtin/ai_test_senses_tests.rs": {
       "kind": "test",
-      "max_lines": 2632
+      "max_lines": 2627
     },
     "crates/moss-voice-host/src/builtin/ai_test_tests.rs": {
       "kind": "test",
@@ -358,7 +358,7 @@
     },
     "crates/moss-voice-host/src/builtin/lifecycle.rs": {
       "kind": "prod",
-      "max_lines": 2742
+      "max_lines": 2741
     },
     "crates/moss-voice-host/src/builtin/local_runtime_tests.rs": {
       "kind": "test",
@@ -366,7 +366,7 @@
     },
     "crates/moss-voice-host/src/builtin/models.rs": {
       "kind": "prod",
-      "max_lines": 1521
+      "max_lines": 1505
     },
     "crates/moss-voice-host/src/builtin/phase4_registry_tests.rs": {
       "kind": "test",
@@ -510,7 +510,7 @@
     },
     "crates/moss-voice-server/src/tests/chat/simulated_inject.rs": {
       "kind": "test",
-      "max_lines": 4380
+      "max_lines": 4377
     },
     "crates/moss-voice-server/src/tests/chat/turns.rs": {
       "kind": "test",
@@ -518,7 +518,7 @@
     },
     "crates/moss-voice-server/src/vision.rs": {
       "kind": "prod",
-      "max_lines": 3134
+      "max_lines": 3112
     },
     "crates/moss-voice/src/audio_cpp.rs": {
       "kind": "prod",
@@ -662,7 +662,7 @@
     },
     "frontend/tests/voiceState.test.mjs": {
       "kind": "test",
-      "max_lines": 4435
+      "max_lines": 4425
     },
     "scripts/ai-test/runners.mjs": {
       "kind": "prod",
@@ -706,7 +706,7 @@
     },
     "scripts/tests/ai-test.test.mjs": {
       "kind": "test",
-      "max_lines": 2603
+      "max_lines": 2582
     },
     "scripts/tests/laser-bench.test.mjs": {
       "kind": "test",
@@ -722,7 +722,7 @@
     },
     "scripts/voice-bench/asr-bench.mjs": {
       "kind": "prod",
-      "max_lines": 2751
+      "max_lines": 2743
     },
     "scripts/voice-bench/live-xiaozhi-debug.mjs": {
       "kind": "prod",
@@ -734,7 +734,7 @@
     },
     "scripts/voice-bench/tts-bench.mjs": {
       "kind": "prod",
-      "max_lines": 876
+      "max_lines": 875
     },
     "scripts/voice-bench/voice-assets.mjs": {
       "kind": "prod",

@@ -703,8 +703,14 @@ impl BuiltinVoice {
     ) -> Result<(), DebugApiReject> {
         self.verify_debug_auth_grant(auth)?;
         if !self.debug_camera_view_enabled.load(Ordering::Acquire) {
-            return Err(camera_view_disabled_reject(
+            // 仅在抓拍/识图已启动后触发，绝不复用外发前拒绝码 camera_view_consent_required，
+            // 避免识图外发后中途关开关被调用方按 0 次计费处理。
+            return Err(DebugApiReject::new(
+                409,
+                "camera_view_revoked",
                 "拍照或识图期间「允许 AI 测试看照片」开关已关闭，本次结果已作废",
+                "请在 MOSS 桌面端「设置 → 高级 › AI 测试与验收」重新打开「允许 AI 测试看照片」开关后再试。",
+                false,
             ));
         }
         if self.active_debug_camera_view_epoch(Some(auth)) != Some(expected_epoch) {
@@ -1014,12 +1020,8 @@ impl BuiltinVoice {
         };
 
         let needs_view_consent = req.include_image || req.describe;
-        let session = self.begin_debug_test_session_for(
-            auth,
-            needs_view_consent,
-            cancel_tx,
-            cancel_rx,
-        )?;
+        let session =
+            self.begin_debug_test_session_for(auth, needs_view_consent, cancel_tx, cancel_rx)?;
         let start_view_epoch = session.camera_view_epoch();
         let mut cancel_rx = session.cancel_rx();
 
@@ -3038,8 +3040,8 @@ fn compute_anonymous_per_person_stats(
 }
 
 #[cfg(test)]
-#[path = "ai_test_senses_tests.rs"]
-mod senses_tests;
-#[cfg(test)]
 #[path = "ai_test_camera_view_tests.rs"]
 mod camera_view_tests;
+#[cfg(test)]
+#[path = "ai_test_senses_tests.rs"]
+mod senses_tests;

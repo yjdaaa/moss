@@ -51,7 +51,10 @@ fn make_textured_jpeg() -> Vec<u8> {
 
 fn install_fake_usb(
     builtin: &BuiltinVoice,
-    capture_fn: impl Fn() -> Result<CapturedFrame, moss_local_camera::CameraError> + Send + Sync + 'static,
+    capture_fn: impl Fn() -> Result<CapturedFrame, moss_local_camera::CameraError>
+    + Send
+    + Sync
+    + 'static,
 ) {
     moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
         s.builtin_vision.voice_cameras.usb_enabled = true;
@@ -79,9 +82,7 @@ fn install_fake_usb(
     });
 }
 
-fn spawn_fake_vision(
-    delay: Duration,
-) -> (String, Arc<AtomicUsize>) {
+fn spawn_fake_vision(delay: Duration) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let hits = Arc::new(AtomicUsize::new(0));
@@ -276,11 +277,15 @@ fn camera_view_switch_manual_off_mid_capture_and_mid_vision_discards_result_imme
         .json(&json!({"include_image": true, "describe": true, "accept_cost": true}))
         .send()
         .unwrap();
-    assert_eq!(res_a.status(), 403);
+    assert_eq!(res_a.status(), 409);
     let body_a: Value = res_a.json().unwrap();
-    assert_eq!(body_a["error"], "camera_view_consent_required");
+    assert_eq!(body_a["error"], "camera_view_revoked");
     assert!(body_a.get("image").is_none());
-    assert_eq!(vision_hits.load(Ordering::SeqCst), 0, "抓拍途中关开关绝不送识图");
+    assert_eq!(
+        vision_hits.load(Ordering::SeqCst),
+        0,
+        "抓拍途中关开关绝不送识图"
+    );
 
     // 场景 B：抓拍途中 ABA 关了又开 -> 409 config_changed 且 0 外发
     mode.store(2, Ordering::Release);
@@ -297,7 +302,11 @@ fn camera_view_switch_manual_off_mid_capture_and_mid_vision_discards_result_imme
     let body_b: Value = res_b.json().unwrap();
     assert_eq!(body_b["error"], "config_changed");
     assert!(body_b.get("image").is_none());
-    assert_eq!(vision_hits.load(Ordering::SeqCst), 0, "抓拍途中 ABA 开关切换绝不送识图");
+    assert_eq!(
+        vision_hits.load(Ordering::SeqCst),
+        0,
+        "抓拍途中 ABA 开关切换绝不送识图"
+    );
 
     // 场景 C：识图请求已发往慢上游，返回前手动关闭看照片开关 -> 立即中止并作废结果，释放单飞锁
     let (slow_url, slow_hits) = spawn_fake_vision(Duration::from_secs(5));
@@ -335,9 +344,9 @@ fn camera_view_switch_manual_off_mid_capture_and_mid_vision_discards_result_imme
         cancel_started.elapsed() < Duration::from_secs(2),
         "手动关闭看照片开关后在途识图必须立即中止，不得拖满 5 秒"
     );
-    assert_eq!(resp_c.status(), 403);
+    assert_eq!(resp_c.status(), 409);
     let body_c: Value = resp_c.json().unwrap();
-    assert_eq!(body_c["error"], "camera_view_consent_required");
+    assert_eq!(body_c["error"], "camera_view_revoked");
     assert!(body_c.get("image").is_none());
     assert!(!builtin.is_ai_test_busy(), "中止后单飞锁必须释放");
     // 调试总开关仍保持开启
@@ -387,15 +396,15 @@ fn non_main_window_and_http_routes_cannot_enable_debug_camera_view() {
         },
         laser_contracts::CallerContext::Loopback,
     ] {
-        let (status, _) = host.api_service.dispatch_json(
-            "POST",
-            "/api/settings",
-            &api_payload,
-            caller.clone(),
-        );
+        let (status, _) =
+            host.api_service
+                .dispatch_json("POST", "/api/settings", &api_payload, caller.clone());
         // 即使回环开放或桌面调用也绝不改动 voice.builtin_local.debug_camera_view_enabled
         if !matches!(caller, laser_contracts::CallerContext::Loopback) {
-            assert_eq!(status, 403, "非主窗口来源 {caller:?} 改 /api/settings 必须被拒");
+            assert_eq!(
+                status, 403,
+                "非主窗口来源 {caller:?} 改 /api/settings 必须被拒"
+            );
         }
     }
     assert!(!builtin.is_debug_camera_view_enabled());

@@ -16,10 +16,9 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { isPreOutboundDebugReject } from "../ai-test/stats.mjs";
 import {
-  formatRunId,
-  listDebugTtsModels,
-  mdCell,
+  formatRunId, listDebugTtsModels, mdCell,
   percentile,
   redactText,
   redactValue,
@@ -728,7 +727,7 @@ export async function runTtsBench(opts = {}) {
           data: { error: "request_error", message: String(err?.message || err), failure_category: "network" },
         };
       }
-      if (model.paid && (res.ok || !res.status || res.status >= 500)) possible++;
+      if (model.paid && (res.ok || !isPreOutboundDebugReject(res.status, res.data?.error))) possible++;
       const wallMs = Math.max(0, Date.now() - t0);
 
       const sample = {

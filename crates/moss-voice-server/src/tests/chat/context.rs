@@ -2137,7 +2137,7 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
     );
     host_cam.fail_usb.store(false, Ordering::Release);
 
-    // 5) 模拟轮次（n268 取代 n262 / n263 一次性许可）：未打开「允许 AI 测试看照片」开关时，usb / lan / auto / xiaozhi 一律默认拒绝（0 采集）
+    // 5) 模拟轮次（n270 取代 n262 / n263 一次性许可）：未打开「允许 AI 测试看照片」开关时，usb / lan / auto / xiaozhi 一律默认拒绝（0 采集）
     let llm_sim = Arc::new(CapturingLlm {
         rounds: Mutex::new(VecDeque::from([
             call_round(vec![
@@ -2233,14 +2233,11 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
         while events.recv().await.is_some() {}
         task.await.unwrap();
         let expected = usize::from(source != "invalid");
-        if source == "invalid" {
-            assert_eq!(consumed.load(Ordering::SeqCst), 0, "选源失败不进入看图开关复核");
-        } else {
-            assert!(
-                consumed.load(Ordering::SeqCst) >= 2,
-                "长期开关必须在抓拍前、抓拍后与识图前多次复核：{source}"
-            );
-        }
+        let checks = consumed.load(Ordering::SeqCst);
+        assert!(
+            (expected == 0 && checks == 0) || (expected == 1 && checks >= 2),
+            "{source}:{checks}"
+        );
         assert_eq!(
             host_cam.usb_calls.load(Ordering::SeqCst) + host_cam.lan_calls.load(Ordering::SeqCst),
             before + expected,

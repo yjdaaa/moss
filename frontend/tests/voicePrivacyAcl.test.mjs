@@ -279,7 +279,7 @@ test("n235：多源语音摄像头命令仅授主窗口 voice-vision capability 
     assert.ok(guardAt > 0 && runAt > guardAt, `${command} 须在入口首行固定主窗口来源后再调用 imp::run`);
     assert.match(body, /#\[cfg\(mobile\)\]\s*let result = desktop_only\(/, `${command} 须显式处理 mobile 分支`);
   }
-  // n268：旧一次性看图许可命令整套删除，长期开关通过受主窗口来源校验的 voice_local_save 保存
+  // n270：旧一次性看图许可命令整套删除，长期开关通过受主窗口来源校验的 voice_local_save 保存
   assert.equal(vision.permissions.includes("allow-voice-debug-camera-view-grant"), false);
   assert.equal(fallback.permissions.includes("allow-voice-debug-camera-view-grant"), false);
   assert.doesNotMatch(buildRs, /voice_debug_camera_view_grant/);

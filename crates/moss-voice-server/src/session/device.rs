@@ -2744,17 +2744,17 @@ impl<'a> Session<'a> {
                         .debug_auth_generation
                         .unwrap_or_else(|| gate.snapshot().generation),
                 };
-                let Some(allowance) =
-                    self.shared
-                        .config
-                        .simulated_camera_allowance
-                        .as_ref()
-                        .filter(|_| {
-                            device.ready
-                                && device.vision_url_sent
-                                && device.has_tool(&call.name)
-                                && gate.verify_grant(grant).is_ok()
-                        })
+                let Some(allowance) = self
+                    .shared
+                    .config
+                    .simulated_camera_allowance
+                    .as_ref()
+                    .filter(|_| {
+                        device.ready
+                            && device.vision_url_sent
+                            && device.has_tool(&call.name)
+                            && gate.verify_grant(grant).is_ok()
+                    })
                 else {
                     let _ = call
                         .reply

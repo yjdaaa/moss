@@ -757,3 +757,75 @@ impl BuiltinVoice {
         serde_json::to_value(ack).map_err(|e| internal(format!("序列化注入结果失败：{e}")))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builtin::init;
+
+    #[test]
+    fn startup_keeps_debug_switch_disabled_when_meta_missing_or_corrupted() {
+        for case in ["missing", "corrupted_json", "zero_issued_at"] {
+            let temp = tempfile::tempdir().unwrap();
+            let start = || {
+                let host =
+                    laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap();
+                init(Some(Arc::new(host))).0.unwrap()
+            };
+
+            {
+                let builtin = start();
+                builtin.set_debug_text_inject_enabled(true).unwrap();
+                assert_eq!(builtin.status()["debug_inject"]["active"], true);
+                builtin.shutdown();
+            }
+
+            let token_path = temp.path().join(DEBUG_TOKEN_REL);
+            let meta_path = temp.path().join(DEBUG_META_REL);
+            assert!(
+                token_path.is_file(),
+                "关闭进程后应保留磁盘令牌供正常重启恢复"
+            );
+            assert!(meta_path.is_file(), "关闭进程后应保留磁盘元数据");
+
+            match case {
+                "missing" => fs::remove_file(&meta_path).unwrap(),
+                "corrupted_json" => fs::write(&meta_path, b"{not-valid-json").unwrap(),
+                "zero_issued_at" => {
+                    let bad = json!({
+                        "host": "127.0.0.1",
+                        "port": 18009,
+                        "issued_at": 0,
+                        "token_file": DEBUG_TOKEN_REL,
+                    });
+                    fs::write(&meta_path, serde_json::to_vec(&bad).unwrap()).unwrap();
+                }
+                _ => unreachable!(),
+            }
+
+            let restarted = start();
+            let status = restarted.status();
+            assert_eq!(
+                status["debug_inject"]["enabled"], false,
+                "元数据异常（{case}）重启后调试开关必须保持关闭"
+            );
+            assert_eq!(
+                status["debug_inject"]["active"], false,
+                "元数据异常（{case}）重启后调试监听不得启动"
+            );
+            assert!(
+                restarted.bound_host_debug_api_port().is_none(),
+                "元数据异常（{case}）重启后不得绑定调试端口"
+            );
+            assert!(
+                !restarted.settings().builtin_local.debug_text_inject_enabled,
+                "元数据异常（{case}）重启后 settings 中的开关状态应回写为关闭"
+            );
+            assert!(
+                !token_path.exists() && !meta_path.exists(),
+                "元数据异常（{case}）重启后应清理残留令牌与损坏元数据文件"
+            );
+            restarted.shutdown();
+        }
+    }
+}
