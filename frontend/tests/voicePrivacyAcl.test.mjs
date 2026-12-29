@@ -165,10 +165,14 @@ test("NV13 agent stop is main-window-only and saving keeps the enable switch", (
   const fallback = JSON.parse(desktop("capabilities/default.json"));
   const native = desktop("src/voice_builtin.rs");
   assert.deepEqual(agent.windows, ["main"]);
+  assert.ok(agent.permissions.includes("allow-voice-agent-save"));
   assert.ok(agent.permissions.includes("allow-voice-agent-stop"));
+  assert.equal(fallback.permissions.includes("allow-voice-agent-save"), false);
   assert.equal(fallback.permissions.includes("allow-voice-agent-stop"), false);
+  assert.match(desktop("build.rs"), /"voice_agent_save"/);
   assert.match(desktop("build.rs"), /"voice_agent_stop"/);
   assert.match(frontend("src/shared/voice/voiceApi.js"), /agentStop: \(runId\) => invokeVoice\("voice_agent_stop", \{ runId \}\)/);
+  assert.match(fnBody(native, "voice_agent_save"), /require_main_window\(&window\)\?/);
   const stop = fnBody(native, "voice_agent_stop");
   assert.match(stop, /require_main_window\(&window\)\?/);
   const voiceHostBuiltin = readFileSync(
@@ -177,6 +181,7 @@ test("NV13 agent stop is main-window-only and saving keeps the enable switch", (
   );
   const save = voiceHostBuiltin.match(/pub fn agent_save\b[\s\S]*?(?=\n {4}\}\n)/)[0];
   const normalize = voiceHostBuiltin.match(/fn normalize_agent_save\b[\s\S]*?(?=\n\}\n)/)[0];
+  assert.match(save, /confirm_full_access/, "开启完全访问必须在后端二次确认");
   assert.doesNotMatch(save, /config\.enabled\s*=\s*false/, "不再把开关强制改回关闭");
   assert.doesNotMatch(normalize, /config\.enabled\s*=\s*false/, "不再把开关强制改回关闭");
   assert.match(save, /normalize_agent_save\(/);

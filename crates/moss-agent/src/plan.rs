@@ -11,6 +11,30 @@ pub struct AgentPlan {
     pub env: BTreeMap<String, String>,
     pub config_revision: String,
 }
+/// 仅在指定选项（如 `--permission-mode` / `--sandbox`）到下一个 `--` 长选项的区间内核对取值，
+/// 避免 `--autocompact <auto|tokens>` 等其他参数里的同名单词把不支持的模式误判为支持。
+fn lists_option_value(help: &str, option_flag: &str, value: &str) -> bool {
+    let mut in_option = false;
+    for token in
+        help.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'))
+    {
+        if token.is_empty() {
+            continue;
+        }
+        if token == option_flag {
+            in_option = true;
+            continue;
+        }
+        if in_option {
+            if token.starts_with("--") {
+                in_option = false;
+            } else if token == value {
+                return true;
+            }
+        }
+    }
+    false
+}
 pub fn build_plan(
     provider: Provider,
     mode: Mode,
@@ -37,18 +61,16 @@ pub fn build_plan(
     };
     if provider == Provider::ClaudeCode
         && mode == Mode::Auto
-        && (!lists_flag(help, "--input-format") || !lists_flag(help, "auto"))
+        && (!lists_flag(help, "--input-format")
+            || !lists_option_value(help, "--permission-mode", "auto"))
     {
         return Err(AgentError::AutoUnavailable);
     }
-    if !lists_flag(
-        help,
-        if provider == Provider::Codex {
-            sandbox
-        } else {
-            permission
-        },
-    ) {
+    let supported = match provider {
+        Provider::Codex => lists_option_value(help, "--sandbox", sandbox),
+        Provider::ClaudeCode => lists_option_value(help, "--permission-mode", permission),
+    };
+    if !supported {
         return Err(AgentError::CapabilityMissing);
     }
     let argv: Vec<String> = match provider {
@@ -150,7 +172,6 @@ pub fn intent_digest(plan: &AgentPlan) -> String {
 mod tests {
     use super::*;
     const CLAUDE: &str = "--print --restricted --permission-mode acceptEdits plan auto bypassPermissions --input-format --permission-prompts --tools --strict-mcp-config --mcp-config --setting-sources --no-session-persistence --output-format --verbose";
-    #[cfg(unix)]
     const CODEX: &str = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
 
     #[test]
@@ -164,6 +185,11 @@ mod tests {
             let settings: moss_voice::settings::BuiltinAgents = serde_json::from_str(raw).unwrap();
             assert_eq!(settings.permission_mode, Mode::Ask);
         }
+        // 其他选项里出现 auto（例如 --autocompact <auto|tokens>）不得冒充 --permission-mode auto
+        let no_auto_mode = format!(
+            "--autocompact <auto|tokens> {}",
+            CLAUDE.replace(" auto ", " ")
+        );
         assert_eq!(
             build_plan(
                 Provider::ClaudeCode,
@@ -172,11 +198,117 @@ mod tests {
                 "work".into(),
                 "task",
                 "2.1",
-                &CLAUDE.replace(" auto ", " ")
+                &no_auto_mode
             )
             .unwrap_err(),
             AgentError::AutoUnavailable
         );
+    }
+
+    #[test]
+    fn build_plan_covers_all_five_modes_for_both_providers() {
+        let mut codex_revs = std::collections::BTreeSet::new();
+        let mut claude_revs = std::collections::BTreeSet::new();
+        for (mode, sandbox, permission, tools, stream_in) in [
+            (
+                Mode::Ask,
+                "workspace-write",
+                "acceptEdits",
+                Some("Read,Glob,Grep,Edit,Write"),
+                false,
+            ),
+            (
+                Mode::AcceptEdits,
+                "workspace-write",
+                "acceptEdits",
+                Some("Read,Glob,Grep,Edit,Write"),
+                false,
+            ),
+            (
+                Mode::Plan,
+                "read-only",
+                "plan",
+                Some("Read,Glob,Grep"),
+                false,
+            ),
+            (Mode::Auto, "workspace-write", "auto", None, true),
+            (
+                Mode::FullAccess,
+                "danger-full-access",
+                "bypassPermissions",
+                None,
+                false,
+            ),
+        ] {
+            let codex_plan = build_plan(
+                Provider::Codex,
+                mode,
+                "codex".into(),
+                "work".into(),
+                "inspect",
+                "codex-cli 0.180.0",
+                CODEX,
+            )
+            .unwrap();
+            assert!(
+                codex_plan
+                    .argv
+                    .windows(2)
+                    .any(|w| w == ["--sandbox", sandbox])
+            );
+            assert!(
+                codex_plan
+                    .argv
+                    .windows(2)
+                    .any(|w| w == ["--ask-for-approval", "never"])
+            );
+            assert!(
+                codex_plan
+                    .env
+                    .keys()
+                    .all(|k| CLI_ENV_KEYS.contains(&k.as_str()))
+            );
+            codex_revs.insert(codex_plan.config_revision);
+
+            let claude_plan = build_plan(
+                Provider::ClaudeCode,
+                mode,
+                "claude".into(),
+                "work".into(),
+                "inspect",
+                "2.1.354 (Claude Code)",
+                CLAUDE,
+            )
+            .unwrap();
+            assert!(
+                claude_plan
+                    .argv
+                    .windows(2)
+                    .any(|w| w == ["--permission-mode", permission])
+            );
+            assert_eq!(
+                claude_plan.argv.iter().any(|a| a == "--restricted"),
+                tools.is_some()
+            );
+            assert_eq!(
+                claude_plan
+                    .argv
+                    .windows(2)
+                    .find(|w| w[0] == "--tools")
+                    .map(|w| w[1].as_str()),
+                tools
+            );
+            assert_eq!(
+                claude_plan
+                    .argv
+                    .windows(2)
+                    .any(|w| w == ["--input-format", "stream-json"]),
+                stream_in
+            );
+            claude_revs.insert(claude_plan.config_revision);
+        }
+        assert_eq!(codex_revs.len(), 5, "五档各自生成独立配置修订");
+        assert_eq!(claude_revs.len(), 5, "五档各自生成独立配置修订");
     }
 
     #[cfg(unix)]
@@ -264,17 +396,19 @@ cat > prompt
                     assert_eq!(after("--tools"), tools);
                     assert_eq!(args.contains(&"--restricted"), tools.is_some());
                     if mode == Mode::Auto {
-                        std::fs::write(&prompt, "").unwrap();
-                        std::fs::write(
-                            &exe,
+                        for bad_script in [
                             script.replace(r#""mode":"auto""#, r#""mode":"default""#),
-                        )
-                        .unwrap();
-                        assert_eq!(
-                            runner.run(&plan, &|| true).unwrap_err().0,
-                            AgentError::AutoUnavailable
-                        );
-                        assert_eq!(std::fs::read_to_string(prompt).unwrap(), "");
+                            "#!/bin/sh\necho '{\"type\":\"system\",\"subtype\":\"init\",\"permissionMode\":\"default\"}'\ncat > prompt\n".to_owned(),
+                            "#!/bin/sh\nexit 1\n".to_owned(),
+                        ] {
+                            std::fs::write(&prompt, "").unwrap();
+                            std::fs::write(&exe, bad_script).unwrap();
+                            assert_eq!(
+                                runner.run(&plan, &|| true).unwrap_err().0,
+                                AgentError::AutoUnavailable
+                            );
+                            assert!(!std::fs::read_to_string(&prompt).unwrap().contains("test-prompt"));
+                        }
                     }
                 }
             }

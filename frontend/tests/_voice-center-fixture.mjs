@@ -123,6 +123,7 @@ export async function openVoiceCenter({ local, newContext }, hasTouch = false) {
       { port_name: "/dev/cu.usbmodem14201", description: "ESP32-S3 USB JTAG", vid: 0x303a, pid: 0x1001, serial_number: "XZ01", is_usb: true, is_laser_port: false, is_likely_esp: true },
       { port_name: "/dev/cu.usbserial-ALT2", description: "USB-SERIAL CH340", vid: 0x1a86, pid: 0x7523, serial_number: "ALT2", is_usb: true, is_laser_port: false, is_likely_esp: false },
     ],
+    agentActivity: null,
     agent: {
       settings: { enabled: false, workspace: "", codex_executable: "", claude_executable: "" },
       strict_mode: false, providers: [], runs: [],
@@ -1023,7 +1024,7 @@ export async function openVoiceCenter({ local, newContext }, hasTouch = false) {
         contentType: "application/json",
         body: JSON.stringify({
           success: true,
-          result: { mcp: {}, voice: { mode: state.mode }, approvals: [], can_edit_operator_settings: true, ...dryRunPayload() },
+          result: { mcp: {}, voice: { mode: state.mode }, approvals: [], can_edit_operator_settings: true, agent_activity: state.agentActivity, ...dryRunPayload() },
         }),
       });
     }

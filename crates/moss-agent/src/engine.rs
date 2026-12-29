@@ -966,6 +966,90 @@ mod tests {
         );
     }
 
+    /// 运行中在主窗口切换权限模式（即使设备与会话都仍有效），节流核对也必须在 1 秒窗口内停下旧任务。
+    #[test]
+    fn changing_permission_mode_stops_a_running_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Mutex::new(RuntimeDb::open_memory().unwrap()));
+        let approvals = Arc::new(ApprovalService::new(db.clone()));
+        let api = Arc::new(
+            ApiService::new(
+                laser_runtime::LaserSettings {
+                    default_connection_mode: "network".into(),
+                    engraving_mode: "raster".into(),
+                    web_host: "127.0.0.1".into(),
+                    web_port: 9666,
+                    material_params_file: None,
+                },
+                builtin_material_library(),
+            )
+            .with_runtime_db(db.clone())
+            .with_approval_service(approvals)
+            .with_strict_mode(true),
+        );
+        db.lock()
+            .unwrap()
+            .voice_device_seen("d", "c", "", "", "", 100.0)
+            .unwrap();
+        api.set_voice_device_status("d", laser_runtime::VOICE_DEVICE_ALLOWED, 101.0)
+            .unwrap();
+        let _permit = api.register_voice_session("d", "c", "s").unwrap();
+        let workdir = dir.path().join("agent-workspace");
+        std::fs::create_dir(&workdir).unwrap();
+        let binary = dir.path().join(Provider::Codex.expected_binary());
+        std::fs::write(&binary, b"fixture").unwrap();
+        let mut settings = moss_voice::settings::VoiceSettings::default();
+        settings.builtin_agents = moss_voice::settings::BuiltinAgents {
+            permission_mode: Mode::AcceptEdits,
+            enabled: true,
+            workspace: workdir.to_string_lossy().into_owned(),
+            codex_executable: binary.to_string_lossy().into_owned(),
+            claude_executable: String::new(),
+        };
+        let path = dir.path().join("settings.json");
+        moss_voice::settings::save(&path, &settings).unwrap();
+        let help = "--ask-for-approval --sandbox workspace-write read-only danger-full-access --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --cd --json --color";
+        let manager = AgentCoordinator::fake_for_tests(
+            &api,
+            db.clone(),
+            path.clone(),
+            vec![],
+            [
+                Some(CapabilitySnapshot {
+                    version: "codex-cli 0.157.1".into(),
+                    help: help.into(),
+                }),
+                None,
+            ],
+            Arc::new(BlockingRunner),
+        );
+        api.set_agent_runs(manager.clone()).unwrap();
+        let ctx = CallerContext::Voice {
+            device_id: "d".into(),
+            session_id: "s".into(),
+        };
+        let sent = api.call_agent_tool(&ctx, "agent_codex", &json!({"task":"long task"}));
+        assert!(sent.success, "{}", sent.result);
+        assert_eq!(manager.activity(), Some("running"));
+        settings.builtin_agents.permission_mode = Mode::Plan;
+        moss_voice::settings::save(&path, &settings).unwrap();
+        manager.epoch.lock().unwrap().invalidate();
+        let started = std::time::Instant::now();
+        while db.lock().unwrap().agent_runs(50).unwrap()[0].status == "running" {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "切换权限模式后运行中任务未在预算内停止"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let run = &db.lock().unwrap().agent_runs(50).unwrap()[0];
+        assert_eq!(run.permission_mode, Mode::AcceptEdits);
+        assert_eq!(
+            (run.status.as_str(), run.error_code.as_deref()),
+            ("failed", Some("agent_permission_expired"))
+        );
+    }
+
     #[test]
     fn fake_runner_is_not_spawned_until_trusted_desktop_approval_then_only_once() {
         let dir = tempfile::tempdir().unwrap();
@@ -1139,6 +1223,7 @@ mod tests {
         );
         assert_eq!(fake.calls.load(AtomicOrdering::SeqCst), 1);
 
+        approvals.expire_agent_requests().unwrap();
         settings.builtin_agents.workspace = workdir.to_string_lossy().into_owned();
         for (index, mode) in [Mode::Plan, Mode::AcceptEdits, Mode::Auto, Mode::FullAccess]
             .into_iter()
@@ -1169,6 +1254,23 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             assert_eq!(fake.calls.load(AtomicOrdering::SeqCst), index + 2);
+            assert!(
+                approvals
+                    .list(Some(ApprovalStatus::Pending), 5)
+                    .unwrap()
+                    .is_empty(),
+                "免批准档位不残留待批单"
+            );
+            let audits = db.lock().unwrap().recent_audit(100).unwrap();
+            let expected_reason = format!("本机 Agent 按模式放行：{}", mode.as_str());
+            assert!(
+                audits.iter().any(|entry| {
+                    entry.client == "system"
+                        && entry.action == laser_contracts::AuditAction::ApprovalApproved
+                        && entry.detail.reason.as_deref() == Some(expected_reason.as_str())
+                }),
+                "免批准运行必须以 system 审计记录模式放行，不冒充人工批准"
+            );
         }
         let before_revoke = fake.calls.load(AtomicOrdering::SeqCst);
         permit.store(false, AtomicOrdering::Release);

@@ -13,6 +13,47 @@ fn abandoned_agent_turn_never_reaches_the_host() {
     verify_abandoned_tool("agent_claude_code");
 }
 
+#[test]
+fn simulated_turn_never_runs_codex_or_claude_code() {
+    let llm = FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            Round::Reply {
+                deltas: vec![],
+                calls: vec![
+                    ToolCall::new("c-codex", "agent_codex", r#"{"task":"ls"}"#),
+                    ToolCall::new("c-claude", "agent_claude_code", r#"{"task":"ls"}"#),
+                ],
+                delay_ms: 0,
+            },
+            say(&["模拟轮次已拦截。"]),
+        ])),
+        ..FakeLlm::default()
+    };
+    let (server, registry, fakes) = start_chat(llm, &[], Duration::from_secs(120));
+    server.set_debug_enabled(true);
+    let mut device = chat_device(&server, &registry, 1);
+    wait_until("设备上线", || {
+        !server.active_device_sessions().is_empty()
+    });
+    let ack = server
+        .inject_text(DEVICE, "帮我跑个代码任务", true)
+        .unwrap();
+    assert!(ack.simulated);
+    let _ = collect_items(&mut device);
+    wait_until("模拟轮次落定", || {
+        server
+            .turn_detail(&ack.turn_id)
+            .is_some_and(|d| d.status == "done")
+    });
+    assert!(
+        fakes.tools.calls.lock().unwrap().is_empty(),
+        "模拟轮次内 agent_codex / agent_claude_code 均不得触达宿主"
+    );
+    let detail = server.turn_detail(&ack.turn_id).unwrap();
+    assert_eq!(detail.tools.len(), 2);
+    assert!(detail.tools.iter().all(|tool| tool.blocked));
+}
+
 fn verify_abandoned_tool(tool: &str) {
     let llm = FakeLlm {
         rounds: Mutex::new(VecDeque::from([call(tool), say(&["调好了。"])])),

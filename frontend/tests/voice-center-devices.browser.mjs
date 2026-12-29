@@ -49,7 +49,7 @@ try {
     const rect = row.getBoundingClientRect();
     return rect.height >= 44 && rect.left >= 0 && rect.right <= innerWidth && row.scrollWidth <= row.clientWidth;
   })));
-  await page.screenshot({ path: path.resolve("..", "target", "agent-menu.png") });
+  if (process.env.VOICE_QA_DIR) await page.screenshot({ path: path.join(process.env.VOICE_QA_DIR, "agent-menu.png") });
   await options.last().tap();
   await confirmDialog("开启完全访问");
   await agentGroup.getByText(/完全访问已开启/).waitFor();
@@ -67,7 +67,7 @@ try {
   await mode.click();
   await options.first().waitFor();
   await page.waitForTimeout(350);
-  await page.screenshot({ path: path.resolve("..", "target", "agent-desktop.png") });
+  if (process.env.VOICE_QA_DIR) await page.screenshot({ path: path.join(process.env.VOICE_QA_DIR, "agent-desktop.png") });
   await options.first().click();
   await mode.filter({ hasText: "编辑前询问" }).waitFor();
   await page.setViewportSize({ width: 820, height: 1000 });
@@ -76,7 +76,7 @@ try {
   await options.first().waitFor();
   await page.waitForTimeout(350);
   assert.ok(await options.evaluateAll(rows => rows.every(row => row.getBoundingClientRect().right <= innerWidth && row.scrollWidth <= row.clientWidth)));
-  await page.screenshot({ path: path.resolve("..", "target", "agent-tablet.png") });
+  if (process.env.VOICE_QA_DIR) await page.screenshot({ path: path.join(process.env.VOICE_QA_DIR, "agent-tablet.png") });
   await page.keyboard.press("Escape");
   await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -104,16 +104,29 @@ try {
   await confirmDialog("开启");
   await page.locator('[data-testid="app-dialog"]').filter({ hasText: "严格模式已开启" }).locator(".app-dialog-foot button").click();
   assert.deepEqual(strictCalls().slice(strictBefore).map((c) => c.args.enabled), [true]);
-  // 小智发起并经桌面批准后：桌面能停止运行中的任务，停止后记为已停止
+  // 小智发起并经桌面批准或按模式放行后：全局可见运行提示只导航不写操作，桌面能停止运行中的任务
   state.agent.strict_mode = true;
-  state.agent.runs = [{ id: "agentrun-1", approval_id: "a1", provider: "codex", workspace_name: "agent-workspace", status: "running", stoppable: true, output: "正在读 README", error_code: null }];
+  state.agent.runs = [{ id: "agentrun-1", approval_id: "a1", provider: "codex", permission_mode: "accept_edits", workspace_name: "agent-workspace", status: "running", stoppable: true, output: "正在读 README", error_code: null }];
+  state.agentActivity = "running";
+  await home();
   await page.clock.fastForward(5_100);
+  const agentNotice = page.locator(".m-agent-notice");
+  await agentNotice.waitFor({ timeout: 15_000 });
+  assert.match(await agentNotice.innerText(), /本机 Agent 运行中/);
+  const writesBeforeNotice = calls.filter(c => c.command === "voice_agent_save" || c.command === "voice_agent_stop").length;
+  await agentNotice.click();
+  await onPage("adv/developer");
+  assert.equal(calls.filter(c => c.command === "voice_agent_save" || c.command === "voice_agent_stop").length, writesBeforeNotice, "全局运行提示只导航，不发写请求");
   const stopButton = agentGroup.getByRole("button", { name: /停止/ });
   await stopButton.waitFor({ timeout: 15_000 });
+  assert.ok(await agentGroup.getByText(/接受编辑/).first().isVisible(), "任务记录显示当次权限模式");
   await stopButton.click();
   await confirmDialog("停止任务");
   await agentGroup.locator("[role=status]").filter({ hasText: "已请求停止" }).waitFor();
   assert.deepEqual(last("voice_agent_stop").args, { runId: "agentrun-1" }, "停止的是这条运行记录");
+  state.agentActivity = null;
+  await page.clock.fastForward(5_100);
+  await agentNotice.waitFor({ state: "detached" });
   await agentGroup.getByText("已停止").first().waitFor();
   assert.equal(await agentGroup.getByRole("button", { name: /停止/ }).count(), 0, "已结束的任务不再提供停止");
   await page.locator("#voice-agent-enabled").uncheck();

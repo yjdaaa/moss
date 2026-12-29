@@ -537,9 +537,9 @@ fn attach_agent(
             let Some(server) = weak.upgrade() else {
                 return true;
             };
-            let Ok(guard) = server.try_lock() else {
-                return true;
-            };
+            let guard = server
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.as_ref().is_none_or(|server| {
                 server
                     .bench_windows()

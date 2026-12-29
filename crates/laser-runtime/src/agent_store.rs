@@ -228,4 +228,46 @@ mod tests {
             super::super::db::SCHEMA_VERSION
         );
     }
+    #[test]
+    fn schema_v29_migrates_existing_agent_runs_to_ask_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy_v29_agent.db");
+        {
+            let db = RuntimeDb::open(&path).unwrap();
+            db.connection
+                .execute_batch(
+                    "ALTER TABLE voice_agent_runs DROP COLUMN permission_mode;
+                     DELETE FROM schema_version WHERE version >= 30;",
+                )
+                .unwrap();
+            assert_eq!(db.schema_version().unwrap(), 29);
+            db.connection
+                .execute(
+                    "INSERT INTO voice_agent_runs(id,approval_id,provider,workspace,task_digest,config_revision,status,output,truncated,started_at,finished_at,error_code)
+                     VALUES('run-old','apr-old','codex','ws',?1,?2,'completed','ok',0,10.0,11.0,NULL)",
+                    params!["a".repeat(64), "b".repeat(64)],
+                )
+                .unwrap();
+        }
+        let upgraded = RuntimeDb::open(&path).unwrap();
+        upgraded.migrate().unwrap();
+        assert_eq!(upgraded.schema_version().unwrap(), 30);
+        let old = upgraded.find_agent_run("run-old").unwrap().unwrap();
+        assert_eq!(old.permission_mode, AgentPermissionMode::Ask);
+        upgraded
+            .connection
+            .execute(
+                "UPDATE voice_agent_runs SET permission_mode='future_unknown' WHERE id='run-old'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            upgraded
+                .find_agent_run("run-old")
+                .unwrap()
+                .unwrap()
+                .permission_mode,
+            AgentPermissionMode::Ask
+        );
+    }
 }

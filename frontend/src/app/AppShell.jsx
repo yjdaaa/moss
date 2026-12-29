@@ -611,7 +611,7 @@ export function AppShell() {
           ) : null}
 
           {sys.hints.agentActivity && (
-            <button className="m-agent-notice" onClick={() => requestVoiceGoto({ group: "agent" })}>
+            <button type="button" className="m-agent-notice" onClick={() => requestVoiceGoto({ group: "agent" })}>
               {sys.hints.agentActivity === "running" ? "本机 Agent 运行中 · 查看或停止" : "本机 Agent 已结束 · 查看记录"}
             </button>
           )}
