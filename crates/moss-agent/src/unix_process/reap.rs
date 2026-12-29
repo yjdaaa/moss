@@ -26,16 +26,16 @@ pub(super) struct ProcStart {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct ProcInfo {
-    pid: libc::pid_t,
-    ppid: libc::pid_t,
-    pgid: libc::pid_t,
-    start: ProcStart,
-    is_zombie: bool,
+pub(super) struct ProcInfo {
+    pub pid: libc::pid_t,
+    pub ppid: libc::pid_t,
+    pub pgid: libc::pid_t,
+    pub start: ProcStart,
+    pub is_zombie: bool,
 }
 
 #[cfg(target_os = "macos")]
-fn process_info(pid: libc::pid_t) -> Option<ProcInfo> {
+pub(super) fn process_info(pid: libc::pid_t) -> Option<ProcInfo> {
     if pid <= 1 {
         return None;
     }
@@ -67,7 +67,7 @@ fn process_info(pid: libc::pid_t) -> Option<ProcInfo> {
 }
 
 #[cfg(target_os = "macos")]
-fn snapshot_all() -> Vec<ProcInfo> {
+pub(super) fn list_all_pids() -> Vec<libc::pid_t> {
     // SAFETY: proc_listallpids(NULL, 0) returns the number of active PIDs.
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     if count <= 0 {
@@ -82,9 +82,14 @@ fn snapshot_all() -> Vec<ProcInfo> {
         return Vec::new();
     }
     let n = (actual as usize).min(pids.len());
-    pids[..n]
-        .iter()
-        .copied()
+    pids.truncate(n);
+    pids
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn snapshot_all() -> Vec<ProcInfo> {
+    list_all_pids()
+        .into_iter()
         .filter(|&pid| pid > 1)
         .filter_map(process_info)
         .collect()
@@ -148,7 +153,9 @@ fn process_info(_pid: libc::pid_t) -> Option<ProcInfo> {
     None
 }
 
-fn collect_protected_pids(all: &[ProcInfo]) -> (HashSet<libc::pid_t>, HashSet<libc::pid_t>) {
+pub(super) fn collect_protected_pids(
+    all: &[ProcInfo],
+) -> (HashSet<libc::pid_t>, HashSet<libc::pid_t>) {
     // SAFETY: getpid/getpgrp are always safe read-only POSIX calls.
     let self_pid = unsafe { libc::getpid() };
     let self_pgid = unsafe { libc::getpgrp() };
@@ -412,6 +419,56 @@ impl ProcessTreeTracker {
                     self.root_reaped = true;
                 }
                 return (exit_status, false);
+            }
+            thread::sleep(KILL_POLL);
+        }
+    }
+
+    /// 后备回收：当 macOS 责任看守进程本身被外部杀掉时，沿用扫描方案回收尚未 `waitpid` 的看守进程组及可追溯后代。
+    #[cfg(target_os = "macos")]
+    pub(super) fn reap_raw_pid(&mut self) -> bool {
+        if self.protected_pids.contains(&self.root_pid) || self.root_pid <= 1 {
+            return false;
+        }
+        let started = Instant::now();
+        let mut clean_scans = 0u8;
+        loop {
+            self.signal_tree(libc::SIGSTOP);
+            self.signal_tree(libc::SIGKILL);
+            if !self.root_reaped {
+                let mut status: libc::c_int = 0;
+                // SAFETY: non-blocking waitpid on our own spawned supervisor child.
+                let rc = unsafe { libc::waitpid(self.root_pid, &mut status, libc::WNOHANG) };
+                if rc == self.root_pid
+                    || (rc < 0
+                        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD))
+                {
+                    self.root_reaped = true;
+                }
+            }
+            self.refresh();
+            if self.root_reaped
+                && !self.has_living_tracked()
+                && !self.has_living_root_group_members()
+            {
+                clean_scans += 1;
+                if clean_scans >= 2 {
+                    self.all_reaped = true;
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            clean_scans = 0;
+            if started.elapsed() >= REAP_DEADLINE {
+                if !self.root_reaped {
+                    let mut status: libc::c_int = 0;
+                    unsafe {
+                        let _ = libc::waitpid(self.root_pid, &mut status, libc::WNOHANG);
+                    }
+                    self.root_reaped = true;
+                }
+                return false;
             }
             thread::sleep(KILL_POLL);
         }

@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 description = "NV13 本机 Agent（Claude Code / Codex）执行：CLI 识别、受限进程运行器、桌面单次审批桥"
 
+[features]
+# 仅限 [dev-dependencies] 启用，供 moss-desktop 集成测试直接验证隐藏看守入口
+test-fixtures = []
+
 [dependencies]
 laser-contracts = { path = "../laser-contracts" }
 laser-runtime = { path = "../laser-runtime" }

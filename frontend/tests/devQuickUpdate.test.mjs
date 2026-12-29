@@ -101,8 +101,9 @@ test("macOS quick-update-desktop.sh stays ASCII, patches MOSS.app atomically, re
   assert.match(quick, /Info\.plist\.new-\$\$/);
   assert.match(quick, /plutil -replace CFBundleShortVersionString/);
   assert.match(quick, /MOSS_RELEASE_VERSION/);
-  // Running detection must match the executable path (ps comm), not argv, and must not use grep -q under pipefail
+  // Running detection must match the executable path (ps comm), not argv, exclude hidden agent supervisors, and must not use grep -q under pipefail
   assert.match(quick, /ps -axo comm=/);
+  assert.match(quick, /--moss-agent-supervisor/);
   assert.doesNotMatch(quick, /moss_running\(\)[^\n]*grep -q/);
   assert.doesNotMatch(quick, /\b(pkill|killall)\b/, "must never force-kill running MOSS or voice helper");
   assert.doesNotMatch(quick, /\bkill\s+-?\d*\s*\$/, "must never force-kill running MOSS or voice helper");

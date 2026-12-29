@@ -443,6 +443,22 @@ fn lingering_pipe_holder_finishes_within_drain_deadline_without_hanging() {
     std::fs::create_dir(&cwd).unwrap();
     let marker = root.path().join("orphan-pid");
     let started = Instant::now();
+    // macOS 主路径（责任进程）可直接回收双重 fork 孤儿；此处显式走后备扫描路径以验证输出管道占用时限。
+    #[cfg(target_os = "macos")]
+    let result = run_process_with_override(
+        &self_executable(),
+        &worker_args(),
+        &cwd,
+        &fixture_environment(&cwd, &marker, "pipe_holder"),
+        b"",
+        &|_| true,
+        &AtomicBool::new(false),
+        Duration::from_secs(10),
+        RunOptions::default(),
+        &responsible::SupervisorOverride::DlsymMissing,
+    )
+    .unwrap();
+    #[cfg(not(target_os = "macos"))]
     let result = run_mode(
         &cwd,
         "pipe_holder",

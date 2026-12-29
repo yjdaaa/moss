@@ -6,10 +6,10 @@
 
 ### 小智调用 Claude Code 和 Codex 可共用五档权限模式
 
-- **现象**：原来每次都得回电脑批准。直接运行时，后台命令可能在停止后存活，自动档降级后仍继续执行，终态写库失败还会占住唯一名额。
-- **根因与修复**：主窗口切换五档，默认逐次批准，完全访问需二次确认。两端持续检查自动档，Unix 跟踪组长退出后的私有组，终态写入重试耗尽后仅释放已结束任务的名额。
-- **验证**：Agent 单测通过 45 项，含后台命令 60 次回收、组号复用、正文发出后降级、写库失败后 40 次并发仅启动一次。未用真实账号，Windows 和 Linux 待 CI。
-- **关联**：`AgentCoordinator`、`RunSlotGuard`、`ProcessTreeTracker`、`Input::advance`、`VoiceAgentCard`。
+- **现象**：原来每次都得回电脑批准；直接运行时 macOS 轮询进程表可能漏掉瞬时退出的 `命令 &` 后台进程，自动档降级或终态写库失败也可能留尾巴。
+- **根因与修复**：主窗口切换五档（默认逐次批准，完全访问须二次确认，全局限同时运行 1 个任务，探测后与写正文前复核授权并持续校验自动档）。macOS 改用 `moss-desktop --moss-agent-supervisor` 隐藏看守入口配 `posix_spawn` 与系统责任进程（`responsibility_*`）及协议握手回收全部后代，异常/替换/看守被杀时显式退回扫描并提示“个别后台命令可能停不掉”（与 MOSS 共用 macOS 隐私授权）；`quick-update-desktop.sh` 排除看守进程（Windows 用 Job Object 无需同步 `.ps1`）；前端补齐 `result_unknown`（结果未知）。
+- **验证**：`moss-agent` 59 项与 `moss-desktop` 50 项（含非苹果与苹果 320 次回收、第三方签名 `node`、真实 `moss-desktop` ad-hoc/hardened 看守集成测试、全部回退与握手失败路径）、前端/脚本单测、全量浏览器交互及回环 E2E 全部通过。未用真实账号，macOS 正式签名及 Windows/Linux 分支待 CI。
+- **关联**：`moss-agent::unix_process::{responsible,supervisor,spawn_posix}`、`apps/desktop/src-tauri/src/main.rs`、`scripts/quick-update-desktop.sh`、`AgentCoordinator`、`VoiceAgentCard`、`frontend/src/voiceState/agent.js`。
 
 ### AI 测试看照片由一次性许可改为长期开关「允许 AI 测试看照片」
 

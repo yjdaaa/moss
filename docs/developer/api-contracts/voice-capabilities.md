@@ -86,7 +86,7 @@
 
 - 门禁：`prepare` 要求 `ApiService::strict_mode()`（`.env` 的 `MOSS_FUSION_STRICT=1`），未开启返回 `agent_strict_mode_required`，工具列表里也不出现 `agent_codex` / `agent_claude_code`；Windows 与 macOS / Linux（2026-10-25 起）之外的平台没有验证过的进程树约束，返回 `agent_sandbox_unavailable`。
 - n269 起全部模式共用一个运行名额。忙时返回 409 `agent_busy`，提示“已有一个 Agent 任务在运行，等它结束或先停止”，本次批准转为失败，不排队或重试。询问档摘要显示“可修改该目录的文件”，其他档显示中文名称。
-- 语音直接运行在探测后复核轮次，启动与写正文前实时校验，自动档在握手后再核对。Windows 使用 Job Object，macOS / Linux 跟踪独立会话与后代进程，回收边界见[本机 Agent 安全规范](../safety/agent-home.md) §4.2。
+- 语音直接运行在探测后复核轮次，启动与写正文前实时校验，自动档在握手后再核对。Windows 使用 Job Object，macOS 通过 `moss-desktop` 隐藏看守入口与系统责任进程回收全部后代（异常或运行期替换时显式退回扫描并提示），Linux 跟踪独立会话与后代进程，回收边界见[本机 Agent 安全规范](../safety/agent-home.md) §4.2。
 
 schema v30 增加权限模式，voice_agent_runs 最近 50 条记录包含 run id、approval id、提供者、工作目录（桌面状态仅目录名）、摘要指纹、状态、最多 256 KiB 输出、时间和短错误码；启动后 running -> result_unknown，不能自动重新执行。
 

@@ -22,7 +22,14 @@ export function agentErrorText(code) {
   return AGENT_ERROR_TEXT[code] || code || "";
 }
 
-const RUN_STATUS = { running: "运行中", completed: "已完成", failed: "失败", cancelled: "已停止", timed_out: "已超时" };
+const RUN_STATUS = {
+  running: "运行中",
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已停止",
+  timed_out: "已超时",
+  result_unknown: "结果未知",
+};
 
 /** Agent 卡的显示：总状态、每个 CLI 能否用、每条运行记录。 */
 export function agentView(info) {

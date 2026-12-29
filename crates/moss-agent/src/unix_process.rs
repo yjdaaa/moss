@@ -1,13 +1,29 @@
 //! NV13 Unix / macOS process-lifetime harness.
 //!
-//! Spawns the CLI inside a dedicated session and process group (setsid),
-//! tracks all descendant processes (including commands spawned in their own process group or
-//! session), verifies kernel start time before signaling to avoid PID-reuse mis-kills, drains
-//! `stdout`/`stderr` with bounded non-blocking `poll` so orphaned pipe holders never hang or
-//! leak reader threads, and re-checks live authorization immediately before spawn and task
-//! body delivery.
+//! - On macOS: spawns the current non-Apple `moss-desktop` binary's hidden
+//!   supervisor entrypoint (`--moss-agent-supervisor`) with `posix_spawn` +
+//!   `responsibility_spawnattrs_setdisclaim` so every descendant (Apple or
+//!   non-Apple binaries, short-lived shells running `cmd &`, `nohup + disown`,
+//!   and double-fork + `setsid`) inherits the supervisor's kernel responsibility
+//!   record and is reaped cleanly without polling races. Falls back explicitly
+//!   to process scanning with a visible notice if `dlsym`/disclaim/handshake
+//!   fails, the executable path changed, or the supervisor is killed externally.
+//! - On Linux: spawns inside a dedicated session (`setsid`) and reaps via
+//!   `ProcessTreeTracker`.
+//! - Both paths verify kernel start time before signaling, exclude MOSS and its
+//!   ancestors, bound `stdout`/`stderr` draining via non-blocking `poll` with
+//!   zero leaked threads, and re-check live authorization before spawn and task
+//!   body delivery.
 
 mod reap;
+#[cfg(target_os = "macos")]
+mod responsible;
+#[cfg(all(test, target_os = "macos"))]
+mod responsible_tests;
+#[cfg(target_os = "macos")]
+mod spawn_posix;
+#[cfg(target_os = "macos")]
+pub(crate) mod supervisor;
 #[cfg(test)]
 mod tests;
 
@@ -18,12 +34,16 @@ use super::{
 #[cfg(test)]
 use super::{MAX_OUTPUT_BYTES, MAX_OUTPUT_LINE_BYTES};
 use reap::ProcessTreeTracker;
+#[cfg(target_os = "macos")]
+use responsible::{ExitPoll, ResponsibleSupervisor, SpawnOutcome, spawn_supervised};
 use std::{
     collections::BTreeMap,
+    fs::File,
     io,
-    os::unix::process::CommandExt,
+    os::fd::OwnedFd,
+    os::unix::process::{CommandExt, ExitStatusExt},
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -35,6 +55,7 @@ use std::{
 const POLL_INTERVAL: Duration = Duration::from_millis(30);
 const REAP_DEADLINE: Duration = Duration::from_secs(5);
 const DRAIN_AFTER_EXIT_TIMEOUT: Duration = Duration::from_secs(1);
+pub(super) const FALLBACK_NOTICE: &str = "个别后台命令可能停不掉";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Finish {
@@ -56,6 +77,7 @@ pub(super) struct ProcessResult {
     pub truncated: bool,
     pub children_reaped: bool,
     pub pipe_timed_out: bool,
+    pub fallback_notice: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,31 +203,33 @@ pub(super) fn run_fixture_process(
     )
 }
 
-pub(super) fn run_process(
+enum ManagedChild {
+    #[cfg(target_os = "macos")]
+    Responsible(ResponsibleSupervisor),
+    Scanned {
+        child: Child,
+        tracker: ProcessTreeTracker,
+        fallback_notice: Option<&'static str>,
+    },
+}
+
+enum LoopOutcome {
+    Early(Finish),
+    CliExited(u32),
+    ScannedExited,
+    StartFailed,
+    WaitFailed,
+}
+
+fn spawn_scanned(
     executable: &Path,
     args: &[String],
     cwd: &Path,
     env: &BTreeMap<String, String>,
-    stdin: &[u8],
     alive: &dyn Fn(bool) -> bool,
     cancel: &AtomicBool,
-    timeout: Duration,
-    options: RunOptions<'_>,
-) -> Result<ProcessResult, ProcessFailure> {
-    if !executable.is_absolute()
-        || !executable.is_file()
-        || !cwd.is_absolute()
-        || !cwd.is_dir()
-        || timeout.is_zero()
-        || stdin.len() > 128 * 1024
-        || args.len() > 64
-        || args.iter().any(|arg| arg.contains('\0'))
-        || cancel.load(Ordering::Acquire)
-    {
-        return Err(ProcessFailure::InvalidInput);
-    }
-    validate_environment(env)?;
-
+    fallback_notice: Option<&'static str>,
+) -> Result<Result<(ManagedChild, File, File, File), ProcessResult>, ProcessFailure> {
     let mut command = Command::new(executable);
     command
         .args(args)
@@ -238,49 +262,256 @@ pub(super) fn run_process(
     }
     let mut tracker = ProcessTreeTracker::new(root_pid);
 
-    // Re-check live authorization immediately after spawn before writing task stdin.
     if cancel.load(Ordering::Acquire) || !alive(true) {
         drop(child.stdin.take());
         let (_, children_reaped) = tracker.reap(&mut child, true);
-        return Ok(ProcessResult {
+        return Ok(Err(ProcessResult {
             finish: Finish::Cancelled,
             output: String::new(),
             truncated: false,
             children_reaped,
             pipe_timed_out: false,
-        });
+            fallback_notice,
+        }));
     }
 
-    let child_stdin = child.stdin.take().ok_or(ProcessFailure::PipeFailed)?;
-    let child_stdout = child.stdout.take().ok_or(ProcessFailure::PipeFailed)?;
-    let child_stderr = child.stderr.take().ok_or(ProcessFailure::PipeFailed)?;
+    let stdin_file = File::from(OwnedFd::from(
+        child.stdin.take().ok_or(ProcessFailure::PipeFailed)?,
+    ));
+    let stdout_file = File::from(OwnedFd::from(
+        child.stdout.take().ok_or(ProcessFailure::PipeFailed)?,
+    ));
+    let stderr_file = File::from(OwnedFd::from(
+        child.stderr.take().ok_or(ProcessFailure::PipeFailed)?,
+    ));
+    Ok(Ok((
+        ManagedChild::Scanned {
+            child,
+            tracker,
+            fallback_notice,
+        },
+        stdin_file,
+        stdout_file,
+        stderr_file,
+    )))
+}
+
+pub(super) fn run_process(
+    executable: &Path,
+    args: &[String],
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    stdin: &[u8],
+    alive: &dyn Fn(bool) -> bool,
+    cancel: &AtomicBool,
+    timeout: Duration,
+    options: RunOptions<'_>,
+) -> Result<ProcessResult, ProcessFailure> {
+    run_process_inner(
+        executable,
+        args,
+        cwd,
+        env,
+        stdin,
+        alive,
+        cancel,
+        timeout,
+        options,
+        #[cfg(all(target_os = "macos", any(test, feature = "test-fixtures")))]
+        &responsible::SupervisorOverride::Default,
+    )
+}
+
+#[cfg(all(target_os = "macos", any(test, feature = "test-fixtures")))]
+fn run_process_with_override(
+    executable: &Path,
+    args: &[String],
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    stdin: &[u8],
+    alive: &dyn Fn(bool) -> bool,
+    cancel: &AtomicBool,
+    timeout: Duration,
+    options: RunOptions<'_>,
+    override_cfg: &responsible::SupervisorOverride,
+) -> Result<ProcessResult, ProcessFailure> {
+    run_process_inner(
+        executable,
+        args,
+        cwd,
+        env,
+        stdin,
+        alive,
+        cancel,
+        timeout,
+        options,
+        override_cfg,
+    )
+}
+
+#[cfg(all(target_os = "macos", feature = "test-fixtures"))]
+pub struct MacosSupervisorTestOutcome {
+    pub finish_code: i32,
+    pub output: String,
+    pub children_reaped: bool,
+    pub pipe_timed_out: bool,
+    pub fallback_notice: Option<&'static str>,
+}
+
+/// 供 `moss-desktop` 集成测试直接驱动真实编译出的 `moss-desktop` 隐藏看守入口做端到端验收。
+#[cfg(all(target_os = "macos", feature = "test-fixtures"))]
+pub fn run_with_desktop_supervisor_for_test(
+    supervisor_exe: &Path,
+    protocol_tag: &str,
+    executable: &Path,
+    args: &[String],
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    stdin: &[u8],
+    alive: &dyn Fn(bool) -> bool,
+    cancel: &AtomicBool,
+    timeout: Duration,
+) -> Result<MacosSupervisorTestOutcome, String> {
+    let override_cfg = responsible::SupervisorOverride::DesktopHiddenEntry {
+        exe: supervisor_exe.to_path_buf(),
+        protocol_tag: protocol_tag.to_owned(),
+    };
+    let res = run_process_with_override(
+        executable,
+        args,
+        cwd,
+        env,
+        stdin,
+        alive,
+        cancel,
+        timeout,
+        RunOptions::default(),
+        &override_cfg,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let finish_code = match res.finish {
+        Finish::Completed => 0,
+        Finish::ExitFailure(code) => code as i32,
+        Finish::Cancelled => -1,
+        Finish::TimedOut => -2,
+        Finish::AutoUnavailable => -3,
+    };
+    Ok(MacosSupervisorTestOutcome {
+        finish_code,
+        output: res.output,
+        children_reaped: res.children_reaped,
+        pipe_timed_out: res.pipe_timed_out,
+        fallback_notice: res.fallback_notice,
+    })
+}
+
+fn run_process_inner(
+    executable: &Path,
+    args: &[String],
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    stdin: &[u8],
+    alive: &dyn Fn(bool) -> bool,
+    cancel: &AtomicBool,
+    timeout: Duration,
+    options: RunOptions<'_>,
+    #[cfg(all(target_os = "macos", any(test, feature = "test-fixtures")))]
+    override_cfg: &responsible::SupervisorOverride,
+) -> Result<ProcessResult, ProcessFailure> {
+    if !executable.is_absolute()
+        || !executable.is_file()
+        || !cwd.is_absolute()
+        || !cwd.is_dir()
+        || timeout.is_zero()
+        || stdin.len() > 128 * 1024
+        || args.len() > 64
+        || args.iter().any(|arg| arg.contains('\0'))
+        || cancel.load(Ordering::Acquire)
+    {
+        return Err(ProcessFailure::InvalidInput);
+    }
+    validate_environment(env)?;
+
+    let (mut managed, stdin_file, stdout_file, stderr_file) = {
+        #[cfg(target_os = "macos")]
+        {
+            match spawn_supervised(
+                executable,
+                args,
+                cwd,
+                env,
+                alive,
+                cancel,
+                #[cfg(any(test, feature = "test-fixtures"))]
+                override_cfg,
+            )? {
+                SpawnOutcome::Spawned(supervisor, pipes) => (
+                    ManagedChild::Responsible(supervisor),
+                    pipes.stdin,
+                    pipes.stdout,
+                    pipes.stderr,
+                ),
+                SpawnOutcome::Cancelled => {
+                    return Ok(ProcessResult {
+                        finish: Finish::Cancelled,
+                        output: String::new(),
+                        truncated: false,
+                        children_reaped: true,
+                        pipe_timed_out: false,
+                        fallback_notice: None,
+                    });
+                }
+                SpawnOutcome::Fallback => {
+                    match spawn_scanned(
+                        executable,
+                        args,
+                        cwd,
+                        env,
+                        alive,
+                        cancel,
+                        Some(FALLBACK_NOTICE),
+                    )? {
+                        Ok(parts) => parts,
+                        Err(cancelled) => return Ok(cancelled),
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            match spawn_scanned(executable, args, cwd, env, alive, cancel, None)? {
+                Ok(parts) => parts,
+                Err(cancelled) => return Ok(cancelled),
+            }
+        }
+    };
 
     let collector = Arc::new(Mutex::new(Output::default()));
     let drain_stop_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     let out = Arc::clone(&collector);
     let err = Arc::clone(&collector);
-    let mut input = Input::new(child_stdin, stdin, options.auto);
+    let mut input = Input::new(stdin_file, stdin, options.auto);
     let check = input.auto.clone();
     let out_progress = options.progress.clone();
     let err_progress = options.progress;
     let out_stop = Arc::clone(&drain_stop_at);
     let err_stop = Arc::clone(&drain_stop_at);
-    let stdout =
-        thread::spawn(move || drain_unix(child_stdout, check, out, out_progress, out_stop));
-    let stderr = thread::spawn(move || drain_unix(child_stderr, None, err, err_progress, err_stop));
+    let stdout = thread::spawn(move || drain_unix(stdout_file, check, out, out_progress, out_stop));
+    let stderr = thread::spawn(move || drain_unix(stderr_file, None, err, err_progress, err_stop));
 
     let initialized = input.start().is_ok();
     let started = Instant::now();
     let deadline = timeout.min(Duration::from_secs(MAX_RUN_SECONDS));
-    let mut wait_failed = false;
 
-    let early_finish = loop {
-        tracker.refresh();
+    let loop_outcome = loop {
+        if let ManagedChild::Scanned { tracker, .. } = &mut managed {
+            tracker.refresh();
+        }
         if cancel.load(Ordering::Acquire) || !alive(false) {
-            break Some(Finish::Cancelled);
+            break LoopOutcome::Early(Finish::Cancelled);
         }
         if !initialized {
-            break Some(Finish::AutoUnavailable);
+            break LoopOutcome::Early(Finish::AutoUnavailable);
         }
         match input.advance(&|| !cancel.load(Ordering::Acquire) && alive(true)) {
             Advance::Continue => {}
@@ -289,24 +520,59 @@ pub(super) fn run_process(
                     notify(Ok(()));
                 }
             }
-            Advance::WriteFailed => break Some(Finish::ExitFailure(1)),
-            Advance::Cancelled => break Some(Finish::Cancelled),
-            Advance::AutoUnavailable => break Some(Finish::AutoUnavailable),
+            Advance::WriteFailed => break LoopOutcome::Early(Finish::ExitFailure(1)),
+            Advance::Cancelled => break LoopOutcome::Early(Finish::Cancelled),
+            Advance::AutoUnavailable => break LoopOutcome::Early(Finish::AutoUnavailable),
         }
         if started.elapsed() >= deadline {
-            break Some(Finish::TimedOut);
+            break LoopOutcome::Early(Finish::TimedOut);
         }
-        match wait_exited_without_reaping(tracker.pgid(), true) {
-            Ok(true) => break None,
-            Ok(false) => thread::sleep(POLL_INTERVAL),
-            Err(_) => {
-                wait_failed = true;
-                break Some(Finish::Cancelled);
+        match &mut managed {
+            #[cfg(target_os = "macos")]
+            ManagedChild::Responsible(sup) => match sup.poll_exit() {
+                Ok(ExitPoll::Running) => thread::sleep(POLL_INTERVAL),
+                Ok(ExitPoll::CliExited(code)) => break LoopOutcome::CliExited(code),
+                Ok(ExitPoll::CliSignaled(sig)) => break LoopOutcome::CliExited(128 + sig),
+                Ok(ExitPoll::CliSpawnFailed) => break LoopOutcome::StartFailed,
+                Ok(ExitPoll::SupervisorDiedExternally) => {
+                    break LoopOutcome::Early(Finish::ExitFailure(128));
+                }
+                Err(_) => break LoopOutcome::WaitFailed,
+            },
+            ManagedChild::Scanned { tracker, .. } => {
+                match wait_exited_without_reaping(tracker.pgid(), true) {
+                    Ok(true) => break LoopOutcome::ScannedExited,
+                    Ok(false) => thread::sleep(POLL_INTERVAL),
+                    Err(_) => break LoopOutcome::WaitFailed,
+                }
             }
         }
     };
 
-    let (exit_status, children_reaped) = tracker.reap(&mut child, early_finish.is_some());
+    let (scanned_status, children_reaped, fallback_notice) = match &mut managed {
+        #[cfg(target_os = "macos")]
+        ManagedChild::Responsible(sup) => {
+            let outcome = sup.reap();
+            (
+                None,
+                outcome.children_reaped,
+                outcome.used_fallback.then_some(FALLBACK_NOTICE),
+            )
+        }
+        ManagedChild::Scanned {
+            child,
+            tracker,
+            fallback_notice,
+        } => {
+            let graceful = matches!(
+                loop_outcome,
+                LoopOutcome::Early(_) | LoopOutcome::WaitFailed
+            );
+            let (status, reaped) = tracker.reap(child, graceful);
+            (status, reaped, *fallback_notice)
+        }
+    };
+
     input.abort_write();
     *drain_stop_at.lock().unwrap_or_else(|e| e.into_inner()) =
         Some(Instant::now() + DRAIN_AFTER_EXIT_TIMEOUT);
@@ -317,17 +583,31 @@ pub(super) fn run_process(
     let err_timed_out = read_err.map_err(|_| ProcessFailure::ReadFailed)?;
     let pipe_timed_out = out_timed_out || err_timed_out;
 
-    if wait_failed {
+    if matches!(loop_outcome, LoopOutcome::StartFailed) {
+        return Err(ProcessFailure::StartFailed);
+    }
+    if matches!(loop_outcome, LoopOutcome::WaitFailed) {
         return Err(ProcessFailure::WaitFailed);
     }
 
-    let finish = match early_finish {
-        Some(f) => f,
-        None => match exit_status.and_then(|s| s.code()) {
-            Some(0) => Finish::Completed,
-            Some(code) => Finish::ExitFailure(code.cast_unsigned()),
+    let finish = match loop_outcome {
+        LoopOutcome::Early(f) => f,
+        LoopOutcome::CliExited(0) => Finish::Completed,
+        LoopOutcome::CliExited(code) => Finish::ExitFailure(code),
+        LoopOutcome::ScannedExited => match scanned_status {
+            Some(status) => match status.code() {
+                Some(0) => Finish::Completed,
+                Some(code) => Finish::ExitFailure(code.cast_unsigned()),
+                None => Finish::ExitFailure(
+                    status
+                        .signal()
+                        .map(|sig| 128 + sig.cast_unsigned())
+                        .unwrap_or(128),
+                ),
+            },
             None => Finish::ExitFailure(128),
         },
+        LoopOutcome::StartFailed | LoopOutcome::WaitFailed => unreachable!(),
     };
     let finish = if !input.confirmed() && !matches!(finish, Finish::TimedOut | Finish::Cancelled) {
         Finish::AutoUnavailable
@@ -355,5 +635,6 @@ pub(super) fn run_process(
         truncated: collected.truncated,
         children_reaped: children_reaped && !pipe_timed_out,
         pipe_timed_out,
+        fallback_notice,
     })
 }

@@ -1,6 +1,49 @@
 //! 跨平台生产执行器适配（Windows Job Object / Unix 后代进程树回收）。
 use super::*;
 
+/// 运行中 CLI Agent 的只读活跃度计数（仅统计秒数与累计输出行数，绝不存原始 stdout/stderr 文本）。
+pub struct AgentLiveProgress {
+    started_at: std::time::Instant,
+    last_output_ms: std::sync::atomic::AtomicU64,
+    output_lines: std::sync::atomic::AtomicU64,
+}
+impl AgentLiveProgress {
+    pub fn new() -> Self {
+        Self {
+            started_at: std::time::Instant::now(),
+            last_output_ms: std::sync::atomic::AtomicU64::new(0),
+            output_lines: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+    pub fn record_chunk(&self, new_lines: u64) {
+        let now_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last_output_ms
+            .store(now_ms, std::sync::atomic::Ordering::Release);
+        if new_lines > 0 {
+            self.output_lines
+                .fetch_add(new_lines, std::sync::atomic::Ordering::AcqRel);
+        }
+    }
+    pub fn elapsed_secs(&self) -> u64 {
+        self.started_at.elapsed().as_secs()
+    }
+    pub fn silent_secs(&self) -> u64 {
+        let elapsed_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let last_ms = self
+            .last_output_ms
+            .load(std::sync::atomic::Ordering::Acquire);
+        elapsed_ms.saturating_sub(last_ms) / 1000
+    }
+    pub fn output_lines(&self) -> u64 {
+        self.output_lines.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+impl Default for AgentLiveProgress {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// 本机进程运行器的启动参数集合，避免长参数列表漂移。
 #[cfg(any(unix, windows))]
 pub(super) struct RunOptions<'a> {
@@ -110,7 +153,18 @@ impl engine::AgentRunner for UnixGroupRunner {
             },
         )
         .map_err(|_| (AgentError::RunFailed, String::new()))?;
-        let output = final_answer(plan.provider, &result.output);
+        let mut output = final_answer(plan.provider, &result.output);
+        if let Some(notice) = result.fallback_notice {
+            laser_runtime::app_log::warn(
+                "moss-agent",
+                format!("本机 Agent 退回进程扫描模式：{notice}"),
+            );
+            output = if output.is_empty() {
+                format!("[提示：{notice}]")
+            } else {
+                format!("[提示：{notice}]\n{output}")
+            };
+        }
         if result.pipe_timed_out {
             return Err((
                 AgentError::RunFailed,

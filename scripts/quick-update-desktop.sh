@@ -60,8 +60,22 @@ sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
 
 # Match the executable path only (ps comm), never argv: argv matching gives false positives for any
 # process whose arguments merely mention the bundle path (codesign, cp, shasum ...).
+# Exclude hidden Agent supervisor processes (`--moss-agent-supervisor`), which reuse moss-desktop
+# without opening a GUI or taking the runtime lock.
 # No `grep -q`: with pipefail an early grep exit makes ps die of SIGPIPE and the check would read "not running".
-moss_running() { ps -axo comm= | grep -E '/MOSS\.app/Contents/MacOS/moss-desktop$' >/dev/null; }
+moss_running() {
+  ps -axo comm= | grep -E '/MOSS\.app/Contents/MacOS/moss-desktop$' >/dev/null || return 1
+  local pids pid args
+  pids="$(ps -axo pid=,comm= | awk '/\/MOSS\.app\/Contents\/MacOS\/moss-desktop$/ { print $1 }')"
+  for pid in $pids; do
+    args="$(ps -p "$pid" -o args= 2>/dev/null || true)"
+    case "$args" in
+      *--moss-agent-supervisor*) continue ;;
+      *"/MOSS.app/Contents/MacOS/moss-desktop"*) return 0 ;;
+    esac
+  done
+  return 1
+}
 
 expected_protocol() {
   sed -n 's/.*pub const PROTOCOL_VERSION: *u32 *= *\([0-9][0-9]*\);.*/\1/p' "$PROTO_SOURCE" | head -1

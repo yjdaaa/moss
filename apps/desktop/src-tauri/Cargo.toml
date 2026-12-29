@@ -41,6 +41,14 @@ moss-voice-server = { path = "../../../crates/moss-voice-server" }
 moss-voice-host = { path = "../../../crates/moss-voice-host" }
 tauri-plugin-updater = "2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# macOS 隐藏看守入口（main.rs 首行直接进入，不初始化 Tauri）
+moss-agent = { path = "../../../crates/moss-agent" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+moss-agent = { path = "../../../crates/moss-agent", features = ["test-fixtures"] }
+libc = "0.2"
+
 [dev-dependencies]
 # 测试不读写 macOS 真实登录钥匙串（见 laser-runtime 的 test-memory-secret-store）
 laser-runtime = { path = "../../../crates/laser-runtime", features = ["test-memory-secret-store", "test-sql-access"] }

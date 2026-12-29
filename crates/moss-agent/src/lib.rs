@@ -8,64 +8,25 @@ pub use laser_runtime::agent_store::AgentPermissionMode as Mode;
 pub use plan::{AgentPlan, build_plan, intent_digest, job_process_limit};
 #[cfg(any(unix, windows))]
 mod cli_io;
+pub use runners::AgentLiveProgress;
 #[cfg(any(unix, windows))]
 use runners::RunOptions;
 pub(crate) use runners::production_runner;
-use std::collections::BTreeMap;
-use std::io::Read;
-use std::path::{Component, Path, PathBuf};
-
-// NV13 Windows suspended-spawn + Job Object harness.
-#[cfg(windows)]
-mod windows_process;
-// NV13 Unix / macOS process-group + pre-exec gate harness.
+use std::{
+    collections::BTreeMap,
+    io::Read,
+    path::{Component, Path, PathBuf},
+};
 pub mod engine;
 #[cfg(unix)]
 mod unix_process;
+#[cfg(windows)]
+mod windows_process;
 pub use engine::{AgentCoordinator, AgentRunner, CapabilitySnapshot};
-
-/// 运行中 CLI Agent 的只读活跃度计数（仅统计秒数与累计输出行数，绝不存原始 stdout/stderr 文本）。
-pub struct AgentLiveProgress {
-    started_at: std::time::Instant,
-    last_output_ms: std::sync::atomic::AtomicU64,
-    output_lines: std::sync::atomic::AtomicU64,
-}
-impl AgentLiveProgress {
-    pub fn new() -> Self {
-        Self {
-            started_at: std::time::Instant::now(),
-            last_output_ms: std::sync::atomic::AtomicU64::new(0),
-            output_lines: std::sync::atomic::AtomicU64::new(0),
-        }
-    }
-    pub fn record_chunk(&self, new_lines: u64) {
-        let now_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.last_output_ms
-            .store(now_ms, std::sync::atomic::Ordering::Release);
-        if new_lines > 0 {
-            self.output_lines
-                .fetch_add(new_lines, std::sync::atomic::Ordering::AcqRel);
-        }
-    }
-    pub fn elapsed_secs(&self) -> u64 {
-        self.started_at.elapsed().as_secs()
-    }
-    pub fn silent_secs(&self) -> u64 {
-        let elapsed_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let last_ms = self
-            .last_output_ms
-            .load(std::sync::atomic::Ordering::Acquire);
-        elapsed_ms.saturating_sub(last_ms) / 1000
-    }
-    pub fn output_lines(&self) -> u64 {
-        self.output_lines.load(std::sync::atomic::Ordering::Acquire)
-    }
-}
-impl Default for AgentLiveProgress {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+#[cfg(target_os = "macos")]
+pub use unix_process::supervisor::{MACOS_SUPERVISOR_FLAG, maybe_run_macos_supervisor_and_exit};
+#[cfg(all(target_os = "macos", feature = "test-fixtures"))]
+pub use unix_process::{MacosSupervisorTestOutcome, run_with_desktop_supervisor_for_test};
 
 pub const MAX_TASK_CHARS: usize = 4000;
 pub const MAX_OUTPUT_BYTES: usize = 256 * 1024;
