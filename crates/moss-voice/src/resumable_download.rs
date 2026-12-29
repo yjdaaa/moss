@@ -1308,13 +1308,14 @@ mod tests {
         assert!(ranges2[0].starts_with("Some("));
         assert_eq!(ranges2[1], "None");
 
-        // 两个都慢的源（主体 24 KiB 远大于 2 KiB 尾部宽限，每块 3 KiB / 45 ms 约 66 KiB/s << 200 KiB/s，
-        // 跨越至少 3 个 80 ms 统计窗口）：无论测速均慢不切源，还是探针快中途双双降速切源，最终都完整下完。
+        // 两个都慢的源（主体 24 KiB 远大于 2 KiB 尾部宽限，每块 2 KiB / 20 ms 约 100 KiB/s << 200 KiB/s，
+        // 跨越至少 3 个 80 ms 统计窗口；候选探针 15 KB/s 远低于当前均速，避免 CI 调度抖动使单窗口均速跌破候选值的一半而误切源）：
+        // 无论测速均慢不切源，还是探针快中途双双降速切源，最终都完整下完。
         let slow_body = body[..24_576].to_vec();
         let (both_slow_a, ranges_a) =
-            serve_throttled_recorded(slow_body.clone(), 0, Duration::from_millis(45), 3_072);
+            serve_throttled_recorded(slow_body.clone(), 0, Duration::from_millis(20), 2_048);
         let (both_slow_b, ranges_b) =
-            serve_throttled_recorded(slow_body.clone(), 0, Duration::from_millis(45), 3_072);
+            serve_throttled_recorded(slow_body.clone(), 0, Duration::from_millis(20), 2_048);
         let dest3 = temp.path().join("both_slow_probed_slow.pth");
         fetch_resumable_ranked(
             &[
@@ -1324,7 +1325,7 @@ mod tests {
                 },
                 RankedUrl {
                     url: both_slow_b,
-                    probe_bps: Some(60_000),
+                    probe_bps: Some(15_000),
                 },
             ],
             &digest(&slow_body),

@@ -138,7 +138,8 @@ jobs:
   windows-desktop:
     needs: frontend-build
     runs-on: windows-latest
-    timeout-minutes: 45
+    # 首次冷缓存需同时编译 workspace/helper 测试、release host+desktop 及运行回环 E2E（实测 44m27s），预留 60 分钟防冷缓存撞线
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Download frontend dist
