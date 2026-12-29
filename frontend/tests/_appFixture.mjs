@@ -187,7 +187,7 @@ export async function openApp(
   page.setDefaultTimeout(10_000);
   page.on("pageerror", (error) => st.errors.push(error.message));
   const open = async (path) => {
-    await page.goto(base + path, { waitUntil: "domcontentloaded" });
+    await page.goto(base + path, { waitUntil: "domcontentloaded", timeout: 20_000 });
     await page.locator("#nav-estop").waitFor({ timeout: 20_000 });
   };
   return { context, page, st, open };

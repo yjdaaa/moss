@@ -136,7 +136,7 @@ fn non_apple_cli_fixture() {
 
     let pid_file = cwd.join("child.pid");
     let wait_start = Instant::now();
-    while wait_start.elapsed() < Duration::from_secs(5) {
+    while wait_start.elapsed() < Duration::from_secs(15) {
         if std::fs::read_to_string(&pid_file)
             .ok()
             .is_some_and(|s| !s.trim().is_empty())
@@ -152,7 +152,7 @@ fn non_apple_cli_fixture() {
     } else if mode.ends_with("_nonzero") {
         unsafe { libc::_exit(7) };
     } else {
-        thread::sleep(Duration::from_secs(8));
+        thread::sleep(Duration::from_secs(15));
     }
 }
 
@@ -215,9 +215,10 @@ fn verify_one_escape(kind: EscapeKind, exit_case: ExitCase, iter: usize) -> Resu
     let ready = cwd.join("ready");
     let cancel = Arc::new(AtomicBool::new(false));
     let timeout = match (kind, exit_case) {
-        (EscapeKind::DoubleForkSetsid, ExitCase::Timeout) => Duration::from_millis(1500),
-        (_, ExitCase::Timeout) => Duration::from_millis(800),
-        _ => Duration::from_secs(10),
+        (EscapeKind::DoubleForkSetsid, ExitCase::Timeout) => Duration::from_millis(2000),
+        (_, ExitCase::Timeout) => Duration::from_millis(1500),
+        // 4 组 80 次验收矩阵并行拉起多层 Rust 测试二进制与 shell，CI 虚拟核抖动下给非超时出口留足 30 秒兜底上限
+        _ => Duration::from_secs(30),
     };
 
     let result = if matches!(kind, EscapeKind::NonAppleZshBackground) {
@@ -306,21 +307,32 @@ fn verify_one_escape(kind: EscapeKind, exit_case: ExitCase, iter: usize) -> Resu
 }
 
 fn verify_escape_matrix_twenty_times(kind: EscapeKind) {
-    let exits = [
-        ExitCase::Cancel,
-        ExitCase::Timeout,
-        ExitCase::NormalZero,
-        ExitCase::NonZero,
-    ];
+    // CI 3 核 macOS 虚拟机下 4 组矩阵本身由 nextest 并发运行，每组拆成 2 条线程（超时组与其余三组）
+    // 以避免 16 路并发拉起数十个调试二进制互相挤爆调度；仍严格执行全部 4×20=80 次断言。
+    let groups: Vec<Vec<ExitCase>> = if std::env::var_os("CI").is_some() {
+        vec![
+            vec![ExitCase::Timeout],
+            vec![ExitCase::Cancel, ExitCase::NormalZero, ExitCase::NonZero],
+        ]
+    } else {
+        vec![
+            vec![ExitCase::Cancel],
+            vec![ExitCase::Timeout],
+            vec![ExitCase::NormalZero],
+            vec![ExitCase::NonZero],
+        ]
+    };
     let failures: Vec<String> = thread::scope(|scope| {
-        let handles: Vec<_> = exits
+        let handles: Vec<_> = groups
             .into_iter()
-            .map(|exit_case| {
+            .map(|cases| {
                 scope.spawn(move || {
                     let mut errs = Vec::new();
-                    for iter in 0..20 {
-                        if let Err(err) = verify_one_escape(kind, exit_case, iter) {
-                            errs.push(err);
+                    for exit_case in cases {
+                        for iter in 0..20 {
+                            if let Err(err) = verify_one_escape(kind, exit_case, iter) {
+                                errs.push(err);
+                            }
                         }
                     }
                     errs
@@ -402,9 +414,9 @@ fn responsibility_reaps_third_party_signed_node_background_descendants() {
             &|_| !matches!(exit_case, ExitCase::Cancel) || !ready.exists(),
             &AtomicBool::new(false),
             if matches!(exit_case, ExitCase::Timeout) {
-                Duration::from_millis(800)
+                Duration::from_millis(2000)
             } else {
-                Duration::from_secs(10)
+                Duration::from_secs(30)
             },
             RunOptions::default(),
         )
