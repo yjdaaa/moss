@@ -333,6 +333,7 @@ impl BuiltinVoice {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn register_active_ai_test_cancel_for(
         &self,
         auth: moss_voice_server::debug_api::DebugAuthGrant,
