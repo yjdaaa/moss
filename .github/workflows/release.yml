@@ -3,7 +3,8 @@ name: MOSS Parallel Release
 # Magpie-style zero-local-wait release pipeline:
 # Push any `v*` tag (e.g. via `powershell -File scripts/release-tag.ps1`) ->
 # Frontend builds ONCE + native-license gate evaluates voice sidecar eligibility ->
-# Eligible targets compile in PARALLEL on cloud runners -> assets + SHA256SUMS publish to GitHub Releases automatically.
+# Eligible targets (incl. macOS arm64 + x86_64 split) compile in PARALLEL with CI-shared caches ->
+# assets + SHA256SUMS publish to GitHub Releases automatically.
 
 on:
   push:
@@ -87,7 +88,21 @@ jobs:
     name: 2a. Windows Lite & Portable (x64)
     needs: prepare
     runs-on: windows-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
     steps:
+      - name: Exclude workspace and Cargo paths from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", $env:RUNNER_TEMP
+          } catch {
+            Write-Warning "Skipping Windows Defender exclusion: $_"
+          }
+
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.tag }}
@@ -102,7 +117,13 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Run sccache-cache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust
+          shared-key: windows-release
 
       - uses: taiki-e/install-action@v2
         with:
@@ -160,7 +181,21 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.sidecar_release_ready == 'true'
     runs-on: windows-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
     steps:
+      - name: Exclude workspace and Cargo paths from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", $env:RUNNER_TEMP
+          } catch {
+            Write-Warning "Skipping Windows Defender exclusion: $_"
+          }
+
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.tag }}
@@ -175,9 +210,13 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Run sccache-cache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-main-ws
+          prefix-key: v1-rust
+          shared-key: windows-offline-voice
 
       - uses: taiki-e/install-action@v2
         with:
@@ -191,7 +230,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          cargo clean --manifest-path apps/moss-voice-local/Cargo.toml --target-dir target 2>$null
+          cargo clean --manifest-path apps/moss-voice-local/Cargo.toml --target-dir target -p moss-voice-local 2>$null
           New-Item -ItemType Directory -Path target/release-assets -Force | Out-Null
           $srcZip = (Resolve-Path target/release-assets).Path + "\moss-voice-local-${env:VERSION}-gpl-source.zip"
           powershell -File scripts/voice-helper/build-sidecar-installer.ps1 `
@@ -215,10 +254,18 @@ jobs:
           path: target/release-assets/*
           retention-days: 3
 
-  macos-universal:
-    name: 2c. macOS Universal DMG (Apple Silicon + Intel)
+  macos-build:
+    name: 2c-1. macOS Binary (${{ matrix.target }})
     needs: prepare
     runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    env:
+      CARGO_INCREMENTAL: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v4
         with:
@@ -232,19 +279,97 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ matrix.target }}
+
+      - name: Run sccache-cache
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-main-ws
+          prefix-key: v1-rust
+          shared-key: macos-release-${{ matrix.target }}
 
       - uses: taiki-e/install-action@v2
         with:
           tool: tauri-cli
 
-      - name: Build Universal macOS .app & .dmg
+      - name: Build macOS ${{ matrix.target }} release binary
+        env:
+          TARGET_TRIPLE: ${{ matrix.target }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          MOSS_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          SIDECAR_READY: ${{ needs.prepare.outputs.sidecar_release_ready }}
+          CI: 'true'
+        run: |
+          OVERLAY="$RUNNER_TEMP/tauri-macos-arch-overlay.json"
+          python3 - "$OVERLAY" "$VERSION" <<'PY'
+          import json, sys
+          path, ver = sys.argv[1:3]
+          with open(path, "w", encoding="utf-8") as fp:
+              json.dump({
+                  "version": ver,
+                  "build": {"beforeBuildCommand": ""},
+              }, fp)
+          PY
+
+          pushd apps/desktop/src-tauri >/dev/null
+          cargo tauri build --no-bundle --target "$TARGET_TRIPLE" --config "$OVERLAY" --ci
+          popd >/dev/null
+
+          mkdir -p target/macos-arch-out
+          cp "target/$TARGET_TRIPLE/release/moss-desktop" target/macos-arch-out/moss-desktop
+          test -s target/macos-arch-out/moss-desktop
+
+          if [[ "$SIDECAR_READY" == "true" ]]; then
+            node scripts/voice-helper/check-sidecar-license-gate.mjs --platform macos --require-complete
+            cargo build --release --manifest-path apps/moss-voice-local/Cargo.toml --target "$TARGET_TRIPLE" --target-dir target
+            cp "target/$TARGET_TRIPLE/release/moss-voice-local" target/macos-arch-out/moss-voice-local
+            test -s target/macos-arch-out/moss-voice-local
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-bin-${{ matrix.target }}
+          path: target/macos-arch-out/*
+          retention-days: 1
+
+  macos-universal:
+    name: 2c-2. macOS Universal DMG (Apple Silicon + Intel)
+    needs: [prepare, macos-build]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Download shared frontend dist
+        uses: actions/download-artifact@v4
+        with:
+          name: release-frontend-dist
+          path: frontend/dist
+
+      - name: Download macOS arm64 binary
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-bin-aarch64-apple-darwin
+          path: target/aarch64-apple-darwin/release
+
+      - name: Download macOS x86_64 binary
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-bin-x86_64-apple-darwin
+          path: target/x86_64-apple-darwin/release
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli
+
+      - name: Combine Universal Binary (lipo) & Bundle .app / .dmg
         env:
           MOSS_MACOS_TARGET: universal-apple-darwin
+          MOSS_MACOS_PREBUILT_UNIVERSAL: '1'
           MOSS_SKIP_FRONTEND_BUILD: '1'
           MOSS_VERSION_OVERRIDE: ${{ needs.prepare.outputs.version }}
           MOSS_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -253,9 +378,17 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           CI: 'true'
         run: |
+          chmod 755 target/aarch64-apple-darwin/release/moss-desktop target/x86_64-apple-darwin/release/moss-desktop
+          mkdir -p target/universal-apple-darwin/release
+          lipo -create \
+            target/aarch64-apple-darwin/release/moss-desktop \
+            target/x86_64-apple-darwin/release/moss-desktop \
+            -output target/universal-apple-darwin/release/moss-desktop
+          chmod 755 target/universal-apple-darwin/release/moss-desktop
+
           if [[ "$SIDECAR_READY" == "true" ]]; then
             node scripts/voice-helper/check-sidecar-license-gate.mjs --platform macos --require-complete
-            cargo clean --manifest-path apps/moss-voice-local/Cargo.toml --target-dir target || true
+            chmod 755 target/aarch64-apple-darwin/release/moss-voice-local target/x86_64-apple-darwin/release/moss-voice-local
             bash scripts/build-macos-installer.sh --with-voice-sidecar
             test -x "target/universal-apple-darwin/release/bundle/macos/MOSS.app/Contents/MacOS/moss-voice-local"
           else
@@ -290,6 +423,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ANDROID_RELEASE_BUILD_TOOLS: '36.0.0'
+      CARGO_INCREMENTAL: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v4
         with:
@@ -306,6 +442,16 @@ jobs:
           distribution: 'microsoft'
           java-version: '17'
 
+      - name: Cache Gradle wrapper and dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('apps/desktop/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties', 'apps/desktop/src-tauri/gen/android/**/*.gradle*', 'apps/desktop/src-tauri/gen/android/gradle.properties', 'Cargo.lock') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
       - name: Setup Android SDK & NDK
         run: |
           SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -317,7 +463,13 @@ jobs:
         with:
           targets: aarch64-linux-android
 
+      - name: Run sccache-cache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust
+          shared-key: android-aarch64
 
       - uses: taiki-e/install-action@v2
         with:
@@ -415,6 +567,8 @@ jobs:
             cargo tauri signer sign --app-version "$VERSION" "target/release-assets/MOSS_${VERSION}_android_aarch64.apk"
             test -s "target/release-assets/MOSS_${VERSION}_android_aarch64.apk.sig"
           fi
+          rm -f ~/.gradle/caches/modules-2/modules-2.lock ~/.gradle/caches/modules-2/gc.properties
+          find ~/.gradle/caches/ -name "*.lock" -delete || true
 
       - uses: actions/upload-artifact@v4
         with:

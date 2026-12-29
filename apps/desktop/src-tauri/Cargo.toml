@@ -10,6 +10,10 @@ build = "build.rs"
 name = "moss_desktop_lib"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# 允许单次工作区命令同时构建 moss-host 与带 custom-protocol 的 moss-desktop，避免特性分裂重复编译共享依赖。
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

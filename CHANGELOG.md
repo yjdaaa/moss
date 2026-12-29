@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复 macOS 压测并发超时并重构 CI 与 Release 并行及缓存加速
+
+- **现象**：macOS `rust-lint` 在 4 组 320 轮进程回收压测并行争抢时偶发超时；CI 实测 44.5 分钟（Windows 因 `cache-on-failure: true` 锁死残缺缓存及两次分离构建重编 839 个 release crate，浏览器单机 62 项占 27.4 分钟）；发版因缓存键不互通与 macOS 双架构串行构建耗时 38.3 分钟。
+- **根因与修复**：`.config/nextest.toml` 为 4 组 `responsible_tests` 压测加 `max-threads = 1` 分组串行隔离；`Cargo.toml` 为 `gif`/`color_quant`/`weezl`/`moss-xiaozhi-display` 开开发期 `opt-level = 2`（两条 480×480 GIF 单测 59.94s → 3.10s）。`test-frontend-browser.mjs` 新增均衡分片 `--shard i/N`，`ci.yml` 改为 8 路浏览器矩阵、接入 `ci-changes.mjs` 路径分流、Windows 拆并行 `windows-test` 与 `windows-release-e2e`（Defender 白名单、`rust-lld.exe`、单次合并构建），去 `cache-on-failure: true` 并接入 `sccache` + 跨工作流共享缓存。`release.yml` 共享 Windows/Android 与 Gradle 缓存，macOS 拆双架构并行编译后 `lipo` 汇合打包；`twin-sheet` 复用共享无 3D 浏览器。不改产品行为与安全门禁。
+- **验证**：5 项静态门禁、脚本单测（含 `ci-changes` 5 项、`frontend-browser` 14 项与 `release-gates` 门禁全量）、`rustfmt`、全工作区 `clippy` 与单测（`moss-xiaozhi-display` 两条 GIF 测试 59.94s → 3.10s）、`rust-lld.exe` 链接 `moss-host`/`moss-desktop`/`moss-voice-local`、前端 lint/单测/构建及 62/62 项浏览器测试均已通过（`partial`：macOS/Android 云端分支与发版流水线待推送后由 GitHub Actions 验证）。
+- **关联**：`.config/nextest.toml`、`Cargo.toml`、`apps/desktop/src-tauri/Cargo.toml`、`scripts/{ci-changes,test-frontend-browser,build-macos-installer}.*`、`scripts/tests/{ci-changes,frontend-browser,release-gates}.test.mjs`、`frontend/tests/twin-sheet.browser.mjs`、`.github/workflows/{ci,release}.yml`。
+
 ### 修复 CI 磁盘占满、macOS 回收冷启动超时与无头浏览器剩余失败
 
 - **现象**：首次推送 `f05c8651` 后 `frontend-build` 与 `android-build` 通过，但 Windows 测试报 `StorageFull`（code 112），macOS `responsible_tests` 超 4 秒，Linux `frontend-browser` 的 `styleOnlyOverlay`、`phone-twin` 失败且整作业在 30 分钟处被截断。

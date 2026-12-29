@@ -151,6 +151,20 @@ if actual != expected:
 PY
 }
 
+verify_prebuilt_universal_binary() {
+  local bin_path="$1"
+  if [[ ! -x "$bin_path" ]]; then
+    echo "Missing executable prebuilt universal binary: $bin_path" >&2
+    exit 1
+  fi
+  local archs
+  archs="$(lipo -archs "$bin_path")"
+  if [[ " $archs " != *" arm64 "* || " $archs " != *" x86_64 "* ]]; then
+    echo "Prebuilt universal binary $bin_path missing arm64/x86_64 slices (got: $archs)" >&2
+    exit 1
+  fi
+}
+
 if [[ "${MOSS_SKIP_FRONTEND_BUILD:-0}" != "1" ]]; then
   pushd "$REPO/frontend" >/dev/null
   npm run build
@@ -166,9 +180,20 @@ if [[ "$WITH_SIDECAR" -eq 0 ]]; then
   STAMP_FILE="$RUN_DIR/.build-started"
   touch "$STAMP_FILE"
 
-  pushd "$DESKTOP" >/dev/null
-  cargo tauri build --target "$TRIPLE" --config "$OVERLAY"
-  popd >/dev/null
+  if [[ "${MOSS_MACOS_PREBUILT_UNIVERSAL:-0}" == "1" ]]; then
+    if [[ "$TRIPLE" != "universal-apple-darwin" ]]; then
+      echo "MOSS_MACOS_PREBUILT_UNIVERSAL=1 requires MOSS_MACOS_TARGET=universal-apple-darwin (got $TRIPLE)" >&2
+      exit 1
+    fi
+    verify_prebuilt_universal_binary "$TARGET_DIR/$TRIPLE/release/moss-desktop"
+    pushd "$DESKTOP" >/dev/null
+    cargo tauri bundle --target "$TRIPLE" --config "$OVERLAY" --ci
+    popd >/dev/null
+  else
+    pushd "$DESKTOP" >/dev/null
+    cargo tauri build --target "$TRIPLE" --config "$OVERLAY"
+    popd >/dev/null
+  fi
 
   APP_BUNDLE="$TARGET_DIR/$TRIPLE/release/bundle/macos/MOSS.app"
   APP_DESKTOP="$APP_BUNDLE/Contents/MacOS/moss-desktop"
@@ -217,7 +242,9 @@ mkdir -p "$RESOURCE" "$RUN_DIR" "$(dirname "$BIN")"
 echo "NV18_BUILDING_HELPER ($TRIPLE)"
 if [[ "$TRIPLE" == "universal-apple-darwin" ]]; then
   for sub_triple in aarch64-apple-darwin x86_64-apple-darwin; do
-    cargo build --release --manifest-path "$HELPER_ROOT/Cargo.toml" --target "$sub_triple" --target-dir "$TARGET_DIR"
+    if [[ "${MOSS_MACOS_PREBUILT_UNIVERSAL:-0}" != "1" || ! -s "$TARGET_DIR/$sub_triple/release/moss-voice-local" ]]; then
+      cargo build --release --manifest-path "$HELPER_ROOT/Cargo.toml" --target "$sub_triple" --target-dir "$TARGET_DIR"
+    fi
     test -s "$TARGET_DIR/$sub_triple/release/moss-voice-local"
     copy_new "$TARGET_DIR/$sub_triple/release/moss-voice-local" "$(dirname "$BIN")/moss-voice-local-$sub_triple"
     chmod 755 "$(dirname "$BIN")/moss-voice-local-$sub_triple"
@@ -266,9 +293,20 @@ write_overlay_json "$OVERLAY" "$BIN_REL" "$REL_RESOURCE"
 STAMP_FILE="$RUN_DIR/.build-started"
 touch "$STAMP_FILE"
 
-pushd "$DESKTOP" >/dev/null
-cargo tauri build --target "$TRIPLE" --config "$OVERLAY"
-popd >/dev/null
+if [[ "${MOSS_MACOS_PREBUILT_UNIVERSAL:-0}" == "1" ]]; then
+  if [[ "$TRIPLE" != "universal-apple-darwin" ]]; then
+    echo "MOSS_MACOS_PREBUILT_UNIVERSAL=1 requires MOSS_MACOS_TARGET=universal-apple-darwin (got $TRIPLE)" >&2
+    exit 1
+  fi
+  verify_prebuilt_universal_binary "$TARGET_DIR/$TRIPLE/release/moss-desktop"
+  pushd "$DESKTOP" >/dev/null
+  cargo tauri bundle --target "$TRIPLE" --config "$OVERLAY" --ci
+  popd >/dev/null
+else
+  pushd "$DESKTOP" >/dev/null
+  cargo tauri build --target "$TRIPLE" --config "$OVERLAY"
+  popd >/dev/null
+fi
 
 APP_BUNDLE="$TARGET_DIR/$TRIPLE/release/bundle/macos/MOSS.app"
 APP_DESKTOP="$APP_BUNDLE/Contents/MacOS/moss-desktop"

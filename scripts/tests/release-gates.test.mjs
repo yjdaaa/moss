@@ -516,6 +516,30 @@ test("[#25] CI 覆盖 Windows UI E2E、helper 编译测试与 Android 无上传 
   assert.match(ciYml, /path:\s*apps\/desktop\/src-tauri\/gen\/android\/app\/build\/outputs\/apk\/universal\/debug\/\*\.apk/);
   assert.match(ciYml, /cargo tauri android build --target aarch64 --apk --ci/);
   assert.match(ciYml, /app-universal-release-unsigned\.apk/);
+
+  // CI 与 Release 加速及缓存防锁死契约
+  const releaseYml = readRepo(".github/workflows/release.yml");
+  const nextestToml = readRepo(".config/nextest.toml");
+  assert.doesNotMatch(ciYml, /cache-on-failure:\s*true/, "CI 不得在失败时冻结残缺的不可变 rust-cache");
+  assert.match(ciYml, /cancel-in-progress:\s*\$\{\{\s*github\.event_name == 'pull_request'\s*\}\}/, "main 推送不得中途取消避免路径分流漏测");
+  assert.match(ciYml, /node scripts\/ci-changes\.mjs/);
+  assert.match(ciYml, /MOSS_BROWSER_SHARD:\s*"\$\{\{\s*matrix\.shard\s*\}\}\/8"/);
+  assert.match(ciYml, /cargo build --release -p moss-host -p moss-desktop --features moss-desktop\/custom-protocol/);
+  assert.match(ciYml, /Add-MpPreference -ExclusionPath/);
+  assert.match(ciYml, /CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER:\s*rust-lld\.exe/);
+  assert.match(ciYml, /mozilla-actions\/sccache-action@v0\.0\.11/);
+  assert.match(ciYml, /shared-key:\s*windows-release/);
+  assert.match(ciYml, /shared-key:\s*android-aarch64/);
+
+  assert.match(releaseYml, /mozilla-actions\/sccache-action@v0\.0\.11/);
+  assert.match(releaseYml, /shared-key:\s*windows-release/);
+  assert.match(releaseYml, /shared-key:\s*windows-offline-voice/);
+  assert.match(releaseYml, /shared-key:\s*android-aarch64/);
+  assert.match(releaseYml, /Cache Gradle wrapper and dependencies/);
+  assert.match(releaseYml, /target:\s*\[aarch64-apple-darwin,\s*x86_64-apple-darwin\]/);
+  assert.match(releaseYml, /MOSS_MACOS_PREBUILT_UNIVERSAL:\s*'1'/);
+  assert.match(releaseYml, /lipo -create/);
+  assert.match(nextestToml, /macos-process-reap-stress\s*=\s*\{\s*max-threads\s*=\s*1\s*\}/);
 });
 
 test("[#26/#21] release-macos.yml 先解析绑定目标标签与版本再 checkout，且默认禁用未闭环 sidecar", () => {

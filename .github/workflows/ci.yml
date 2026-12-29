@@ -9,10 +9,37 @@ on:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # 仅对 PR 取消旧运行；main/master 推送不中途取消，避免后续纯文档提交叠加路径分流漏测前一次代码提交
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # 1a. 前端快门禁与生产构建（约 1 分钟产出 frontend-dist，立即放行三端并行构建）
+  # 0. 路径分流（约 10 秒，纯文档/前端改动精准跳过无关重型编译；未知改动或手动触发默认 fail-closed 全量跑）
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      browser: ${{ steps.filter.outputs.browser }}
+      rust: ${{ steps.filter.outputs.rust }}
+      windows_e2e: ${{ steps.filter.outputs.windows_e2e }}
+      android: ${{ steps.filter.outputs.android }}
+      docs_only: ${{ steps.filter.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Classify changed files
+        id: filter
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_BEFORE_SHA: ${{ github.event.before }}
+          GITHUB_HEAD_SHA: ${{ github.sha }}
+        run: node scripts/ci-changes.mjs
+
+  # 1a. 前端快门禁与生产构建（始终运行；约 1 分钟产出 frontend-dist，立即放行三端并行构建）
   frontend-build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -43,11 +70,17 @@ jobs:
           name: frontend-dist
           path: frontend/dist
 
-  # 1b. 前端 Playwright 浏览器交互测试（与 frontend-build 及三端构建并行执行，不阻塞后续 job）
+  # 1b. 前端 Playwright 浏览器交互测试（8 路均衡分片并行，与 frontend-build 及三端构建并发，约 4 分钟完赛）
   frontend-browser:
+    name: frontend-browser (${{ matrix.shard }}/8)
+    needs: changes
+    if: needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-latest
-    # 2-vCPU 无头 Linux 下 MOSS_BROWSER_JOBS=2 且 WebGL/墙钟急停测试独占槽位，全套 62 项约 25–28 分钟，留足余量与 windows-desktop 一致
-    timeout-minutes: 45
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -72,19 +105,24 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit == 'true'
         working-directory: frontend
         run: npx playwright install-deps chromium
-      - name: Run frontend browser tests
+      - name: Run frontend browser tests (shard ${{ matrix.shard }}/8)
         working-directory: frontend
         env:
-          # 无头 Linux 使用 SwiftShader 软件 WebGL，4 并发会挤占主线程导致 4s 急停与 3D 首帧超时
+          # 无头 Linux 使用 SwiftShader 软件 WebGL，维持 2 并发 + 独占槽位隔离，靠 8 路分片并行提速
           MOSS_BROWSER_JOBS: "2"
+          MOSS_BROWSER_SHARD: "${{ matrix.shard }}/8"
         run: npm run test:browser
 
-  # 2a. Rust 格式与静态检查（2026-11-07）：在 macOS 上跑，与本机验证平台一致；
-  #     Windows / Android 专属代码在各自 job 检查
+  # 2a. Rust 格式、Clippy 与 macOS 全量单测（.config/nextest.toml 已对 320 轮进程压测做串行组隔离）
   rust-lint:
-    needs: frontend-build
+    needs: [changes, frontend-build]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -93,6 +131,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - name: Run sccache-cache
+        uses: mozilla-actions/sccache-action@v0.0.11
       - name: rustfmt
         run: |
           cargo fmt --all -- --check
@@ -104,10 +144,11 @@ jobs:
           path: frontend/dist
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-rust
+          shared-key: macos-test
           workspaces: |
             . -> target
             apps/moss-voice-local -> target
-          cache-on-failure: true
       - name: Cache sherpa-onnx prebuilt static libs
         uses: actions/cache@v4
         with:
@@ -134,13 +175,26 @@ jobs:
           node scripts/github-annotations.mjs --rust cargo test --doc --workspace
           node scripts/github-annotations.mjs --rust --cwd apps/moss-voice-local cargo test
 
-  # 2b. Rust Workspace 核心检查、独立 helper 编译/测试与 Windows 全量 E2E（API + 界面）
-  windows-desktop:
-    needs: frontend-build
+  # 2b-1. Windows Clippy、全量工作区单测与独立 helper 编译/测试（与 2b-2 并行，开启 Defender 白名单与 rust-lld）
+  windows-test:
+    needs: [changes, frontend-build]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
-    # 首次冷缓存需同时编译 workspace/helper 测试、release host+desktop 及运行回环 E2E（实测 44m27s），预留 60 分钟防冷缓存撞线
-    timeout-minutes: 60
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
     steps:
+      - name: Exclude workspace and Cargo paths from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", $env:RUNNER_TEMP
+          } catch {
+            Write-Warning "Skipping Windows Defender exclusion: $_"
+          }
       - uses: actions/checkout@v4
       - name: Download frontend dist
         uses: actions/download-artifact@v4
@@ -151,12 +205,15 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
           components: clippy
+      - name: Run sccache-cache
+        uses: mozilla-actions/sccache-action@v0.0.11
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-rust
+          shared-key: windows-test
           workspaces: |
             . -> target
             apps/moss-voice-local -> target
-          cache-on-failure: true
       - name: Cache sherpa-onnx prebuilt static libs
         uses: actions/cache@v4
         with:
@@ -177,16 +234,14 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: nextest
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
       - name: Windows Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Windows Helper Clippy
         working-directory: apps/moss-voice-local
         run: cargo clippy --all-targets -- -D warnings
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
       - name: Run Workspace Tests (nextest)
         run: node scripts/github-annotations.mjs --rust cargo nextest run --workspace --no-tests=pass --status-level=fail --final-status-level=slow
       - name: Run Workspace Doctests
@@ -196,10 +251,49 @@ jobs:
       - name: Build Release moss-voice-local Helper
         working-directory: apps/moss-voice-local
         run: cargo build --release
-      - name: Build Release moss-host
-        run: cargo build --release -p moss-host
-      - name: Build Release moss-desktop
-        run: cargo build --release -p moss-desktop --features tauri/custom-protocol
+
+  # 2b-2. Windows 统一 Release 构建与回环 E2E（与 2b-1 并行，并与 release.yml windows-lite 共用 windows-release 缓存）
+  windows-release-e2e:
+    needs: [changes, frontend-build]
+    if: needs.changes.outputs.windows_e2e == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
+    steps:
+      - name: Exclude workspace and Cargo paths from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", $env:RUNNER_TEMP
+          } catch {
+            Write-Warning "Skipping Windows Defender exclusion: $_"
+          }
+      - uses: actions/checkout@v4
+      - name: Download frontend dist
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Run sccache-cache
+        uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust
+          shared-key: windows-release
+      - name: Build Release moss-host and moss-desktop
+        run: cargo build --release -p moss-host -p moss-desktop --features moss-desktop/custom-protocol
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies (for UI E2E)
         working-directory: frontend
         run: npm ci
@@ -213,12 +307,16 @@ jobs:
             target/release/moss-desktop.exe
             target/release/moss-host.exe
 
-  # 3. Android APK 云端编译校验（debug 产物 + 无上传 release 烟测）
+  # 3. Android APK 云端编译校验（与 release.yml android-apk 共用 android-aarch64 缓存与 Gradle 缓存）
   android-build:
-    needs: frontend-build
+    needs: [changes, frontend-build]
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      CARGO_INCREMENTAL: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
       GRADLE_OPTS: >-
         -Dorg.gradle.daemon=false
         -Dorg.gradle.internal.http.connectionTimeout=60000
@@ -247,9 +345,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
+      - name: Run sccache-cache
+        uses: mozilla-actions/sccache-action@v0.0.11
       - uses: Swatinem/rust-cache@v2
         with:
-          cache-on-failure: true
+          prefix-key: v1-rust
+          shared-key: android-aarch64
       - name: Install tauri-cli
         uses: taiki-e/install-action@v2
         with:

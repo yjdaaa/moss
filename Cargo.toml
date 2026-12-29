@@ -102,3 +102,20 @@ debug = false
 opt-level = 2
 debug = false
 
+[profile.dev.package.gif]
+opt-level = 2
+debug = false
+
+[profile.dev.package.color_quant]
+opt-level = 2
+debug = false
+
+[profile.dev.package.weezl]
+opt-level = 2
+debug = false
+
+# 纯像素/资源包叶子 crate，无异步与网络依赖；测试含 480×480 多帧渲染，开 opt-level = 2 消除调试单测 60s+ 长尾。
+[profile.dev.package.moss-xiaozhi-display]
+opt-level = 2
+debug = false
+

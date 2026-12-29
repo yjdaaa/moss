@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // 统一运行 frontend/tests/ 下的全部 Playwright 浏览器交互测试（*.browser.mjs 与 *.smoke.mjs）。
 // 用法：
-//   node scripts/test-frontend-browser.mjs [--jobs N] [--filter <子串>] [测试文件名...]
+//   node scripts/test-frontend-browser.mjs [--jobs N] [--shard i/N] [--filter <子串>] [测试文件名...]
 // 环境变量：
 //   MOSS_BROWSER_JOBS=N               并发数（本地非 CI macOS 单独跑默认 6，verify/CI/非 Mac 默认 4；--jobs 优先）
+//   MOSS_BROWSER_SHARD=i/N            分片编号/总分片数（1-based，按耗时均衡装箱，--shard 优先）
 //   MOSS_BROWSER_SHARED=0             关闭共享 Vite+Chromium 服务（默认开启）
 //   PLAYWRIGHT_CHANNEL=chrome|msedge  显式指定浏览器通道；未设置时 Windows 用 msedge，
 //                                     macOS 若未安装 Playwright 内置 Chromium 则自动回退本机 Chrome。
@@ -65,6 +66,37 @@ export const SOLO_LOW_CONCURRENCY_BROWSER_TESTS = new Set([
   ...WEBGL_EXCLUSIVE_BROWSER_TESTS,
   "tests/dialog-estop-press.browser.mjs",
 ]);
+
+// 无头 Ubuntu CI 实测耗时参考（ms），用于 --shard i/N 的确定性 LPT 均衡装箱（所有分片机零状态达成严格互斥完备划分）。
+export const DEFAULT_SHARD_WEIGHT_MS = 20_000;
+export const CI_SHARD_WEIGHT_HINTS_MS = Object.freeze({
+  "tests/twin-sheet.browser.mjs": 240_000,
+  "tests/phone-layout.browser.mjs": 152_000,
+  "tests/dialog-estop.browser.mjs": 150_000,
+  "tests/tablet-layout.browser.mjs": 131_000,
+  "tests/twin-render.browser.mjs": 127_000,
+  "tests/dialog-estop-desktop.browser.mjs": 110_000,
+  "tests/dialog-estop-press.browser.mjs": 73_000,
+  "tests/twin-estop.browser.mjs": 72_000,
+  "tests/run-panel.browser.mjs": 71_000,
+  "tests/phone-twin.browser.mjs": 70_000,
+  "tests/voice-center-devices.browser.mjs": 66_000,
+  "tests/tablet-draw-slow.browser.mjs": 63_000,
+  "tests/voice-center.browser.mjs": 62_000,
+  "tests/usability-layout.browser.mjs": 61_000,
+  "tests/ai-providers.browser.mjs": 59_000,
+  "tests/camera.browser.mjs": 48_000,
+  "tests/voice-camera-access.browser.mjs": 44_000,
+  "tests/ai-config-honesty.browser.mjs": 43_000,
+  "tests/open-drop-search.browser.mjs": 43_000,
+  "tests/split-layout.browser.mjs": 42_000,
+  "tests/parts-v7.browser.mjs": 41_000,
+  "tests/ai-source-switch.browser.mjs": 39_000,
+  "tests/draw-ai-bar.browser.mjs": 39_000,
+  "tests/shell-chrome.browser.mjs": 39_000,
+  "tests/run-capsule.browser.mjs": 38_000,
+  "tests/layered-s4.browser.mjs": 35_000,
+});
 
 /** 按并发数返回当前运行应彼此互斥的测试集合：低并发（jobs <= 2，如 2-vCPU CI）含 voice-center，高并发仅 WebGL 互斥。 */
 export function resolveExclusiveBrowserTests(jobs = DEFAULT_BROWSER_JOBS) {
@@ -231,10 +263,55 @@ export function resolveJobs(cliJobs, env = process.env, platform = process.platf
   return n;
 }
 
+/** 解析分片规格（CLI --shard > MOSS_BROWSER_SHARD；格式 1-based `i/N`）。未配置时返回 null。 */
+export function resolveShard(cliShard, env = process.env) {
+  const raw = cliShard ?? env.MOSS_BROWSER_SHARD;
+  if (raw === undefined || String(raw).trim() === "") return null;
+  const trimmed = String(raw).trim();
+  const match = /^(\d+)\/(\d+)$/.exec(trimmed);
+  if (!match) {
+    throw new Error(`分片格式必须为 i/N（如 1/8）: ${raw}`);
+  }
+  const index = Number(match[1]);
+  const total = Number(match[2]);
+  if (!Number.isSafeInteger(index) || !Number.isSafeInteger(total) || total < 1 || index < 1 || index > total) {
+    throw new Error(`分片范围非法（须满足 1 <= i <= N）: ${raw}`);
+  }
+  return { index, total };
+}
+
+/**
+ * 按确定性 LPT（最长耗时优先）装箱将测试文件均衡切分到 total 个分片，返回第 index（1-based）片的文件列表。
+ * 独占槽位测试按 soloMultiplier 倍权重计入，使高耗时 WebGL / 急停计时用例优先分散到不同分片。
+ */
+export function selectShard(
+  files,
+  shard,
+  { weights = CI_SHARD_WEIGHT_HINTS_MS, soloMultiplier = 2 } = {},
+) {
+  if (!shard || shard.total <= 1) return [...files];
+  const weightOf = (rel) => {
+    const base = weights[rel] ?? DEFAULT_SHARD_WEIGHT_MS;
+    return SOLO_LOW_CONCURRENCY_BROWSER_TESTS.has(rel) ? base * soloMultiplier : base;
+  };
+  const ranked = [...files].sort((a, b) => weightOf(b) - weightOf(a) || (a < b ? -1 : a > b ? 1 : 0));
+  const buckets = Array.from({ length: shard.total }, () => ({ load: 0, files: [] }));
+  for (const rel of ranked) {
+    let target = buckets[0];
+    for (let i = 1; i < buckets.length; i += 1) {
+      if (buckets[i].load < target.load) target = buckets[i];
+    }
+    target.files.push(rel);
+    target.load += weightOf(rel);
+  }
+  return buckets[shard.index - 1].files;
+}
+
 export function parseArgs(argv) {
   const filters = [];
   let listOnly = false;
   let jobs;
+  let shard;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--filter") {
@@ -253,22 +330,30 @@ export function parseArgs(argv) {
       const val = arg.slice("--jobs=".length);
       if (!val) throw new Error("--jobs 需要提供并发数");
       jobs = val;
+    } else if (arg === "--shard") {
+      const val = argv[++i];
+      if (!val) throw new Error("--shard 需要提供分片参数 i/N");
+      shard = val;
+    } else if (arg.startsWith("--shard=")) {
+      const val = arg.slice("--shard=".length);
+      if (!val) throw new Error("--shard 需要提供分片参数 i/N");
+      shard = val;
     } else if (arg === "--list") {
       listOnly = true;
     } else if (arg === "-h" || arg === "--help") {
-      return { help: true, filters, listOnly, jobs };
+      return { help: true, filters, listOnly, jobs, shard };
     } else if (arg.startsWith("-")) {
       throw new Error(`未知参数: ${arg}`);
     } else {
       filters.push(arg);
     }
   }
-  return { help: false, filters, listOnly, jobs };
+  return { help: false, filters, listOnly, jobs, shard };
 }
 
-/** 按上次耗时降序排列（无记录的排最前，保证新测试不被饿着），耗时相同保持原顺序。 */
-export function orderByDuration(files, durations = {}) {
-  const cost = (f) => durations[f] ?? Number.POSITIVE_INFINITY;
+/** 按上次耗时降序排列（无记录的按 fallbackMs 取值，默认 Infinity 保证新测试不被饿着），耗时相同保持原顺序。 */
+export function orderByDuration(files, durations = {}, fallbackMs = Number.POSITIVE_INFINITY) {
+  const cost = (f) => durations[f] ?? fallbackMs;
   return files.map((f, i) => [f, i]).sort((a, b) => cost(b[0]) - cost(a[0]) || a[1] - b[1]).map(([f]) => f);
 }
 
@@ -371,22 +456,29 @@ async function main() {
     return;
   }
   if (opts.help) {
-    console.log("用法：node scripts/test-frontend-browser.mjs [--list] [--jobs N] [--filter <子串>] [文件名...]");
+    console.log("用法：node scripts/test-frontend-browser.mjs [--list] [--jobs N] [--shard i/N] [--filter <子串>] [文件名...]");
     return;
   }
   let jobs;
+  let shard;
   try {
     jobs = resolveJobs(opts.jobs, process.env, process.platform);
+    shard = resolveShard(opts.shard, process.env);
   } catch (err) {
     console.error(err.message);
     process.exitCode = 2;
     return;
   }
 
-  const files = discoverBrowserTests(TESTS_DIR, opts.filters);
-  if (files.length === 0) {
+  const discovered = discoverBrowserTests(TESTS_DIR, opts.filters);
+  if (discovered.length === 0) {
     console.error("未匹配到任何前端浏览器测试文件");
     process.exitCode = 1;
+    return;
+  }
+  const files = selectShard(discovered, shard);
+  if (files.length === 0) {
+    console.log(`分片 ${shard.index}/${shard.total} 无待执行测试（总匹配 ${discovered.length} 项）`);
     return;
   }
   if (opts.listOnly) {
@@ -428,9 +520,14 @@ async function main() {
     const modeNote = shared
       ? `，共享 Vite${shared.browserWs ? "+Chromium" : ""}`
       : "";
-    console.log(`==> 前端浏览器测试（${files.length} 项，并发 ${jobs}${channel ? `，channel=${channel}` : ""}${modeNote}）`);
+    const shardNote = shard ? `，分片 ${shard.index}/${shard.total}（共 ${discovered.length} 项）` : "";
+    console.log(`==> 前端浏览器测试（${files.length} 项，并发 ${jobs}${shardNote}${channel ? `，channel=${channel}` : ""}${modeNote}）`);
 
-    await runPool(orderByDuration(files, durations), jobs, async (rel, _idx, lane) => {
+    const scheduleDurations = { ...CI_SHARD_WEIGHT_HINTS_MS, ...durations };
+    // 冷缓存（尚无本地 browser-durations.json，如 CI）用默认权重避免未列出的快测拿到 Infinity 挤在头部慢测前面；
+    // 有本地实测记录时，新增未记录的测试仍按 Infinity 优先起跑。
+    const fallbackMs = Object.keys(durations).length > 0 ? Number.POSITIVE_INFINITY : DEFAULT_SHARD_WEIGHT_MS;
+    await runPool(orderByDuration(files, scheduleDurations, fallbackMs), jobs, async (rel, _idx, lane) => {
       const t0 = Date.now();
       const timeoutMs = resolveBrowserTestTimeout(rel);
       const testEnv = { ...childEnv, MOSS_VITE_CACHE_DIR: join(VITE_CACHE_ROOT, `lane-${lane}`) };

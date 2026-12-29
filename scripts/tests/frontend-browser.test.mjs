@@ -6,7 +6,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BROWSER_TEST_TIMEOUT_OVERRIDES, DEFAULT_BROWSER_JOBS, EXCLUSIVE_BROWSER_TESTS, ISOLATED_BROWSER_PROCESS_TESTS, LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS, MACOS_STANDALONE_BROWSER_JOBS, REPO_ROOT, SOLO_LOW_CONCURRENCY_BROWSER_TESTS, VERIFY_BROWSER_ENV_KEY, WEBGL_EXCLUSIVE_BROWSER_TESTS, discoverBrowserTests, isCiEnv, orderByDuration, parseArgs, resolveBrowserTestTimeout, resolveExclusiveBrowserTests, resolveJobs, resolvePlaywrightChannel, runBrowserTest, runPool, wantsSharedBrowserServices } from "../test-frontend-browser.mjs";
+import { BROWSER_TEST_TIMEOUT_OVERRIDES, CI_SHARD_WEIGHT_HINTS_MS, DEFAULT_BROWSER_JOBS, EXCLUSIVE_BROWSER_TESTS, ISOLATED_BROWSER_PROCESS_TESTS, LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS, MACOS_STANDALONE_BROWSER_JOBS, REPO_ROOT, SOLO_LOW_CONCURRENCY_BROWSER_TESTS, VERIFY_BROWSER_ENV_KEY, WEBGL_EXCLUSIVE_BROWSER_TESTS, discoverBrowserTests, isCiEnv, orderByDuration, parseArgs, resolveBrowserTestTimeout, resolveExclusiveBrowserTests, resolveJobs, resolvePlaywrightChannel, resolveShard, runBrowserTest, runPool, selectShard, wantsSharedBrowserServices } from "../test-frontend-browser.mjs";
 
 test("发现仓库全部前端浏览器交互测试文件且无硬编码 Windows 路径", () => {
   const files = discoverBrowserTests();
@@ -45,25 +45,69 @@ test("浏览器通道选择遵循显式环境变量优先，按平台安全回�
   );
 });
 
-test("解析 --list、--filter 与 --jobs 参数（含等号形式）", () => {
+test("解析 --list、--filter、--jobs 与 --shard 参数（含等号形式）", () => {
   assert.deepEqual(parseArgs(["--list", "--filter", "twin"]), {
     help: false,
     filters: ["twin"],
     listOnly: true,
     jobs: undefined,
+    shard: undefined,
   });
   assert.equal(parseArgs(["--jobs", "2"]).jobs, "2");
   assert.equal(parseArgs(["-j", "6"]).jobs, "6");
-  assert.deepEqual(parseArgs(["--jobs=6", "--filter=tablet"]), {
+  assert.equal(parseArgs(["--shard", "2/8"]).shard, "2/8");
+  assert.deepEqual(parseArgs(["--jobs=6", "--shard=3/8", "--filter=tablet"]), {
     help: false,
     filters: ["tablet"],
     listOnly: false,
     jobs: "6",
+    shard: "3/8",
   });
   assert.throws(() => parseArgs(["--unknown"]), /未知参数/);
   assert.throws(() => parseArgs(["--jobs"]), /并发数/);
   assert.throws(() => parseArgs(["--jobs="]), /并发数/);
+  assert.throws(() => parseArgs(["--shard"]), /分片/);
+  assert.throws(() => parseArgs(["--shard="]), /分片/);
   assert.throws(() => parseArgs(["--filter="]), /匹配子串/);
+});
+
+test("分片解析与 LPT 均衡装箱：严格互斥完备且头部慢测/WebGL 分散在不同分片", () => {
+  assert.equal(resolveShard(undefined, {}), null);
+  assert.equal(resolveShard(undefined, { MOSS_BROWSER_SHARD: "" }), null);
+  assert.deepEqual(resolveShard(undefined, { MOSS_BROWSER_SHARD: "2/8" }), { index: 2, total: 8 });
+  assert.deepEqual(resolveShard("1/4", { MOSS_BROWSER_SHARD: "2/8" }), { index: 1, total: 4 });
+  for (const bad of ["0/4", "5/4", "1/0", "abc", "1/", "/4", "1/2/3"]) {
+    assert.throws(() => resolveShard(bad, {}), /分片/);
+  }
+
+  const all = discoverBrowserTests();
+  for (const total of [1, 2, 4, 6, 8]) {
+    const seen = [];
+    for (let index = 1; index <= total; index += 1) {
+      const part = selectShard(all, { index, total });
+      seen.push(...part);
+    }
+    assert.equal(seen.length, all.length, `total=${total} 分片总数必须与发现总数一致`);
+    assert.deepEqual([...seen].sort(), all, `total=${total} 分片并集必须严格覆盖全部测试且无重复`);
+  }
+
+  // 8 分片时最重 5 项（含 twin-sheet 与 twin-render）必须落在彼此不同的分片中
+  const topHeavy = [
+    "tests/twin-sheet.browser.mjs",
+    "tests/twin-render.browser.mjs",
+    "tests/phone-layout.browser.mjs",
+    "tests/dialog-estop.browser.mjs",
+    "tests/tablet-layout.browser.mjs",
+  ];
+  const assignedShard = new Map();
+  for (let index = 1; index <= 8; index += 1) {
+    for (const rel of selectShard(all, { index, total: 8 })) {
+      assignedShard.set(rel, index);
+    }
+  }
+  const uniqueShards = new Set(topHeavy.map((rel) => assignedShard.get(rel)));
+  assert.equal(uniqueShards.size, topHeavy.length, "最重的 5 个测试应分散在 5 个不同分片");
+  assert.ok(CI_SHARD_WEIGHT_HINTS_MS["tests/twin-sheet.browser.mjs"] >= 200_000);
 });
 
 test("并发数：本地非 CI 的 macOS 单独跑默认 6，verify/CI/非 Mac 默认 4，CLI --jobs > MOSS_BROWSER_JOBS > 默认", () => {
@@ -107,6 +151,11 @@ test("按上次耗时降序起跑，无记录的新测试排最前，同耗时�
   const durations = { "tests/a.browser.mjs": 10, "tests/b.browser.mjs": 130, "tests/d.browser.mjs": 10 };
   assert.deepEqual(orderByDuration(files, durations), ["tests/c.browser.mjs", "tests/b.browser.mjs", "tests/a.browser.mjs", "tests/d.browser.mjs"]);
   assert.deepEqual(orderByDuration(files), files);
+  // 冷 CI 传入有限默认权重时，已知头部慢测排在未列出快测之前
+  assert.deepEqual(
+    orderByDuration(["tests/fast.browser.mjs", "tests/twin-render.browser.mjs"], CI_SHARD_WEIGHT_HINTS_MS, 20_000),
+    ["tests/twin-render.browser.mjs", "tests/fast.browser.mjs"],
+  );
 });
 
 test("runPool 不超过并发上限且按输入顺序返回结果", async () => {
