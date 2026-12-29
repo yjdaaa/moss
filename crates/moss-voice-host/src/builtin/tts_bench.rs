@@ -74,7 +74,7 @@ struct CachedBenchWorker {
 /// 离线合成横评隔离控制器。
 ///
 /// 唯一锁顺序（严禁反向嵌套）：
-/// `BuiltinVoice::server` -> `debug_inject` -> `debug_listener` -> `debug_tts_bench` -> `DesktopTtsBenchControl::worker` -> `tts_preview_warmer`。
+/// `BuiltinVoice::server` -> `debug_listener` -> `debug_tts_bench` -> `DesktopTtsBenchControl::worker` -> `tts_preview_warmer`。
 /// - `worker` 持锁期间只做内存读取、取出或写入（落槽前会经 `preview_guard.is_cancelled()` 短时只读 `tts_preview_warmer`），
 ///   绝不在持 `worker` 锁时调用 `check_heavy_tts_vram_conflict`、启动子进程或等待子进程退出；
 /// - `tts_preview_warmer` 持锁期间绝不获取 `debug_tts_bench` 或 `worker`（`begin_tts_model_delete` 先释放试听锁再调 `drop_model`）；
@@ -537,10 +537,15 @@ impl DesktopTtsBenchControl {
                 DebugTtsBenchError::new(500, "tts_task_aborted", "离线合成任务异常中断")
             })?;
             if let Err(err) = synth_res {
-                let cat = classify_tts_failure(&err);
+                let cat = match err.upstream_error.as_ref().and_then(|up| up.raw_status) {
+                    Some(401 | 403) => "auth",
+                    Some(402) => "quota",
+                    Some(429) => "rate_limit",
+                    _ => classify_tts_failure(&err).as_str(),
+                };
                 return Err(
                     DebugTtsBenchError::new(502, "tts_synth_failed", err.to_string())
-                        .with_category(cat.as_str()),
+                        .with_category(cat),
                 );
             }
             let total_ms = started.elapsed().as_millis() as u64;
@@ -890,7 +895,7 @@ impl DesktopTtsBenchControl {
 
         let fish_override = super::tts_bench_fish::parse_fish_bench_model_id(&resolved_id)?;
         if resolved_id == "cloud" || fish_override.is_some() {
-            // 先构造客户端（纯本地读配置与校验，0 次网络请求），避免未配置/已停用时误报缺 accept_cost 或误扣配额。
+            // 先构造客户端（纯本地读配置与校验，0 次网络请求），避免未配置/已停用时误报缺 accept_cost 。
             let (tts, label, kind, voice, speed, is_free) =
                 super::tts_bench_fish::build_cloud_tts_for_bench(
                     &builtin,
@@ -898,16 +903,8 @@ impl DesktopTtsBenchControl {
                     req.speed,
                     fish_override,
                 )?;
-            if *cancel_rx.borrow() {
+            if !is_free && !req.accept_cost {
                 return Err(DebugTtsBenchError::new(
-                    409,
-                    "test_cancelled",
-                    "调试开关已关闭或客户端已断开，合成已取消",
-                ));
-            }
-            if !is_free {
-                if !req.accept_cost {
-                    return Err(DebugTtsBenchError::new(
                         403,
                         "cost_not_accepted",
                         "云端语音合成可能产生上游费用，须显式传 accept_cost: true 后才能执行",
@@ -916,12 +913,11 @@ impl DesktopTtsBenchControl {
                         "征得用户同意后，传入 accept_cost: true（或使用 tts-bench.mjs --models cloud）重试。",
                         false,
                     ));
-                }
-                let _quota = session.reserve_quota(1).map_err(|reject| {
-                    DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
-                        .with_next_step(reject.next_step, reject.retryable)
-                })?;
             }
+            session.verify_active().map_err(|reject| {
+                DebugTtsBenchError::new(reject.http_status, reject.code, reject.message)
+                    .with_next_step(reject.next_step, reject.retryable)
+            })?;
             if *cancel_rx.borrow() {
                 return Err(DebugTtsBenchError::new(
                     409,

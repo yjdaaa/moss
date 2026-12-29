@@ -456,7 +456,7 @@ test("握手协议版本跟随 moss-voice-local-proto", () => {
   assert.equal(LOCAL_PROTO_VERSION, expected);
 });
 
-test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、次数预估、配额门禁、--limit 与中途用尽判定", async () => {
+test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、次数预估、--limit 与旧版错误处理", async () => {
   const http = await import("node:http");
 
   // 1. 源码守卫：脚本中绝不能再出现直连云端与读 moss.sqlite/app_secrets/密钥的代码
@@ -491,9 +491,8 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
   }
 
   let transcribeHits = 0;
-  let manifestMode = "ok"; // ok | expired | unbound | low_quota
+  let manifestMode = "ok"; // ok | unauthorized | unbound
   let transcribeMode = "ok"; // ok | exhaust_after_2 | missing_text | empty_text | partial_fail
-  let quotaRemaining = 100;
   const seenRequests = [];
 
   const server = http.createServer(async (req, res) => {
@@ -504,18 +503,16 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
     const url = new URL(req.url || "/", "http://127.0.0.1");
 
     if (req.method === "GET" && url.pathname === "/debug/v1/manifest") {
-      if (manifestMode === "expired") {
+      if (manifestMode === "unauthorized") {
         res.writeHead(401, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "token_expired", message: "调试令牌已过期" }));
+        res.end(JSON.stringify({ error: "unauthorized", message: "调试令牌无效" }));
         return;
       }
       const bound = manifestMode !== "unbound";
-      const rem = manifestMode === "low_quota" ? 4 : quotaRemaining;
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
           schema_version: 1,
-          quota: { unit: "upstream_requests", limit: 100, reserved: 100 - rem, remaining: rem },
           slots: [
             {
               slot: "voice_asr",
@@ -525,7 +522,7 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
               model_id: bound ? "whisper-1" : null,
               protocol: bound ? "openai_compat" : null,
               may_bill: bound ? "yes" : "unknown",
-              reserve: 1,
+              max_requests: 1,
               available: bound,
               unavailable_reason: bound ? null : "云端语音识别槽（voice_asr）尚未绑定模型",
             },
@@ -538,7 +535,7 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
               path: "/debug/v1/asr/transcribe",
               risk: "safe",
               may_bill: bound ? "yes" : "unknown",
-              reserve: 1,
+              max_requests: 1,
               available: bound,
               unavailable_reason: bound ? null : "尚未配置云端语音识别槽位",
             },
@@ -558,18 +555,15 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
       transcribeHits += 1;
       seenRequests.push(body);
       if (transcribeMode === "exhaust_after_2" && transcribeHits >= 3) {
-        quotaRemaining = 0;
         res.writeHead(429, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
             error: "quota_exhausted",
-            message: "24 小时 100 次调试配额已用完",
-            next_step: "请在桌面重新打开开关重置配额。",
+            message: "旧版拒绝请求",
           }),
         );
         return;
       }
-      quotaRemaining = Math.max(0, quotaRemaining - 1);
       if (transcribeMode === "missing_text") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
@@ -582,7 +576,6 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
             protocol: "openai_compat",
             source: "cloud",
             http_status: 200,
-            quota: { unit: "upstream_requests", limit: 100, reserved: 100 - quotaRemaining, remaining: quotaRemaining },
           }),
         );
         return;
@@ -600,7 +593,6 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
             protocol: "openai_compat",
             source: "cloud",
             http_status: 200,
-            quota: { unit: "upstream_requests", limit: 100, reserved: 100 - quotaRemaining, remaining: quotaRemaining },
           }),
         );
         return;
@@ -619,7 +611,6 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
             source: "cloud",
             http_status: 502,
             error: { code: "asr_failed", category: "server", message: "上游 502 错误" },
-            quota: { unit: "upstream_requests", limit: 100, reserved: 100 - quotaRemaining, remaining: quotaRemaining },
           }),
         );
         return;
@@ -637,7 +628,6 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
           source: "cloud",
           http_status: 200,
           notes: ["返回模型原始识别文字"],
-          quota: { unit: "upstream_requests", limit: 100, reserved: 100 - quotaRemaining, remaining: quotaRemaining },
         }),
       );
       return;
@@ -688,16 +678,16 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
     assert.equal(transcribeHits, 0);
     assert.match(noCostRes.errorMessage || "", /6/);
 
-    // D. 令牌过期 -> 退出 3，0 请求
-    manifestMode = "expired";
-    const expiredRes = await runAsrBench({
+    // D. 令牌无效 -> 退出 3，0 请求
+    manifestMode = "unauthorized";
+    const unauthorizedRes = await runAsrBench({
       runtimeDir: tmp,
       models: "cloud",
       acceptCost: true,
       noiseLevels: [0],
       mixNoiseFn: async () => new Map(),
     });
-    assert.equal(expiredRes.exitCode, 3);
+    assert.equal(unauthorizedRes.exitCode, 3);
     assert.equal(transcribeHits, 0);
 
     // E. 未配置云端识别 -> 退出 3，0 请求
@@ -712,21 +702,8 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
     assert.equal(unboundRes.exitCode, 3);
     assert.equal(transcribeHits, 0);
 
-    // F. 预估次数（3×2×1=6）超过剩余配额（4）-> 退出 3 不开跑，写清两个数（6 和 4）
-    manifestMode = "low_quota";
-    const lowQuotaRes = await runAsrBench({
-      runtimeDir: tmp,
-      models: "cloud",
-      acceptCost: true,
-      noiseLevels: [0, 888],
-      mixNoiseFn: async () => new Map(),
-    });
-    assert.equal(lowQuotaRes.exitCode, 3);
-    assert.equal(transcribeHits, 0);
-    assert.match(lowQuotaRes.errorMessage || "", /6/);
-    assert.match(lowQuotaRes.errorMessage || "", /4/);
-
-    // G. 加 --limit 2（2×2=4 <= 4）+ --accept-cost -> 跑通 4 次，全部带 accept_cost:true 命中 /debug/v1/asr/transcribe
+    manifestMode = "ok";
+    // G. 加 --limit 2（2×2=4）+ --accept-cost -> 跑通 4 次，全部带 accept_cost:true 命中 /debug/v1/asr/transcribe
     const okRes = await runAsrBench({
       runtimeDir: tmp,
       models: "cloud",
@@ -740,9 +717,8 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
     assert.ok(seenRequests.every((r) => r.accept_cost === true && typeof r.audio_wav_base64 === "string"));
     assert.ok(existsSync(join(okRes.archiveDir, "summary.json")));
 
-    // H. 中途配额用完（跑第 3 条返 429）-> 立刻停止不发第 4 条，退出 1（不算通过），写清已测 2 条、没测 2 条
+    // H. 旧版拒绝请求（跑第 3 条返 429）-> 立刻停止不发第 4 条，退出 1（不算通过），写清已测 2 条、没测 2 条
     manifestMode = "ok";
-    quotaRemaining = 10;
     transcribeHits = 0;
     transcribeMode = "exhaust_after_2";
     const midExhaustRes = await runAsrBench({
@@ -753,17 +729,18 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
       noiseLevels: [0, 888],
       mixNoiseFn: async () => new Map(),
     });
-    assert.equal(midExhaustRes.exitCode, 1, "中途配额耗尽绝不能算通过");
+    assert.equal(midExhaustRes.exitCode, 1, "旧版拒绝绝不能算通过");
     assert.equal(transcribeHits, 3, "第 3 条 429 后必须立即停，绝不能继续发第 4 条");
     const midSummary = JSON.parse(readFileSync(join(midExhaustRes.archiveDir, "summary.json"), "utf8"));
     assert.equal(midSummary.stopped_early, true);
+    assert.match(midSummary.stop_reason, /更新 MOSS/);
+    assert.deepEqual(midSummary.billable_requests, { kind: "actual", count: 2 });
     assert.equal(midSummary.counts.succeeded, 2);
     assert.equal(midSummary.counts.untested, 2);
     const midReport = readFileSync(join(midExhaustRes.archiveDir, "report.md"), "utf8");
     assert.match(midReport, /已测\s*2\s*条.*没测\s*2\s*条|未测.*2/);
 
     for (const change of ["switch_provider", "switch_model"]) {
-      quotaRemaining = 10;
       transcribeHits = 0;
       transcribeMode = change;
       const changed = await runAsrBench({
@@ -779,7 +756,6 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
     }
 
     // I. 部分失败（2 条中 1 成功 1 失败）绝不能算通过！
-    quotaRemaining = 10;
     transcribeHits = 0;
     transcribeMode = "partial_fail";
     const partialRes = await runAsrBench({
@@ -794,7 +770,6 @@ test("云端 ASR 改走本机调试入口：彻底移除数据库密钥读取、
 
     // J. 补充任务 2：响应缺 text 字段或返回空文字都不能计入成功
     for (const badMode of ["missing_text", "empty_text"]) {
-      quotaRemaining = 10;
       transcribeHits = 0;
       transcribeMode = badMode;
       const badRes = await runAsrBench({

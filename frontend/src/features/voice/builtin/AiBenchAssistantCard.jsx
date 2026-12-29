@@ -153,7 +153,6 @@ export function AiBenchAssistantCard({
             {debugInject.active && debugInject.port
               ? ` · 入口 127.0.0.1:${debugInject.port}${debugInject.voiceRunning ? "" : " · 模型测试可用，真小智测试要先启动语音"}`
               : " · 入口未就绪"}
-            {debugInject.expiresAt ? ` · 到期 ${formatTime(debugInject.expiresAt)}` : ""}
           </span>
         </div>
         <div className="m-advanced-meta-line" id="voice-debug-camera-view-grant-row">
@@ -267,20 +266,13 @@ export function AiBenchAssistantCard({
                         {item.statusText}
                       </Pill>
                       {isDebug ? (
-                        <>
-                          {debugInject.enabled ? (
-                            <span className="m-advanced-note m-advanced-mono" id="voice-debug-inject-quota">
-                              {debugInject.quotaText}
-                            </span>
-                          ) : null}
-                          <Switch
-                            id="voice-debug-inject-switch"
-                            checked={debugInject.enabled}
-                            disabled={Boolean(busy)}
-                            label="允许本机 AI 联调开关"
-                            onChange={(next) => void toggleDebugInject(next)}
-                          />
-                        </>
+                        <Switch
+                          id="voice-debug-inject-switch"
+                          checked={debugInject.enabled}
+                          disabled={Boolean(busy)}
+                          label="允许本机 AI 联调开关"
+                          onChange={(next) => void toggleDebugInject(next)}
+                        />
                       ) : !visualOk && item.goto ? (
                         <Button
                           size="sm"
@@ -419,11 +411,6 @@ export function AiBenchAssistantCard({
                     <Pill tone={item.ok ? "ok" : "neutral"} aria-label={item.ok ? "已就绪" : "待处理"}>
                       {item.statusText}
                     </Pill>
-                    {debugInject.enabled ? (
-                      <span className="m-advanced-note m-advanced-mono" id="voice-debug-inject-quota">
-                        {debugInject.quotaText}
-                      </span>
-                    ) : null}
                     <Switch
                       id="voice-debug-inject-switch"
                       checked={debugInject.enabled}

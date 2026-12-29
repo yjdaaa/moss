@@ -551,6 +551,7 @@ async function runAsrOnlyReplay(opts, cases, runtimeDir, redactOpts) {
   const maxCer = opts.maxCer;
   const closers = [];
   const secretsToRedact = [];
+  let cloudPrep;
   let recognizers = Array.isArray(opts.recognizers) ? [...opts.recognizers] : null;
 
   let existingHotwords = [];
@@ -640,7 +641,7 @@ async function runAsrOnlyReplay(opts, cases, runtimeDir, redactOpts) {
           }
         }
         if (cloudTokens.length > 0) {
-          const cloudPrep = await prepareCloudAsrRecognizers({
+          cloudPrep = await prepareCloudAsrRecognizers({
             runtimeDir,
             url: opts.url,
             tokenFile: opts.tokenFile,
@@ -650,13 +651,7 @@ async function runAsrOnlyReplay(opts, cases, runtimeDir, redactOpts) {
           });
           if (cloudPrep.token) secretsToRedact.push(cloudPrep.token);
           if (!cloudPrep.ok) {
-            return {
-              exitCode: cloudPrep.exitCode,
-              archiveDir: null,
-              summary: null,
-              rows: [],
-              errorMessage: cloudPrep.errorMessage,
-            };
+            return { exitCode: cloudPrep.exitCode, archiveDir: null, summary: null, rows: [], errorMessage: cloudPrep.errorMessage };
           }
           recognizers.push(...cloudPrep.recognizers);
         }
@@ -725,6 +720,7 @@ async function runAsrOnlyReplay(opts, cases, runtimeDir, redactOpts) {
     const byCase = new Map();
     let untestedRows = 0;
     for (const rec of recognizers) {
+      if (stoppedEarly) { untestedRows += cases.length; continue; }
       for (let cIdx = 0; cIdx < cases.length; cIdx += 1) {
         const c = cases[cIdx];
         const expectedText = String(c.expect?.text || "").trim();
@@ -869,6 +865,7 @@ async function runAsrOnlyReplay(opts, cases, runtimeDir, redactOpts) {
         executed_models: executedModelIds,
         missing_models: missingModels,
         stopped_early: stoppedEarly,
+        billable_requests: cloudPrep?.billableRequests ?? { kind: "actual", count: 0 },
         stop_reason: stopReason,
         counts: {
           total_cases: cases.length,

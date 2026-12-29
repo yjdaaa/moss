@@ -702,7 +702,8 @@ export async function runTtsBench(opts = {}) {
     Array.isArray(opts.models) &&
     opts.models.some((id) => String(id).trim().toLowerCase() === "cloud");
 
-  for (const model of selected) {
+  let possible = 0, confirmed = 0, stopReason = null;
+  models: for (const model of selected) {
     const modelSlug = safeSlug(model.id, "model");
     const modelAudioDir = join(archiveDir, "audio", modelSlug);
     mkdirSync(modelAudioDir, { recursive: true });
@@ -727,9 +728,16 @@ export async function runTtsBench(opts = {}) {
           data: { error: "request_error", message: String(err?.message || err), failure_category: "network" },
         };
       }
+      if (model.paid && (res.ok || !res.status || res.status >= 500)) possible++;
       const wallMs = Math.max(0, Date.now() - t0);
 
+      const sample = {
+        model_id: model.id, provider: model.provider || model.kind, wall_ms: wallMs,
+        sentence_id: sentence.id, sentence_label: sentence.label, category: sentence.category,
+        text: sentence.text, speakable_chars: sentence.speakable_chars,
+      };
       if (res.ok && res.data && typeof res.data.audio_base64 === "string" && res.data.audio_base64.length > 0) {
+        if (model.paid) confirmed++;
         const audioRel = `audio/${modelSlug}/${sentSlug}.wav`;
         const wavBuf = Buffer.from(res.data.audio_base64, "base64");
         writeFileSync(join(archiveDir, audioRel), wavBuf);
@@ -737,21 +745,14 @@ export async function runTtsBench(opts = {}) {
         const cps =
           durationMs > 0 ? Number((sentence.speakable_chars / (durationMs / 1000)).toFixed(2)) : null;
         results.push({
-          model_id: model.id,
+          ...sample,
           label: res.data.label || model.label,
           kind: res.data.kind || model.kind,
-          provider: model.provider || model.kind,
           voice: res.data.voice || model.voice || "",
           speed: res.data.speed ?? model.speed ?? 1.0,
-          sentence_id: sentence.id,
-          sentence_label: sentence.label,
-          category: sentence.category,
-          text: sentence.text,
-          speakable_chars: sentence.speakable_chars,
           ok: true,
           first_chunk_ms: Number(res.data.first_chunk_ms ?? 0),
           total_ms: Number(res.data.total_ms ?? wallMs),
-          wall_ms: wallMs,
           duration_ms: durationMs,
           chars_per_sec: cps,
           sample_rate: Number(res.data.sample_rate) || 0,
@@ -763,21 +764,14 @@ export async function runTtsBench(opts = {}) {
         });
       } else {
         results.push({
-          model_id: model.id,
+          ...sample,
           label: model.label,
           kind: model.kind,
-          provider: model.provider || model.kind,
           voice: model.voice || "",
           speed: opts.speed ?? model.speed ?? 1.0,
-          sentence_id: sentence.id,
-          sentence_label: sentence.label,
-          category: sentence.category,
-          text: sentence.text,
-          speakable_chars: sentence.speakable_chars,
           ok: false,
           first_chunk_ms: null,
           total_ms: wallMs,
-          wall_ms: wallMs,
           duration_ms: null,
           chars_per_sec: null,
           sample_rate: null,
@@ -788,6 +782,12 @@ export async function runTtsBench(opts = {}) {
           failure_category: res.data?.failure_category || (res.status === 401 || res.status === 403 ? "auth" : "other"),
           http_status: res.status,
         });
+        if ([401, 402, 403, 429].includes(res.status) || ["auth", "quota", "rate_limit"].includes(res.data?.failure_category)) {
+          stopReason = res.status === 429 && res.data?.error === "quota_exhausted"
+            ? "旧版桌面拒绝请求（HTTP 429 quota_exhausted），请更新 MOSS 后再试"
+            : results.at(-1).error;
+          break models;
+        }
       }
     }
   }
@@ -796,11 +796,7 @@ export async function runTtsBench(opts = {}) {
   const safeResults = results.map((r) => redactValue(r, redactOpts));
   const summary = redactValue(
     buildTtsBenchSummary({
-      runId,
-      corpusName,
-      sentenceCount: sentences.length,
-      startedAtMs,
-      finishedAtMs,
+      runId, corpusName, sentenceCount: sentences.length, startedAtMs, finishedAtMs,
       speedOverride: typeof opts.speed === "number" ? opts.speed : null,
       cloudIncluded,
       cloudExcludedByDefault,
@@ -811,6 +807,8 @@ export async function runTtsBench(opts = {}) {
     }),
     redactOpts,
   );
+  summary.billable_requests = { kind: possible === confirmed ? "actual" : "upper_bound", count: possible };
+  summary.stop_reason = stopReason;
   const reportMd = redactText(buildTtsBenchReportMarkdown(summary, safeResults), redactOpts);
 
   writeFileSync(

@@ -2008,8 +2008,6 @@ export function formatBenchWindowStopReason(lastClosed, { remainingZero = false 
       return "时间窗到期：测试时间窗已到达最长时长，已停止后续外放";
     case "debug_disabled":
       return "调试开关已关闭：测试时间窗已终止，已停止后续外放";
-    case "token_expired":
-      return "调试令牌已失效：测试时间窗已终止，已停止后续外放";
     case "device_revoked":
       return "设备授权已撤销：测试时间窗已终止，已停止后续外放";
     case "device_removed":

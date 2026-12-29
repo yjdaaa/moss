@@ -2,8 +2,8 @@
 //!
 //! 职责：
 //! - 开关 `debug_text_inject_enabled` 开启时在 `<runtime>/debug/voice-debug.token`（权限 0600）生成 32 字节随机令牌，
-//!   并在 `<runtime>/debug/voice-debug.json` 写入无密钥元数据（`host: "127.0.0.1"`、`port`、`issued_at`、`expires_at`）；
-//! - 令牌在关闭开关或开启满 24 小时后立即作废并删除文件；
+//!   并在 `<runtime>/debug/voice-debug.json` 写入无密钥元数据（`host: "127.0.0.1"`、`port`、`issued_at`）；
+//! - 令牌在关闭开关后立即作废并删除文件；
 //! - 宿主独立持有唯一的 `127.0.0.1` 调试入口，与内置语音服务启停及官方/内置模式解耦，绝不断开已连接小智。
 
 use std::fs;
@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use moss_voice::CenterError;
 use moss_voice_server::debug_api::{
-    DEBUG_TOKEN_TTL_SECS, DEFAULT_DEBUG_PORT, ProcessTraceControl, ProcessTraceToggleResult,
+    DEFAULT_DEBUG_PORT, ProcessTraceControl, ProcessTraceToggleResult,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,24 +22,16 @@ use super::*;
 pub const DEBUG_DIR_REL: &str = "debug";
 pub const DEBUG_TOKEN_REL: &str = "debug/voice-debug.token";
 pub const DEBUG_META_REL: &str = "debug/voice-debug.json";
-pub const DEBUG_QUOTA_REL: &str = "debug/voice-debug-quota.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DebugMetaFile {
     host: String,
     port: Option<u16>,
     issued_at: u64,
-    expires_at: u64,
+    // 只在升级时读取旧令牌的截止时间。
+    #[serde(default, skip_serializing)]
+    expires_at: Option<u64>,
     token_file: String,
-}
-
-#[derive(Debug, Clone, Default)]
-pub(super) struct DebugInjectRuntime {
-    pub(super) token: Option<String>,
-    pub(super) generation: u64,
-    pub(super) issued_at: u64,
-    pub(super) expires_at: u64,
-    pub(super) port: Option<u16>,
 }
 
 /// 供 `moss-voice-server::debug_api` 开关过程记录归档的宿主实现。
@@ -224,7 +216,6 @@ fn write_meta_file(dir: &Path, meta_path: &Path, meta: &DebugMetaFile) -> Result
 fn remove_debug_files(runtime_dir: &Path) {
     let _ = fs::remove_file(runtime_dir.join(DEBUG_TOKEN_REL));
     let _ = fs::remove_file(runtime_dir.join(DEBUG_META_REL));
-    let _ = fs::remove_file(runtime_dir.join(DEBUG_QUOTA_REL));
 }
 
 fn collect_live_voice_ports(
@@ -266,10 +257,6 @@ impl BuiltinVoice {
 
     pub(super) fn debug_meta_path(&self) -> PathBuf {
         self.host.runtime_root.path.join(DEBUG_META_REL)
-    }
-
-    pub(super) fn debug_quota_path(&self) -> PathBuf {
-        self.host.runtime_root.path.join(DEBUG_QUOTA_REL)
     }
 
     /// 同步当前运行中 `VoiceServer` 与宿主持有的调试入口全部实际监听端口到 `ApiService`，
@@ -329,134 +316,6 @@ impl BuiltinVoice {
         })
     }
 
-    /// 供 `DebugApiGate` 在令牌满 24 小时过期时回调清理文件、关闭全部测试时间窗、停掉宿主监听器并刷新自环端口。
-    fn make_on_expired_callback(
-        &self,
-        expected_token: String,
-        expired_generation: u64,
-    ) -> Arc<dyn Fn() + Send + Sync> {
-        let weak = self.self_weak.clone();
-        Arc::new(move || {
-            let weak = weak.clone();
-            let expected_token = expected_token.clone();
-            // 异步派发到后台线程按规范锁序 `server -> debug_inject -> debug_listener` 清理，避免与持锁调用死锁
-            let _ = std::thread::Builder::new()
-                .name("moss-debug-expire-cleanup".into())
-                .spawn(move || {
-                    let Some(builtin) = weak.upgrade() else {
-                        return;
-                    };
-                    builtin.revoke_debug_inject_after_expiry(
-                        Some(expected_token.as_str()),
-                        Some(expired_generation),
-                        moss_voice_server::BenchWindowCloseReason::TokenExpired,
-                        "调试令牌已失效",
-                    );
-                });
-        })
-    }
-
-    /// 核对当前内存或磁盘上的调试令牌是否仍在 24 小时有效期内；过期则立即作废并清理。
-    pub(super) fn sync_debug_inject_expiry(&self) -> Option<DebugInjectRuntime> {
-        let now = unix_now_secs();
-        let (expired_token, expired_gen) = {
-            let mut guard = self
-                .debug_inject
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(token) = guard.token.as_ref() {
-                if guard.expires_at > now && !token.is_empty() {
-                    return Some(guard.clone());
-                }
-                let expired = Some(token.clone());
-                let gen_id = (guard.generation > 0).then_some(guard.generation);
-                *guard = DebugInjectRuntime::default();
-                (expired, gen_id)
-            } else {
-                // 内存中为空时，仅在 settings 开关仍开时尝试从磁盘恢复尚未过期的令牌（重启 MOSS 场景）
-                if !self.settings().builtin_local.debug_text_inject_enabled {
-                    return None;
-                }
-                let token = fs::read_to_string(self.debug_token_path())
-                    .ok()
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| s.len() >= 32);
-                let meta = fs::read_to_string(self.debug_meta_path())
-                    .ok()
-                    .and_then(|s| serde_json::from_str::<DebugMetaFile>(&s).ok());
-                if let (Some(token), Some(meta)) = (token, meta)
-                    && meta.issued_at > 0
-                    && meta.issued_at <= now
-                    && meta.expires_at > now
-                    && meta.expires_at.saturating_sub(meta.issued_at) <= DEBUG_TOKEN_TTL_SECS
-                {
-                    guard.token = Some(token);
-                    guard.issued_at = meta.issued_at;
-                    guard.expires_at = meta.expires_at;
-                    guard.port = meta.port;
-                    return Some(guard.clone());
-                }
-                (None, None)
-            }
-        };
-        self.revoke_debug_inject_after_expiry(
-            expired_token.as_deref(),
-            expired_gen,
-            moss_voice_server::BenchWindowCloseReason::TokenExpired,
-            "调试令牌已失效",
-        );
-        None
-    }
-
-    /// 固定锁序 `server -> debug_inject -> debug_listener`：
-    /// - 若已有新令牌并发重开，绝不关新入口或删新文件，但仍精准取消旧代已登记的在途任务（不动新代）；
-    /// - 否则在锁内关门禁、广播取消、关时间窗、发停监听信号、删文件并回写设置，子进程回收与等待放到释放 `server` 锁之后。
-    pub(super) fn revoke_debug_inject_after_expiry(
-        &self,
-        expected_expired_token: Option<&str>,
-        expected_expired_gen: Option<u64>,
-        close_reason: moss_voice_server::BenchWindowCloseReason,
-        close_detail: &str,
-    ) {
-        let stopped_gen = {
-            let server_guard = self.server.lock().ok();
-            let mut slot = self
-                .debug_inject
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let still_stale = match (slot.token.as_deref(), expected_expired_token) {
-                (None, _) => true,
-                (Some(cur), Some(exp)) => cur == exp,
-                (Some(_), None) => false,
-            };
-            if !still_stale {
-                // 已有新令牌：不能动新代任务、监听或磁盘文件，但仍须精准取消旧代已登记任务
-                if let Some(old_gen) = expected_expired_gen {
-                    self.broadcast_cancel_ai_tests_for_generation(old_gen);
-                }
-                return;
-            }
-            *slot = DebugInjectRuntime::default();
-            self.clear_debug_camera_view_grant();
-            self.debug_gate.disable();
-            self.broadcast_cancel_active_ai_tests();
-            if let Some(server) = server_guard.as_ref().and_then(|g| g.as_ref()) {
-                server.close_debug_bench_windows(close_reason, close_detail);
-            }
-            let stopped_gen = self.signal_stop_host_debug_listener();
-            remove_debug_files(&self.host.runtime_root.path);
-            let _ = moss_voice::settings::update_voice(&self.settings_file(), |s| {
-                s.builtin_local.debug_text_inject_enabled = false;
-                Ok(())
-            });
-            self.sync_live_voice_ports_for(server_guard.as_ref().and_then(|g| g.as_ref()));
-            stopped_gen
-        };
-        self.clear_debug_tts_bench_cached_worker();
-        self.wait_for_host_debug_listener_exit(stopped_gen);
-        self.sync_live_voice_ports_current();
-    }
-
     /// 热切换 `debug_text_inject_enabled`：开启生成 0600 随机令牌并启动宿主持有的 `127.0.0.1` 调试入口；
     /// 关闭立即作废令牌、广播取消在途测试、关闭全部测试时间窗、删文件并在释放 `server` 锁后回收子进程与停监听。
     /// 整个过程不断开已连接小智，也绝不拿着 `server` 锁等模型加载结束。
@@ -467,10 +326,6 @@ impl BuiltinVoice {
                     .server
                     .lock()
                     .map_err(|_| internal("内置语音服务状态锁失败"))?;
-                let mut slot = self
-                    .debug_inject
-                    .lock()
-                    .map_err(|_| internal("本机调试状态锁失败"))?;
                 self.clear_debug_camera_view_grant();
                 self.debug_gate.disable();
                 self.broadcast_cancel_active_ai_tests();
@@ -481,7 +336,6 @@ impl BuiltinVoice {
                     );
                 }
                 let stopped_gen = self.signal_stop_host_debug_listener();
-                *slot = DebugInjectRuntime::default();
                 remove_debug_files(&self.host.runtime_root.path);
                 let write_err = moss_voice::settings::update_voice(&self.settings_file(), |s| {
                     s.builtin_local.debug_text_inject_enabled = false;
@@ -505,47 +359,30 @@ impl BuiltinVoice {
             .server
             .lock()
             .map_err(|_| internal("内置语音服务状态锁失败"))?;
-        let mut slot = self
-            .debug_inject
-            .lock()
-            .map_err(|_| internal("本机调试状态锁失败"))?;
 
         let issued_at = unix_now_secs();
-        let expires_at = issued_at.saturating_add(DEBUG_TOKEN_TTL_SECS);
         let token = generate_random_token().map_err(internal)?;
         self.clear_debug_camera_view_grant();
         write_token_file_0600(&self.debug_dir(), &self.debug_token_path(), &token)
             .map_err(internal)?;
-        if let Err(err) = self.reset_debug_quota_file(&token, issued_at, expires_at) {
+
+        let rollback_in_lock = |server_opt: Option<&VoiceServer>| -> Option<u64> {
+            self.clear_debug_camera_view_grant();
+            self.debug_gate.disable();
+            self.broadcast_cancel_active_ai_tests();
+            if let Some(server) = server_opt {
+                server.close_debug_bench_windows(
+                    moss_voice_server::BenchWindowCloseReason::DebugDisabled,
+                    "调试开关开启回滚",
+                );
+            }
+            let stopped_gen = self.signal_stop_host_debug_listener();
             remove_debug_files(&self.host.runtime_root.path);
-            return Err(internal(err));
-        }
+            self.sync_live_voice_ports_for(server_opt);
+            stopped_gen
+        };
 
-        let rollback_in_lock =
-            |server_opt: Option<&VoiceServer>, slot: &mut DebugInjectRuntime| -> Option<u64> {
-                self.clear_debug_camera_view_grant();
-                self.debug_gate.disable();
-                self.broadcast_cancel_active_ai_tests();
-                if let Some(server) = server_opt {
-                    server.close_debug_bench_windows(
-                        moss_voice_server::BenchWindowCloseReason::DebugDisabled,
-                        "调试开关开启回滚",
-                    );
-                }
-                let stopped_gen = self.signal_stop_host_debug_listener();
-                *slot = DebugInjectRuntime::default();
-                remove_debug_files(&self.host.runtime_root.path);
-                self.sync_live_voice_ports_for(server_opt);
-                stopped_gen
-            };
-
-        let token_for_cb = token.clone();
-        let new_gen = self.debug_gate.enable_with_on_expired(
-            token.clone(),
-            issued_at,
-            expires_at,
-            |gen_id| self.make_on_expired_callback(token_for_cb, gen_id),
-        );
+        let new_gen = self.debug_gate.enable(token, issued_at);
         // 重开开关时立即取消所有旧代已登记任务，确保旧代在途测试不再续跑
         self.broadcast_cancel_ai_tests_other_than(new_gen);
         if let Some(server) = server_guard.as_ref() {
@@ -554,11 +391,10 @@ impl BuiltinVoice {
         }
 
         let preferred_port = if cfg!(test) { 0 } else { DEFAULT_DEBUG_PORT };
-        let bound_port = match self.ensure_host_debug_listener(preferred_port, expires_at) {
+        let bound_port = match self.ensure_host_debug_listener(preferred_port) {
             Ok(port) => port,
             Err(msg) => {
-                let stopped_gen = rollback_in_lock(server_guard.as_ref(), &mut slot);
-                drop(slot);
+                let stopped_gen = rollback_in_lock(server_guard.as_ref());
                 drop(server_guard);
                 self.clear_debug_tts_bench_cached_worker();
                 self.wait_for_host_debug_listener_exit(stopped_gen);
@@ -571,29 +407,22 @@ impl BuiltinVoice {
             host: "127.0.0.1".into(),
             port: Some(bound_port),
             issued_at,
-            expires_at,
+            expires_at: None,
             token_file: DEBUG_TOKEN_REL.into(),
         };
         if let Err(err) = write_meta_file(&self.debug_dir(), &self.debug_meta_path(), &meta) {
-            let stopped_gen = rollback_in_lock(server_guard.as_ref(), &mut slot);
-            drop(slot);
+            let stopped_gen = rollback_in_lock(server_guard.as_ref());
             drop(server_guard);
             self.clear_debug_tts_bench_cached_worker();
             self.wait_for_host_debug_listener_exit(stopped_gen);
             self.sync_live_voice_ports_current();
             return Err(internal(err));
         }
-        slot.token = Some(token);
-        slot.generation = new_gen;
-        slot.issued_at = issued_at;
-        slot.expires_at = expires_at;
-        slot.port = Some(bound_port);
         if let Err(msg) = moss_voice::settings::update_voice(&self.settings_file(), |s| {
             s.builtin_local.debug_text_inject_enabled = true;
             Ok(())
         }) {
-            let stopped_gen = rollback_in_lock(server_guard.as_ref(), &mut slot);
-            drop(slot);
+            let stopped_gen = rollback_in_lock(server_guard.as_ref());
             drop(server_guard);
             self.clear_debug_tts_bench_cached_worker();
             self.wait_for_host_debug_listener_exit(stopped_gen);
@@ -604,39 +433,45 @@ impl BuiltinVoice {
         Ok(())
     }
 
-    /// 桌面宿主初始化（`init`）时，若调试开关仍处于 24 小时有效期内，自动恢复令牌并拉起宿主 `127.0.0.1` 调试入口
-    /// （不依赖语音服务运行或内置/官方模式，且不重置配额）。
+    /// 只有启动时才读取持久化授权。旧版已过期或不完整的凭据不能恢复。
     pub(super) fn restore_debug_api_on_startup(&self) {
-        let Some(active) = self.sync_debug_inject_expiry() else {
+        if !self.settings().builtin_local.debug_text_inject_enabled {
             return;
-        };
-        let Some(token) = active.token else {
-            return;
-        };
-        let token_for_cb = token.clone();
-        let restored_gen = self.debug_gate.enable_with_on_expired(
-            token,
-            active.issued_at,
-            active.expires_at,
-            |gen_id| self.make_on_expired_callback(token_for_cb, gen_id),
-        );
-        if let Ok(mut slot) = self.debug_inject.lock() {
-            slot.generation = restored_gen;
         }
+        let now = unix_now_secs();
+        let token = fs::read_to_string(self.debug_token_path())
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| s.len() >= 32);
+        let meta = fs::read_to_string(self.debug_meta_path())
+            .ok()
+            .and_then(|s| serde_json::from_str::<DebugMetaFile>(&s).ok())
+            .filter(|m| {
+                m.issued_at > 0
+                    && m.expires_at.is_none_or(|end| {
+                        m.issued_at <= now && end > now && end - m.issued_at <= 86_400
+                    })
+            });
+        let (Some(token), Some(mut meta)) = (token, meta) else {
+            let _ = self.set_debug_text_inject_enabled(false);
+            return;
+        };
+        self.debug_gate.enable(token, meta.issued_at);
         let preferred_port = if cfg!(test) { 0 } else { DEFAULT_DEBUG_PORT };
-        match self.ensure_host_debug_listener(preferred_port, active.expires_at) {
+        match self.ensure_host_debug_listener(preferred_port) {
             Ok(port) => {
-                if let Ok(mut slot) = self.debug_inject.lock() {
-                    slot.port = Some(port);
+                meta.port = Some(port);
+                if let Err(error) =
+                    write_meta_file(&self.debug_dir(), &self.debug_meta_path(), &meta)
+                {
+                    self.diagnostics.push_from(
+                        moss_voice_server::DiagSource::Moss,
+                        EventRecord::warn(
+                            DiagCategory::Config,
+                            format!("调试入口元数据更新失败：{error}"),
+                        ),
+                    );
                 }
-                let meta = DebugMetaFile {
-                    host: "127.0.0.1".into(),
-                    port: Some(port),
-                    issued_at: active.issued_at,
-                    expires_at: active.expires_at,
-                    token_file: DEBUG_TOKEN_REL.into(),
-                };
-                let _ = write_meta_file(&self.debug_dir(), &self.debug_meta_path(), &meta);
                 self.sync_live_voice_ports_current();
             }
             Err(error) => {
@@ -651,8 +486,8 @@ impl BuiltinVoice {
         }
     }
 
-    /// 桌面程序退出时：先在内存里关闭门禁（阻断一切在途请求登记或扣配额），再广播取消与停监听，
-    /// 同时保留磁盘上未过期的令牌、元数据与配额文件供下次启动恢复。
+    /// 桌面程序退出时：先在内存里关闭门禁（阻断一切在途请求登记），再广播取消与停监听，
+    /// 同时保留磁盘上令牌与元数据供下次启动恢复。
     pub(super) fn stop_debug_api_listener_for_shutdown(&self) {
         self.clear_debug_camera_view_grant();
         self.debug_gate.disable();
@@ -660,10 +495,11 @@ impl BuiltinVoice {
         self.sync_live_voice_ports_current();
     }
 
-    /// 桌面端状态视图（绝不包含令牌原文，仅提供相对路径与端口/过期时间）。
+    /// 桌面端状态视图（绝不包含令牌原文，仅提供相对路径与端口）。
     pub(super) fn debug_inject_status(&self) -> Value {
-        let active = self.sync_debug_inject_expiry();
-        let port = if active.is_some() {
+        let active = self.debug_gate.snapshot();
+        let enabled = active.enabled;
+        let port = if enabled {
             self.bound_host_debug_api_port()
         } else {
             None
@@ -674,39 +510,31 @@ impl BuiltinVoice {
             .ok()
             .and_then(|g| g.as_ref().map(VoiceServer::bench_windows))
             .unwrap_or_default();
-        let enabled = active.is_some();
-        let quota = active
-            .as_ref()
-            .and_then(|a| a.token.as_deref())
-            .map(|token| self.read_debug_quota_snapshot_for_token(token));
         let camera_view_grant = self.debug_camera_view_grant_status();
         json!({
             "enabled": enabled,
             "active": enabled && port.is_some(),
             "host": "127.0.0.1",
             "port": port,
-            "issued_at": active.as_ref().map(|a| a.issued_at),
-            "expires_at": active.as_ref().map(|a| a.expires_at),
-            "ttl_hours": DEBUG_TOKEN_TTL_SECS / 3600,
+            "issued_at": enabled.then_some(active.issued_at),
             "token_file_rel": DEBUG_TOKEN_REL,
             "meta_file_rel": DEBUG_META_REL,
-            "quota": quota,
             "camera_view_grant": camera_view_grant,
             "bench_windows": bench_windows,
         })
     }
 
-    /// 供桌面端 UI（VA5）走与本机脚本完全相同的模拟注入逻辑，要求调试开关开启且未过期。
+    /// 供桌面端 UI（VA5）走与本机脚本完全相同的模拟注入逻辑，要求调试开关开启。
     pub(super) fn inject_text_for_device(
         &self,
         device_id: &str,
         text: &str,
     ) -> Result<Value, CenterError> {
-        if self.sync_debug_inject_expiry().is_none() {
+        if !self.debug_gate.is_enabled_valid() {
             return Err(CenterError::new(
                 "debug_inject_disabled",
                 403,
-                "请先在语音中心开启“允许本机 AI 调试注入”开关（开启后 24 小时有效）",
+                "请先在语音中心开启“允许本机 AI 调试注入”开关",
             ));
         }
         let server_guard = self
@@ -720,22 +548,5 @@ impl BuiltinVoice {
             .inject_text(device_id, text, true)
             .map_err(|err| CenterError::new(&err.code, err.http_status, err.message))?;
         serde_json::to_value(ack).map_err(|e| internal(format!("序列化注入结果失败：{e}")))
-    }
-
-    /// 测试辅助：模拟 24 小时到期，验证自动作废逻辑。
-    #[cfg(test)]
-    pub(crate) fn expire_debug_inject_for_test(&self) {
-        if let Ok(mut slot) = self.debug_inject.lock() {
-            slot.expires_at = 1;
-        }
-        if let Ok(meta) = serde_json::to_string_pretty(&DebugMetaFile {
-            host: "127.0.0.1".into(),
-            port: None,
-            issued_at: 1,
-            expires_at: 1,
-            token_file: DEBUG_TOKEN_REL.into(),
-        }) {
-            let _ = fs::write(self.debug_meta_path(), meta);
-        }
     }
 }

@@ -2579,12 +2579,7 @@ test("VA5 本机 AI 调试注入开关与设备发送测试文字输入框：默
     debugInjectStateView,
   } = await import("../src/shared/voice/voiceState.js");
 
-  // 1. 开启确认文案必须写明本机令牌、模型与整链测试、24 小时 100 次上限与禁止物理动作
-  assert.match(DEBUG_TEXT_INJECT_CONFIRM_TEXT, /debug\/voice-debug\.token/);
-  assert.match(DEBUG_TEXT_INJECT_CONFIRM_TEXT, /24 小时/);
-  assert.match(DEBUG_TEXT_INJECT_CONFIRM_TEXT, /模型.*5 步语音整链/);
-  assert.match(DEBUG_TEXT_INJECT_CONFIRM_TEXT, /100 次/);
-  assert.match(DEBUG_TEXT_INJECT_CONFIRM_TEXT, /不能触发.*物理动作/);
+  assert.match(DEBUG_TEXT_INJECT_CONFIRM_TEXT, /一直有效，直到手动关闭.*本机能读到令牌的程序.*模型费用/);
   assert.equal(DEBUG_TEXT_INJECT_CONFIRM_OPTIONS.tone, "warning");
 
   // 2. 默认关闭时，即使设备在线且已允许也不显示输入框
@@ -2593,28 +2588,22 @@ test("VA5 本机 AI 调试注入开关与设备发送测试文字输入框：默
     debug_inject: { enabled: false, active: false, token_file_rel: "debug/voice-debug.token" },
   });
   assert.equal(offView.enabled, false);
-  assert.equal(offView.quotaText, "已用 0/100");
   assert.equal(offView.showDeviceInput({ device_id: "d1", status: "allowed" }, true), false);
 
-  // 3. 开启后仅对在线且已允许设备显示输入框；离线/待允许/已撤销不显示；只暴露相对路径与已用配额
+  // 3. 开启后仅对在线且已允许设备显示输入框；离线/待允许/已撤销不显示；只暴露相对路径
   const onView = debugInjectStateView({
     running: false,
     debug_inject: {
       enabled: true,
       active: true,
       port: 18009,
-      expires_at: 1_900_000_000,
       token_file_rel: "debug/voice-debug.token",
-      quota: { unit: "upstream_requests", limit: 100, reserved: 17, remaining: 83 },
     },
   });
   assert.equal(onView.enabled, true);
   assert.equal(onView.active, true);
   assert.equal(onView.port, 18009);
   assert.equal(onView.tokenFileRel, "debug/voice-debug.token");
-  assert.equal(onView.quotaReserved, 17);
-  assert.equal(onView.quotaLimit, 100);
-  assert.equal(onView.quotaText, "已用 17/100");
   assert.equal(onView.voiceRunning, false);
   assert.equal(onView.showDeviceInput({ device_id: "d1", status: "allowed" }, true), true);
   assert.equal(onView.showDeviceInput({ device_id: "d1", status: "allowed" }, false), false);

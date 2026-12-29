@@ -17,7 +17,7 @@
 | A1 | SettingsPages、useVoiceSettings、voiceApi | 中心开关及取消、渲染急停抢占、syncLagFixes 通知 |
 | A2 | SettingsPages、voiceState/settings | 中心禁用开关、voiceState 关闭名单 |
 | A3 | AiBenchAssistantCard、HardwarePages、useBuiltinStatus、aiBench | 中心两处结束测试、过期、失败和旧响应 |
-| A4 | AiBenchAssistantCard、LaserBenchSection、AppShell | 中心注入确认和空跑标记、laserBenchPrompt。24 小时自动关闭由后端执行，未实等 |
+| A4 | AiBenchAssistantCard、LaserBenchSection、AppShell | 中心注入确认和空跑标记、laserBenchPrompt。本机 AI 调试开关重启后保留，手动关闭才失效，开启前说明令牌访问和模型费用风险 |
 | A5 | SettingsHome、AppShell | targetedFixes、uiPolishB、app-update。部分，未实测加工中更新 |
 | A6 | AppShell、AppDialog、DialogEstop | dialog-estop、渲染。部分，未逐一打开所有小智弹层 |
 | A7 | useVoiceSettings、SettingsPages | 中心变更清单、取消和切换 |

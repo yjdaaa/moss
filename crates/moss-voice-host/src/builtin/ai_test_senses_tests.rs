@@ -544,7 +544,7 @@ fn camera_view_grant_is_required_single_use_expires_revokes_on_disable_and_non_r
 }
 
 #[test]
-fn camera_describe_enforces_accept_cost_quota_no_retry_local_free_and_cancel_on_disable() {
+fn camera_describe_enforces_accept_cost_no_retry_local_free_and_cancel_on_disable() {
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
@@ -604,7 +604,7 @@ fn camera_describe_enforces_accept_cost_quota_no_retry_local_free_and_cancel_on_
     let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
     let client = blocking_client();
 
-    // 1. 缺 accept_cost -> 403 cost_not_accepted（0 拍照、0 消耗许可、0 预扣、0 外发）
+    // 1. 缺 accept_cost -> 403 cost_not_accepted（0 拍照、0 消耗许可、0 外发）
     builtin.grant_debug_camera_view().unwrap();
     let no_cost = client
         .post(format!("{base}/debug/v1/camera/capture"))
@@ -625,7 +625,7 @@ fn camera_describe_enforces_accept_cost_quota_no_retry_local_free_and_cancel_on_
         "缺 accept_cost 未拍摄时不消耗许可"
     );
 
-    // 2. 带 accept_cost=true -> 预扣 1 次、严格仅发 1 次请求（禁自动重试！）
+    // 2. 带 accept_cost=true -> 严格仅发 1 次请求（禁自动重试！）
     let bad_res: Value = client
         .post(format!("{base}/debug/v1/camera/capture"))
         .header("Authorization", format!("Bearer {token}"))
@@ -637,14 +637,13 @@ fn camera_describe_enforces_accept_cost_quota_no_retry_local_free_and_cancel_on_
     assert_eq!(bad_res["ok"], false);
     assert_eq!(bad_res["vision"]["attempted"], true);
     assert_eq!(bad_res["vision"]["ok"], false);
-    assert_eq!(bad_res["quota"]["reserved"], 1);
     assert_eq!(
         bad_hits.load(Ordering::SeqCst),
         1,
-        "即使上游回 400 提示 stream=true 也绝不得自动重发超过预扣"
+        "即使上游回 400 提示 stream=true 也绝不得自动重发"
     );
 
-    // 3. 切到正常本地识图模型：不扣配额（reserved 仍为 1）、无需 accept_cost，仍须一次性许可
+    // 3. 切到正常本地识图模型：无需 accept_cost，仍须一次性许可
     let (local_url, local_hits) = spawn_fake_openai_server(
         "200 OK",
         "application/json",
@@ -694,10 +693,6 @@ fn camera_describe_enforces_accept_cost_quota_no_retry_local_free_and_cancel_on_
             .as_str()
             .unwrap()
             .contains("棋盘格")
-    );
-    assert_eq!(
-        local_json["quota"]["reserved"], 1,
-        "本地识图模型绝不扣减 100 次配额"
     );
     assert_eq!(local_hits.load(Ordering::SeqCst), 1);
 
@@ -1109,7 +1104,7 @@ fn memory_extract_enforces_accept_cost_no_retry_real_extraction_and_fails_when_e
     let (base, token) = enable_debug_and_get_base(&builtin, temp.path());
     let client = blocking_client();
 
-    // 缺 accept_cost -> 403 cost_not_accepted（0 外发、0 预扣）
+    // 缺 accept_cost -> 403 cost_not_accepted（0 外发）
     let r_nocost = client
         .post(format!("{base}/debug/v1/memory/check"))
         .header("Authorization", format!("Bearer {token}"))
@@ -1123,7 +1118,7 @@ fn memory_extract_enforces_accept_cost_no_retry_real_extraction_and_fails_when_e
     );
     assert_eq!(good_hits.load(Ordering::SeqCst), 0);
 
-    // 带 accept_cost=true -> 预扣 1 次，真实提取入临时库并验证召回与隔离
+    // 带 accept_cost=true -> 真实提取入临时库并验证召回与隔离
     let r_ok: Value = client
         .post(format!("{base}/debug/v1/memory/check"))
         .header("Authorization", format!("Bearer {token}"))
@@ -1140,7 +1135,6 @@ fn memory_extract_enforces_accept_cost_no_retry_real_extraction_and_fails_when_e
     assert_eq!(r_ok["extract"]["extracted_count"], 1);
     assert_eq!(r_ok["extract"]["recalled"], true);
     assert_eq!(r_ok["extract"]["isolated"], true);
-    assert_eq!(r_ok["quota"]["reserved"], 1);
     assert_eq!(good_hits.load(Ordering::SeqCst), 1);
 
     // 2. 上游提取不出（返回空 operations）-> 整次 ok=false，严格只发 1 次
@@ -1171,10 +1165,9 @@ fn memory_extract_enforces_accept_cost_no_retry_real_extraction_and_fails_when_e
     assert_eq!(r_empty["extract"]["ok"], false);
     assert_eq!(r_empty["extract"]["extracted_count"], 0);
     assert_eq!(r_empty["temp_db_cleaned"], true);
-    assert_eq!(r_empty["quota"]["reserved"], 2);
     assert_eq!(empty_hits.load(Ordering::SeqCst), 1);
 
-    // 3. 上游返 400 -> 禁自动重试，严格仅 1 次，配额不超
+    // 3. 上游返 400 -> 禁自动重试，严格仅 1 次
     let (err_url, err_hits) = spawn_fake_openai_server(
         "400 Bad Request",
         "application/json",
@@ -1200,12 +1193,7 @@ fn memory_extract_enforces_accept_cost_no_retry_real_extraction_and_fails_when_e
         .unwrap();
     assert_eq!(r_err["ok"], false);
     assert_eq!(r_err["temp_db_cleaned"], true);
-    assert_eq!(r_err["quota"]["reserved"], 3);
-    assert_eq!(
-        err_hits.load(Ordering::SeqCst),
-        1,
-        "400 时绝不能重试导致超过预扣"
-    );
+    assert_eq!(err_hits.load(Ordering::SeqCst), 1, "400 时绝不能重试");
 
     // 4. 关开关取消在途提取：等假上游真正命中后再关开关，并强制要求临时目录存在过且取消后必被删
     let (slow_url, slow_hits) = spawn_fake_openai_server(
@@ -1582,11 +1570,6 @@ fn camera_describe_aborts_with_config_changed_when_vision_config_changes_mid_cap
         builtin.debug_camera_view_grant_status()["granted"],
         false,
         "许可已消费不得退还"
-    );
-    assert_eq!(
-        builtin.read_debug_quota_snapshot_for_token(&token).reserved,
-        1,
-        "配额已预扣不得退还"
     );
 
     builtin.shutdown();
@@ -2599,10 +2582,6 @@ fn round4_m4_camera_capture_invalidates_frame_on_mid_capture_policy_or_device_ch
     );
     assert_eq!(body3["error"], "config_changed");
     assert_eq!(builtin.debug_camera_view_grant_status()["granted"], false);
-    assert_eq!(
-        builtin.read_debug_quota_snapshot_for_token(&token).reserved,
-        1
-    );
     assert_eq!(
         vision_hits.load(Ordering::SeqCst),
         0,

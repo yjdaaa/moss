@@ -3,9 +3,9 @@
 //! 边界与安全门禁：
 //! - 只测云端 / 网关识别；本地识别由测评脚本直连 `moss-voice-local` 执行，不经本接口；
 //! - 统一经 `VerifiedDebugBytes` 与 `DebugTestSession` 公共入口执行令牌代次核对、单飞互斥、
-//!   激光任务与真实对话互斥、取消通道登记与 24 小时 100 次原子配额预扣；
+//!   激光任务与真实对话互斥、取消通道登记与授权复核；
 //! - 关闭各层自动重试，流式协议单次送完且不走失败二次重发或备用模型，保证每次调用至多 1 次外发；
-//! - 预扣前与外发前紧贴复核令牌代次、账本修订号与完整目标（供应商、模型、协议、地址、密钥），
+//! - 外发前紧贴复核令牌代次、账本修订号与完整目标（供应商、模型、协议、地址、密钥），
 //!   任一变更立即返 409 `config_changed` 且 0 外发；
 //! - 热词、采样率（16 kHz）与语言参数与真实对话同口径，差异如实写入返回说明。
 
@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use super::ai_test::{
     CancelOnDrop, DebugApiReject, HostAiTestState, VerifiedDebugBytes,
-    sanitize_debug_provider_name, scrub_and_truncate_debug_text, slot_may_bill_and_reserve,
+    sanitize_debug_provider_name, scrub_and_truncate_debug_text, slot_may_bill_and_max_requests,
 };
 use super::chain_test::decode_wav_base64_to_pcm_16k;
 use super::registry_bridge::{CloudAsrClient, build_cloud_voice_asr_client};
@@ -62,7 +62,7 @@ struct ResolvedDebugAsrTarget {
     api_key: String,
     source: &'static str,
     may_bill: &'static str,
-    reserve: u32,
+    max_requests: u32,
 }
 
 fn asr_source_for(protocol: ProviderProtocolFamily, is_loopback: bool) -> &'static str {
@@ -229,7 +229,7 @@ impl BuiltinVoice {
 
     /// 供 `GET /debug/v1/manifest` 汇报云端语音识别对比接口状态（只读、零发网）。
     pub(super) fn build_asr_debug_manifest_entry(&self) -> Value {
-        let (available, may_bill, reserve, unavailable_reason, next_step) = {
+        let (available, may_bill, max_requests, unavailable_reason, next_step) = {
             match self.inspect_voice_slot_binding(ModelSlotKind::VoiceAsr) {
                 Ok(SlotBindingInspection::RegistryRef {
                     valid: true,
@@ -238,7 +238,7 @@ impl BuiltinVoice {
                     ..
                 }) => {
                     let (bill, resv) =
-                        slot_may_bill_and_reserve(ModelSlotKind::VoiceAsr, protocol, &base_url);
+                        slot_may_bill_and_max_requests(ModelSlotKind::VoiceAsr, protocol, &base_url);
                     (true, bill, resv.max(1), None, None)
                 }
                 Ok(SlotBindingInspection::RegistryRef {
@@ -281,7 +281,7 @@ impl BuiltinVoice {
             "path": "/debug/v1/asr/transcribe",
             "risk": "safe",
             "may_bill": may_bill,
-            "reserve": reserve,
+            "max_requests": max_requests,
             "available": available,
             "unavailable_reason": unavailable_reason,
             "next_step": next_step,
@@ -345,7 +345,7 @@ impl BuiltinVoice {
             )
             .map_err(map_asr_registry_err)?;
             let source = asr_source_for(outbound.protocol, outbound.is_loopback());
-            let (may_bill, reserve) = slot_may_bill_and_reserve(
+            let (may_bill, max_requests) = slot_may_bill_and_max_requests(
                 ModelSlotKind::VoiceAsr,
                 outbound.protocol,
                 &matched.base_url,
@@ -363,7 +363,7 @@ impl BuiltinVoice {
                 api_key: outbound.api_key().unwrap_or_default().to_owned(),
                 source,
                 may_bill,
-                reserve: reserve.max(1),
+                max_requests: max_requests.max(1),
             });
         }
 
@@ -431,7 +431,7 @@ impl BuiltinVoice {
             ));
         };
         let source = asr_source_for(target.outbound.protocol, target.outbound.is_loopback());
-        let (may_bill, reserve) = slot_may_bill_and_reserve(
+        let (may_bill, max_requests) = slot_may_bill_and_max_requests(
             ModelSlotKind::VoiceAsr,
             target.outbound.protocol,
             &target.outbound.effective_url,
@@ -449,7 +449,7 @@ impl BuiltinVoice {
             api_key: target.outbound.api_key().unwrap_or_default().to_owned(),
             source,
             may_bill,
-            reserve: reserve.max(1),
+            max_requests: max_requests.max(1),
         })
     }
 
@@ -491,7 +491,7 @@ impl BuiltinVoice {
         cancel_tx: tokio::sync::watch::Sender<bool>,
         cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Value, DebugApiReject> {
-        // 1. 纯本地 WAV 校验与 16 kHz 重采样（不抢锁、不预扣、不发网）
+        // 1. 纯本地 WAV 校验与 16 kHz 重采样（不抢锁、不发网）
         let (pcm_16k, input_sample_rate) = decode_wav_base64_to_pcm_16k(
             audio_b64,
             DEBUG_ASR_MAX_AUDIO_SECS,
@@ -518,15 +518,17 @@ impl BuiltinVoice {
                 403,
                 "cost_not_accepted",
                 format!(
-                    "云端语音识别（{} / {}，may_bill={}，本次预扣 {} 次）可能产生上游费用，未传 accept_cost: true，已拒绝发网",
-                    target.provider_name, target.model_id, target.may_bill, target.reserve
+                    "云端语音识别（{} / {}，may_bill={}，本次最多 {} 次）可能产生上游费用，未传 accept_cost: true，已拒绝发网",
+                    target.provider_name, target.model_id, target.may_bill, target.max_requests
                 ),
                 "征得用户同意后传入 accept_cost: true 重新运行。",
                 false,
             ));
         }
 
-        // 4. 在预扣前完成热词读取与禁重试客户端构造，避免预扣与外发之间插入耗时步骤
+        #[cfg(test)]
+        self.fire_asr_debug_stage_hook("before_client_setup");
+        // 4. 读取热词并构造禁重试客户端
         let settings = self.settings();
         let hotwords = self.hotwords(&settings.builtin_local);
         let client = build_cloud_voice_asr_client(
@@ -547,25 +549,7 @@ impl BuiltinVoice {
             )
         })?;
 
-        // 5. 预扣前紧贴复核：令牌代次 -> 取消 -> 账本版本与目标一致
-        #[cfg(test)]
-        self.fire_asr_debug_stage_hook("before_reserve");
-        session.verify_active()?;
-        if *session.cancel_rx().borrow() {
-            return Err(DebugApiReject::new(
-                409,
-                "test_cancelled",
-                "云端语音识别请求已取消（未预扣配额、未发出上游请求）",
-                "确认调试开关仍开启后重试。",
-                false,
-            ));
-        }
-        self.verify_asr_target_unchanged(&target, explicit_target.as_ref())?;
-
-        // 6. 原子预扣配额（落盘成功才允许继续；预扣不退）
-        let quota_after = session.reserve_quota(target.reserve)?;
-
-        // 7. 外发前紧贴复核：令牌代次 -> 取消 -> 账本版本与完整目标（零耗时步骤在它与发网之间）
+        // 5. 外发前紧贴复核：令牌代次 -> 取消 -> 账本版本与完整目标（零耗时步骤在它与发网之间）
         #[cfg(test)]
         self.fire_asr_debug_stage_hook("before_outbound");
         session.verify_active()?;
@@ -580,7 +564,7 @@ impl BuiltinVoice {
         }
         self.verify_asr_target_unchanged(&target, explicit_target.as_ref())?;
 
-        // 8. 单次外发（禁用重试，流式不走失败二次重发或备用；支持关开关/断连即时取消）
+        // 6. 单次外发（禁用重试，流式不走失败二次重发或备用；支持关开关/断连即时取消）
         let started = Instant::now();
         let cancel_rx = session.cancel_rx();
         enum AsrCallControl {
@@ -631,7 +615,7 @@ impl BuiltinVoice {
         ];
         if is_streaming_asr_protocol(target.protocol) {
             notes.push(
-                "流式识别协议已离线一次送完整段音频且失败不触发二次整段重发，确保每次调用最多消耗 1 次配额（真实对话边说边传、流式失败会回退重发一次）。"
+                "流式识别协议已离线一次送完整段音频且失败不触发二次整段重发，确保每次调用最多外发 1 次（真实对话边说边传、流式失败会回退重发一次）。"
                     .to_owned(),
             );
         } else {
@@ -689,7 +673,6 @@ impl BuiltinVoice {
                     "category": "timeout",
                     "message": format!("云端语音识别超过 {} 秒未返回结果", DEBUG_ASR_CALL_TIMEOUT.as_secs()),
                 },
-                "quota": quota_after,
             })),
             AsrCallControl::Ready(Ok((http_status, raw_text))) => {
                 let text = raw_text.trim().to_owned();
@@ -711,7 +694,6 @@ impl BuiltinVoice {
                             "category": "application",
                             "message": "云端语音识别返回空文字（空文字不算成功）",
                         },
-                        "quota": quota_after,
                     }));
                 }
                 Ok(json!({
@@ -727,7 +709,6 @@ impl BuiltinVoice {
                     "parity": parity,
                     "notes": notes,
                     "error": Value::Null,
-                    "quota": quota_after,
                 }))
             }
             AsrCallControl::Ready(Err(err)) => {
@@ -751,7 +732,6 @@ impl BuiltinVoice {
                         "category": category.as_str(),
                         "message": message,
                     },
-                    "quota": quota_after,
                 }))
             }
         }

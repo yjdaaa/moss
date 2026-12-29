@@ -4,10 +4,17 @@
 
 ## [Unreleased]
 
+### 本机 AI 调试开关保持开启直到手动关闭，每次测试单独报告请求次数
+
+- **现象**：跨任务累计次数会中断新测试，调试授权到期还要反复回桌面开启。
+- **根因与修复**：移除自动到期与累计限制，重启恢复原令牌，仅迁移仍有效的旧授权。默认关闭，保留费用确认和外发前代次核对，手动关闭立即撤销并取消在途测试。
+- **验证**：假服务连续 103 次合成、旧文件兼容、关开与重启、两次独立归档及语音中心浏览器 3 项。未连真实设备或云端。
+- **关联**：`debug_inject.rs`、`DebugApiGate`、`DebugTestSession`、`ai-test.mjs`、`AiBenchAssistantCard.jsx`。
+
 ### Fish 合成支持低延迟，Jev 提前建连，模型测试复用连接
 
 - **现象**：设备空闲后唤醒，首次建连可能耗尽 Jev 的判断时间。连续测试同一服务也会重复建连。
-- **根因与修复**：设备上线和唤醒时提前连接 Jev，单槽模型测试复用连接并逐次鉴权。Fish 的 `s3-pro` 默认低延迟，免费模型不传延迟参数，云端对照测试仍须确认费用并预扣配额。
+- **根因与修复**：设备上线和唤醒时提前连接 Jev，单槽模型测试复用连接并逐次鉴权。Fish 的 `s3-pro` 默认低延迟，免费模型不传延迟参数，云端对照测试仍须确认费用。
 - **验证**：5 项回归覆盖 Fish 档位与绑定校验、WebSocket 和 MQTT 预连、不同密钥下的连接复用。未复测真实云端延迟。
 - **关联**：`tts_bench_fish.rs`、`FishTts`、`preconnect_jev`、`probe_llm_slot_structured_cancellable`。
 
@@ -280,15 +287,15 @@
 ### 调试拍照撤权即作废，修复静音注入打断真实回答与云端识别混算
 
 - **现象**：换摄像头、撤权或工具中断后旧照片仍可能送识图，缺图误报成功。静音注入可能打断下次回答，真实轮中途开窗漏查授权，识别对比可能混算，响应和归档可能泄露名称或路径。
-- **根因与修复**：调试抓拍按授权代次和设备复核，许可与预扣不退。仅小智拍照签发单次上传票据并拒收迟到照片，验图不存图。注入标记与代次一同清理，真实轮仍复查授权。识别名称脱敏，逐条核对模型与供应商，归档参数按白名单保留。24 小时 100 次仅限可能收费的模型请求，下载合成结果不计。
+- **根因与修复**：调试抓拍按授权代次和设备复核，许可不退。仅小智拍照签发单次上传票据并拒收迟到照片，验图不存图。注入标记与代次一同清理，真实轮仍复查授权。识别名称脱敏，逐条核对模型与供应商，归档参数按白名单保留。
 - **验证**：9 项回归先红后绿，含 `silent_injection_does_not_interrupt_the_next_real_answer_on_debug_disable`、撤权换机、迟到上传、缺图及跨平台路径。仅用临时目录和假服务，未连真机或付费接口。
 - **关联**：`moss-voice-host::builtin::{ai_test_senses,ai_test_asr,camera_host}`、`laser-api::camera`、`moss-voice-server::{session,conversation,vision}`、`scripts/ai-test.mjs`、`scripts/voice-bench/asr-bench.mjs`、内置语音技术书 n262。
 
-### 云端语音识别对比改走本机调试入口计入百次上限，补齐漏测与结果契约校验
+### 云端语音识别对比改走本机调试入口，补齐漏测与结果契约校验
 
-- **现象**：`scripts/voice-bench/asr-bench.mjs` 与 `regression-replay.mjs` 的云端语音识别绕开本机 AI 调试入口，直接读 `settings.json` 与 `moss.sqlite` 密钥外发，不计入 24 小时 100 次配额；同时 `voice.asr` 在点名模型漏跑、部分样本失败、返回缺 `text` 字段或空文字时可能误报通过。
-- **根因与修复**：**行为变更**：宿主调试入口新增 `ai_test_asr.rs` 挂载 `POST /debug/v1/asr/transcribe` 与 `manifest` 的 `voice.asr.cloud`（仅测云端/网关，本地仍直跑本地模型），经 `VerifiedDebugBytes`/`DebugTestSession` 统一校验令牌代次、单飞、激光/对话互斥、取消与单次预扣 1 次配额（缺 `accept_cost:true` 返 403、未登记候选返 404、空文字判 `ok:false`、报错脱敏）；抽离 `build_cloud_voice_asr_client` 对齐真实对话热词/16 kHz/语言参数并回报差异，禁 HTTP 重试与流式二次重发，预扣前与外发前紧贴复核令牌与完整目标（变化返 409 `config_changed` 零外发）。彻底删除脚本读库取密与直连代码，接入 `ai-test.mjs run voice.asr --models cloud --accept-cost` 与 `--limit`，预估超余量退 3 不开跑，中途用尽标清已测/没测条数，输出本地云端统一对比表，并核对点名模型与结果行必备字段防漏测或空文字误通过。同步文档与 n261。
-- **验证**：新增 `moss-voice-host` 云端识别门禁测试 8 项（覆盖无令牌、无 `accept_cost`、未登记模型、剩余不足、5xx/WS 单次外发、空文字、同口径热词采样率、预扣前/外发前改绑定、关开关中止、重开旧令牌被拒、脱敏、激光/对话忙与未绑定）、脚本测试 56 项全绿及 `verify.mjs --affected --fmt-write` 全绿。上游均用本机假服务验证，未调用真实云端付费接口（`unverified`）。
+- **现象**：`scripts/voice-bench/asr-bench.mjs` 与 `regression-replay.mjs` 的云端语音识别绕开本机 AI 调试入口，直接读 `settings.json` 与 `moss.sqlite` 密钥外发；同时 `voice.asr` 在点名模型漏跑、部分样本失败、返回缺 `text` 字段或空文字时可能误报通过。
+- **根因与修复**：**行为变更**：宿主调试入口新增 `ai_test_asr.rs` 挂载 `POST /debug/v1/asr/transcribe` 与 `manifest` 的 `voice.asr.cloud`（仅测云端/网关，本地仍直跑本地模型），经 `VerifiedDebugBytes`/`DebugTestSession` 统一校验令牌代次、单飞、激光/对话互斥、取消与费用确认（缺 `accept_cost:true` 返 403、未登记候选返 404、空文字判 `ok:false`、报错脱敏）；抽离 `build_cloud_voice_asr_client` 对齐真实对话热词/16 kHz/语言参数并回报差异，禁 HTTP 重试与流式二次重发，建客户端前与外发前紧贴复核令牌与完整目标（变化返 409 `config_changed` 零外发）。彻底删除脚本读库取密与直连代码，接入 `ai-test.mjs run voice.asr --models cloud --accept-cost` 与 `--limit`，中途停止时标清已测/没测条数，输出本地云端统一对比表，并核对点名模型与结果行必备字段防漏测或空文字误通过。同步文档与 n261。
+- **验证**：新增 `moss-voice-host` 云端识别门禁测试 8 项（覆盖无令牌、无 `accept_cost`、未登记模型、5xx/WS 单次外发、空文字、同口径热词采样率、建客户端前/外发前改绑定、关开关中止、重开旧令牌被拒、脱敏、激光/对话忙与未绑定）、脚本测试 56 项全绿及 `verify.mjs --affected --fmt-write` 全绿。上游均用本机假服务验证，未调用真实云端付费接口（`unverified`）。
 - **关联**：`moss-voice-host::builtin::{ai_test_asr,ai_test,chain_test,registry_bridge}`、`moss-voice-providers::doubao`、`scripts/voice-bench/{asr-bench,regression-replay,bench-common}.mjs`、`scripts/ai-test/{registry.json,runners.mjs}`、`scripts/ai-test.mjs`、`docs/developer/{safety,api-contracts}.md`、`.agents/skills/moss-test/SKILL.md`、内置语音技术书 n261。
 
 ### 画板重叠填充不再重复刻内部边，留白和没描边的图形也不会多描
@@ -312,11 +319,11 @@
 - **验证**：新增 `moss-voice-host` 感知与返工回归测试 22 项、`moss-voice-server` `person_context` 9 项、`moss-desktop` ACL 46 项、前端单测与 `voice-center.browser.mjs` 按钮交互测试、`ai-test.test.mjs` 40 项（含 M1 清理文案、契约与归档无图校验）；合并后经 `verify.mjs --affected --fmt-write` 全绿（完整收尾由集成分支统一执行）。硬件、文件句柄占用与付费上游均用替身/假服务验证，未连真机与真实云端，Windows 句柄占用与条件分支待 CI（`unverified`）。
 - **关联**：`moss-voice-host::builtin::{ai_test_senses,ai_test,camera_host,debug_inject}`、`laser-runtime::context_store`、`moss-voice-providers::{vision,openai}`、`moss-voice-server::{person_context,context::extract}`、`apps/desktop/src-tauri/{src/voice_builtin.rs,capabilities/voice-vision.json}`、`frontend/src/components/voice-builtin/AiBenchAssistantCard.jsx`、`scripts/ai-test/{registry.json,runners.mjs}`、r142 / n260。
 
-### 本机 AI 调试入口迁至语音宿主，新增 24 小时 100 次持久化配额、单槽实测与 5 步整链调试接口
+### 本机 AI 调试入口迁至语音宿主，新增 单槽实测与 5 步整链调试接口
 
-- **现象**：127.0.0.1:18009 调试入口原由 `VoiceServer` 持有，内置语音未启动或处于官方小智模式时无法访问，本机 AI 无法在免真机条件下实测 8 个模型槽位或 5 步语音整链，且缺少跨重启持久化的付费次数上限。
-- **根因与修复**：**行为变更**：将监听、`DebugApiGate`、精确端口 `Host` 校验、24 小时 100 次持久化配额（0600 绑定令牌指纹、重启不清零、缺损 fail-closed、进程内内存高水位防改小）、单调令牌代次单不变量（`DebugAuthGrant` + `VerifiedDebugBytes` + 语音写入路由正文后二次核对 + 唯一公共入口 `DebugTestSession`，阻断慢速传正文跨关后重开/过期重开/退出窗口盗用配额，`shutdown()` 开头即关内存门禁并取消且留盘恢复）与单飞互斥上移至宿主 `moss-voice-host` 独立运行时（语音服务仅交出专属路由，未运行时返 503，语音启停不断入口且启停及监听退出均在 `server` 锁内串行重算自环端口保护）。新增 `/debug/v1/{manifest,ai/models,ai/slots/{slot}/test,voice/chain-test}`（窄接口 `run_trusted_ai_slot_test`，`/api/ai/*` 仍 403，HTTP 槽位传真实状态码、WS 返 `null`；整链限 3 句、180s 超时、禁 reqwest 重试与豆包连接复用重发、各步读完绑定后紧贴外发前核对账本修订号防中途改绑定、回环网关步骤标 `source:"local_gateway"`、显存冲突 409、桌面按钮不变；重型离线合成移出 `worker` 锁消除自死锁、关开关先广播取消并释放 `server` 锁再清缓存不置 `stopping` 且写盘失败仍完成回收与端口同步、报错与中文/空格/`|` 分隔路径全脱敏）。桌面官方模式亦显示原开关与已用次数；同步安全/契约/架构文档与技术书 n259 / r141（取代 n136“入口放语音侧”）。
-- **验证**：新增并先红后绿验证宿主搬迁、精确端口 Host、配额持久化/篡改/并发/100 次硬顶、单槽 12 类分类/真实状态码/脱敏（含中文与空格路径）/断连取消/忙碌拒绝、`/api/ai/*` 403、重型离线合成防死锁与关后重开恢复、退出回调 `server` 锁串行、慢速正文上传跨重开/过期/退出窗口代次拦截、整链中途账本漂移 409、回环网关 `local_gateway` 契约、`ai-test.mjs`（35/35）与前端测试；收尾运行 `verify.mjs --finish --no-update --serial --e2e`。未发真实云端付费请求、未连真机，Windows 待 CI 验证（`unverified`）。
+- **现象**：127.0.0.1:18009 调试入口原由 `VoiceServer` 持有，内置语音未启动或处于官方小智模式时无法访问，本机 AI 无法在免真机条件下实测 8 个模型槽位或 5 步语音整链。
+- **根因与修复**：**行为变更**：调试监听、精确端口 Host 校验、令牌代次核验与单飞互斥移至语音宿主。语音未启动时专属路由返回 503，模型测试仍可用。新增 /debug/v1 下的清单、模型、单槽和整链测试接口，保持 /api/ai/* 禁用。外发前复核授权和绑定修订号，关开关或退出时取消在途请求，整链限 3 句、180 秒且不自动重试。同步技术书 n259 / r141。
+- **验证**：新增并先红后绿验证宿主搬迁、精确端口 Host、单槽 12 类分类/真实状态码/脱敏（含中文与空格路径）/断连取消/忙碌拒绝、`/api/ai/*` 403、重型离线合成防死锁与关后重开恢复、退出回调 `server` 锁串行、慢速正文上传跨重开/退出窗口代次拦截、整链中途账本漂移 409、回环网关 `local_gateway` 契约、`ai-test.mjs`（35/35）与前端测试；收尾运行 `verify.mjs --finish --no-update --serial --e2e`。未发真实云端付费请求、未连真机，Windows 待 CI 验证（`unverified`）。
 - **关联**：`moss-voice-host::builtin::{ai_test,chain_test,debug_inject,lifecycle,slot_probe,tts_bench}`、`moss-voice-server::{debug_api,jev}`、`laser-api::{ai_providers,draw_ai_cloud/{async_upstream,text}}`、`moss-voice-providers::{openai,dashscope,gpt_sovits,fish,elevenlabs,deepgram,pcm_stream}`、`scripts/ai-test/{runners,stats,archive}.mjs`、`frontend/src/{pages/AiCenterPage.jsx,components/voice-builtin/AiBenchAssistantCard.jsx}`、n259 / r141。
 
 ### 测试标签只收紧不授权以防空跑中途变真出光，离线 ASR 测评默认仅测本地模型

@@ -97,15 +97,19 @@ try {
     0,
     "LD：非 builtin 模式下不显示小智语音联调提示词与录音台",
   );
-  // n259：桌面端官方小智模式下也显示宿主调试开关、已用次数与语音未运行诚实提示
+  // n259：桌面端官方小智模式下也显示宿主调试开关、收费风险与语音未运行诚实提示
   const officialDebugSwitch = page.locator("#voice-group-ai-testing #voice-debug-inject-switch");
   await officialDebugSwitch.waitFor({ state: "visible" });
   assert.equal(await officialDebugSwitch.isChecked(), false, "官方模式下调试开关默认关闭");
+  const debugWarning = /一直有效，直到手动关闭.*本机能读到令牌的程序.*可能产生模型费用/;
+  const debugRow = page.locator("#voice-ai-bench-item-debug_inject");
+  assert.match(await debugRow.innerText(), debugWarning);
   await officialDebugSwitch.click();
+  assert.match(await page.getByTestId("app-dialog").innerText(), debugWarning);
   await confirmDialog("开启调试注入");
   await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.getAttribute("aria-checked") === "true");
-  assert.match(await page.locator("#voice-debug-inject-quota").innerText(), /已用 0\/100/);
-  assert.match(await page.locator("#voice-ai-bench-item-debug_inject").innerText(), /模型测试可用，真小智测试要先启动语音/);
+  assert.doesNotMatch(await debugRow.innerText(), /已用|到期|配额/);
+  assert.match(await debugRow.innerText(), /模型测试可用，真小智测试要先启动语音/);
   await officialDebugSwitch.click();
   await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.getAttribute("aria-checked") === "false");
   const officialDryRunToggle = page.locator("#voice-group-ai-testing #voice-laser-dry-run-toggle");

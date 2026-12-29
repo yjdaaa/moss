@@ -238,7 +238,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
       "非桌面或状态未就绪时官方模式下不渲染语音联调子块",
     );
 
-    // n259：桌面端官方小智模式下同样渲染调试开关、已用次数与“模型测试可用，真小智测试要先启动语音”，不增加新按钮/新开关，不渲染小智联调提示词与录音台
+    // n259：桌面端官方小智模式下同样渲染调试开关、使用风险与“模型测试可用，真小智测试要先启动语音”，不增加新按钮/新开关，不渲染小智联调提示词与录音台
     const officialDesktopDebugHtml = renderToStaticMarkup(
       React.createElement(AiBenchAssistantCard, {
         mode: "official",
@@ -250,7 +250,6 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
               active: true,
               port: 18009,
               token_file_rel: "debug/voice-debug.token",
-              quota: { unit: "upstream_requests", limit: 100, reserved: 14, remaining: 86 },
             },
           },
         },
@@ -259,7 +258,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
       }),
     );
     assert.match(officialDesktopDebugHtml, /id="voice-debug-inject-switch"/);
-    assert.match(officialDesktopDebugHtml, /id="voice-debug-inject-quota"[^>]*>已用 14\/100</);
+    assert.match(officialDesktopDebugHtml, /一直有效，直到手动关闭.*模型费用/);
     assert.match(officialDesktopDebugHtml, /模型测试可用，真小智测试要先启动语音/);
     assert.doesNotMatch(
       officialDesktopDebugHtml,

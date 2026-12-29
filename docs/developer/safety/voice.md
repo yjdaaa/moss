@@ -41,44 +41,44 @@
 - **整体测试时间窗安全锁（VC1 / n150，`BenchWindowStore`）**：
   - 电脑外放音频（含自动唤醒录音）经小智真麦克风回采时会被服务端视作真实音频输入，因此脚本在**外放唤醒词或语料之前**必须先通过 `POST /debug/v1/bench-window` 打开目标设备的测试时间窗（默认 30 分钟、硬上限 60 分钟；设备离线或刚退出断开时带 `allow_offline: true` 预置待激活时间窗，新会话连入发 `hello` 前即自动激活锁定，防止唤醒首轮出现未上锁空窗）。
   - 时间窗开启期间，该设备的**全部真实音频轮次**强制升级为 `simulated = true`（受上述 `sim_guard`、停止快路径、记忆与声纹隔离同等保护），同时桌面语音中心展示醒目“整体测试中（物理动作已锁定）”标记与“立即结束测试”按钮（经主窗口 `voice_device_request({deviceId, request:"close_bench_window"})` 立即解锁；即使在两个窗口切换间隙点击也会置全局 `user_stopped` 标记并清空全部待激活预置，服务端对后续任何设备或通配 `"*"` 的 `open`［含 `allow_offline` 与其他设备自动挂载］一律返回 403 `bench_window_user_stopped` 拒绝重开，直到用户在桌面重新开启联调开关授权）。
-  - 时间窗在 5 类条件下自动关闭并写诊断事件：脚本主动关闭或用户点按钮、到达 `max_minutes` 超时、设备断开、调试开关关闭、24 小时调试令牌过期；脚本须在 `finally` 中兜底关闭。
+  - 时间窗在 4 类条件下自动关闭并写诊断事件：脚本主动关闭或用户点按钮、到达 `max_minutes` 超时、设备断开、调试开关关闭；脚本须在 `finally` 中兜底关闭。
 - **数字音频注入对照与 AI 联调提示词边界（VC2 / VD6）**：
   - `POST /debug/v1/devices/{device_id}/inject-audio` 仅用于对比外放与服务端直注识别差异，**必须同时通过回环/令牌鉴权且目标设备当前会话已打开测试时间窗**（否则返回 403 `bench_window_required`），其触发轮次恒为 `simulated = true`（外放经真实麦克风进入的轮次在开启完整过程记录时写入 `logs/process-trace/<date>/voice-files/` 并由脚本标为 `input_source: "e2e_playback"` / `label_source: "e2e-playback"`）。
   - 左侧「AI 中心 › AI 测试与验收」复制的提示词由纯函数 `buildAiBenchPrompt` 生成，绝不包含调试令牌、API 密钥、设备 token 或本机绝对路径，并禁止修改语料迁就测试或自动应用识别候选。
 - **本机调试入口门禁（`moss_voice_host::builtin::{ai_test,debug_inject,tts_bench}`、`moss_voice_server::debug_api`，2026-12-25 n259 / r141 取代 n136“入口放语音侧”）**：入口监听与 `DebugApiGate` 上移至第 4 层宿主 `moss-voice-host`（随桌面程序生命周期存在，独立 Tokio 运行时 `moss-debug-api`，内置语音未启动或处于官方小智模式时照常监听；`moss-host` 与 Android 不含该 crate），严格绑定 `127.0.0.1`（绝不监听 `0.0.0.0` 或局域网，不挂在 `laser-api` 上；宿主自环 SSRF 保护集合始终包含该调试端口，语音服务停止时绝不清空）。
   - 语音服务仅交出其专属路由（`/debug/v1/devices*`、`bench-window`、`turns`、`process-trace`、`tts/*`）供宿主动态挂载，语音未运行时返回 503 `voice_service_not_running` 与 `next_step`。
   - 所有路由在提取请求体前由统一中间件校验：① 对端为回环地址；② `Host` 头精确匹配当前实际监听端口的回环主机（`127.0.0.1:<port>` / `localhost:<port>` / `[::1]:<port>`，缺失、重复或端口不符一律 403 `host_not_allowed`）；③ 拒绝携带 `Origin` 请求头的浏览器跨源访问；④ 并发上限与分路由请求体上限（常规 JSON 64 KiB、`inject-audio` 2.4 MB、`chain-test` 8 MiB）。
-  - 设置项 `builtin_local.debug_text_inject_enabled` 默认关闭，仅允许经来源校验的桌面主窗口（`voice_local_save` / `voice_device_request`，入口校验 `require_main_window`）在弹窗确认后热启停（内置语音与官方小智模式均可开启）；开启时在 `<runtime>/debug/voice-debug.token` 以 `0600` 权限原子写入 32 字节随机令牌，关闭开关或开启满 24 小时自动作废删档并关闭全部测试时间窗。
-  - 接口采用常量时间 Bearer 令牌校验，不提供直调工具、改设置或下发设备命令操作，不开放真出光、固件/唤醒词推送、家居控制与真实生图；全入口同一时间仅允许 1 项模型/整链/离线合成测试（单飞锁 409 `test_busy`），存在活动激光任务、激光状态未知（`None`）或进行中真实语音对话时一律 409 拒绝且 0 外发、0 预扣；响应严格脱敏（不含密钥、URL、本机路径、设备地址、音频、识别原文与回复原文），客户端断开立即触发取消并释放锁。
-- **24 小时持久化调试配额与禁重试门禁（n259 / r141，2026-12-25）**：
-  - 每次在桌面打开调试开关后 24 小时内最多预扣 **100 次**可能收费的模型请求（取回合成结果的下载不计），记录在 `<runtime>/debug/voice-debug-quota.json`（`0600` 权限、拒绝符号链接、原子写入、绑定当前令牌 SHA-256 指纹，并与本进程内存最高已用水位取大值防手动改小文件；注：内存高水位对手动改小配额文件的防护仅在本次进程运行期内有效）；**重启 MOSS 恢复原令牌时不重置配额**（恢复同时校验 `issued_at <= now` 且有效期 ≤ 24 小时），仅在桌面重新开启开关（签发新令牌）时清零；
-  - 配额文件缺失、损坏、为符号链接或指纹不符一律 fail-closed 按已用完处理（429 `quota_exhausted`），绝不归零放行。
-  - 门禁中间件校验通过时将单调递增的令牌代次凭证（`DebugAuthGrant`）写入请求上下文，请求体读取完成后的公共提取器（`VerifiedDebugBytes`）、语音写入路由（文字注入、音频注入、时间窗与过程记录开关读完正文后二次调用 `verify_grant`）与所有调试测试公共会话入口（`DebugTestSession` / `begin_debug_test_session`：统一执行代次核对、单飞锁、激光/对话互斥、按代次原子登记取消与每次预扣配额复核）均强制核对代次与当前活跃令牌一致，不一致即拒绝且 0 外发、0 预扣（阻断慢速上传正文跨关后重开、过期后抢先重开盗用新配额）；
-  - 重开开关先取消旧代任务，延迟过期清理遇已有新令牌仅精准取消旧代不动新代；退出桌面程序时在 `shutdown()` 开头即先在内存里关闭门禁并广播取消（不等试听收尾与语音服务停止），同时保留磁盘令牌与配额供重启恢复。
-  - **真小智文字/音频注入（`/debug/v1/devices/{id}/inject`、`inject-audio`，以及 `voice.live` / `voice.e2e` / `voice.regression`）不计入 100 次调试配额**（用户 2026-12-25 明确确认：不受该上限限制，但每次执行前必须先征得用户同意）。
-  - 可能产生费用的请求（`may_bill` 为 `"yes"` 或 `"unknown"`，含回环网关）须显式传 `accept_cost: true`（否则 403 `cost_not_accepted`，0 外发、0 预扣），外发**之前**先核验账本/设置快照未漂移并按最坏次数原子预扣、落盘成功才允许出网，预扣不退（`draw_image` 与 `edge_tts` 为 `may_bill: "no"`、预扣 0；单槽显式指定 `(provider_id, model_id)` 须命中共享候选列表，否则 404 `model_not_found` 且 0 外发 0 预扣；单槽最坏次数 `draw_text`/`voice_llm`/`voice_vision` 为 2，其余可计费槽为 1；5 步整链按实际云端步骤合计，全云端为 10［种子 1 + 识别 2 + 粗筛 1 + 大模型 3 + 合成上限 3 句］，且 AI 入口在整链各步读取绑定之后、外发之前复核账本修订号，中途改绑定立即 409 `config_changed` 中止；`/debug/v1/tts/synthesize` 所有路径经同一会话入口校验代次与激光/对话互斥，测重型本地合成在 `worker` 锁外执行真实显存冲突检查避免自死锁并先释放自身旧进程，报错正文统一脱敏，测付费云端/Colab/自建克隆时同样要求 `accept_cost: true` 并预扣 1，不再经 `moss-voice` 线程调 `block_on`）。
-  - 关开关、24 小时过期或退出桌面时由宿主先广播取消信号、释放 `server` 锁后再回收横评子进程（关开关只清缓存不置服务级 `stopping`，避免重开后重型合成永久加载失败）；监听按代次登记自环保护端口，旧监听退出回调先拿 `server` 锁再统一重算并写入自环保护列表，绝不用旧列表覆盖新代端口。
-  - 测试与整链入口对 `OpenAiLlm` / `OpenAiAsr` / `OpenAiTts` / `DashscopeTts` / `GptSovitsTts` / Colab 与 `OpenRouterDecisionClient` 禁用 reqwest 0.13 默认 HTTP/2 协议重试（`reqwest::retry::never()`，`moss_ai_protocol::http_client::typesafe::client()` 本身亦禁用重试），对 `DoubaoTts` 禁用空闲连接复用重发，保证可能收费的模型请求次数不超过预扣，并附加 3 句合成上限、180 秒总时限、可取消（覆盖受管克隆与 AudioCpp 加载等待，不可中断的同步启动在返回后立即复查并回收子进程且不再外发）、禁写 `voice-scheme-latencies.json` 及重型本地合成显存冲突拦截（409 `vram_conflict`，仅在 AI 入口启用，桌面「试跑整个流程」原行为不变）。
+  - 设置项 `builtin_local.debug_text_inject_enabled` 默认关闭，仅允许经来源校验的桌面主窗口（`voice_local_save` / `voice_device_request`，入口校验 `require_main_window`）在弹窗确认后热启停（内置语音与官方小智模式均可开启）；开启时在 `<runtime>/debug/voice-debug.token` 以 `0600` 权限原子写入 32 字节随机令牌，手动关闭时立即作废删档、停监听、取消测试并关闭全部测试时间窗。
+  - 接口采用常量时间 Bearer 令牌校验，不提供直调工具、改设置或下发设备命令操作，不开放真出光、固件/唤醒词推送、家居控制与真实生图；全入口同一时间仅允许 1 项模型/整链/离线合成测试（单飞锁 409 `test_busy`），存在活动激光任务、激光状态未知（`None`）或进行中真实语音对话时一律 409 拒绝且 0 外发；响应严格脱敏（不含密钥、URL、本机路径、设备地址、音频、识别原文与回复原文），客户端断开立即触发取消并释放锁。
+- **调试授权、费用确认与禁重试（n267 / r159，2026-12-29）**：
+  - 本机能读到令牌的程序可调用调试接口，可能产生模型费用。调试开关保持开启，重启恢复原令牌。升级时仍有效的旧令牌转换为长期有效，已过期的保持关闭。宿主忽略旧用量文件，不按次数限制或累计。
+  - AI 开跑前告知预计次数，用户指定上限时按当前任务自行累计和遵守，新任务从 0 开始。每次运行只在本次报告中记录实际数或标明上界。
+  - 门禁中间件校验通过时将单调递增的令牌代次凭证（`DebugAuthGrant`）写入请求上下文，请求体读取完成后的公共提取器（`VerifiedDebugBytes`）、语音写入路由（文字注入、音频注入、时间窗与过程记录开关读完正文后二次调用 `verify_grant`）与所有调试测试公共会话入口（`DebugTestSession` / `begin_debug_test_session`：统一执行代次核对、单飞锁、激光/对话互斥、按代次原子登记取消与每次外发前复核）均强制核对代次与当前活跃令牌一致，不一致即拒绝且 0 外发（阻断慢速上传正文跨关后重开后继续外发）；
+  - 重开签发新令牌并取消旧代任务。退出时 `shutdown()` 先关内存门禁并广播取消，保留磁盘令牌供重启恢复。
+  - 真小智文字和音频注入（`voice.live`、`voice.e2e`、`voice.regression`）仍须在执行前单独征得用户同意。
+  - 可能产生费用的请求（`may_bill` 为 `"yes"` 或 `"unknown"`，含回环网关）须显式传 `accept_cost: true`（否则 403 `cost_not_accepted`，0 外发），外发**之前**先核验账本/设置快照未漂移并复核令牌代次（`draw_image` 与 `edge_tts` 为 `may_bill: "no"`；单槽显式指定 `(provider_id, model_id)` 须命中共享候选列表，否则 404 `model_not_found` 且 0 外发；单槽最坏次数 `draw_text`/`voice_llm`/`voice_vision` 为 2，其余可计费槽为 1；5 步整链按实际云端步骤合计，全云端为 10［种子 1 + 识别 2 + 粗筛 1 + 大模型 3 + 合成上限 3 句］，且 AI 入口在整链各步读取绑定之后、外发之前复核账本修订号，中途改绑定立即 409 `config_changed` 中止；`/debug/v1/tts/synthesize` 所有路径经同一会话入口校验代次与激光/对话互斥，测重型本地合成在 `worker` 锁外执行真实显存冲突检查避免自死锁并先释放自身旧进程，报错正文统一脱敏，测付费云端/Colab/自建克隆时同样要求 `accept_cost: true`，不再经 `moss-voice` 线程调 `block_on`）。
+  - 关开关或退出桌面时由宿主先广播取消信号、释放 `server` 锁后再回收横评子进程（关开关只清缓存不置服务级 `stopping`，避免重开后重型合成永久加载失败）；监听按代次登记自环保护端口，旧监听退出回调先拿 `server` 锁再统一重算并写入自环保护列表，绝不用旧列表覆盖新代端口。
+  - 测试与整链入口对 `OpenAiLlm` / `OpenAiAsr` / `OpenAiTts` / `DashscopeTts` / `GptSovitsTts` / Colab 与 `OpenRouterDecisionClient` 禁用 reqwest 0.13 默认 HTTP/2 协议重试（`reqwest::retry::never()`，`moss_ai_protocol::http_client::typesafe::client()` 本身亦禁用重试），对 `DoubaoTts` 禁用空闲连接复用重发，保证可能收费的模型请求次数不超过预估，并附加 3 句合成上限、180 秒总时限、可取消（覆盖受管克隆与 AudioCpp 加载等待，不可中断的同步启动在返回后立即复查并回收子进程且不再外发）、禁写 `voice-scheme-latencies.json` 及重型本地合成显存冲突拦截（409 `vram_conflict`，仅在 AI 入口启用，桌面「试跑整个流程」原行为不变）。
   - 其中只读离线合成接口仍使用独立单槽缓存进程，对 `model_id: "primary"` 解析到付费云端或 Colab 时返 403 `cloud_tts_requires_explicit_model`，`tts-bench.mjs` 默认仅测本地、显式 `--models cloud` 时自动传 `accept_cost: true`。
 
 - **摄像头、声纹与长期记忆本机调试接口门禁（n260 / r142，2026-12-26）**：
-  - 挂载在宿主 `127.0.0.1` 调试入口（`moss_voice_host::builtin::ai_test_senses`），统一经 `VerifiedDebugBytes` 与 `DebugTestSession` 公共入口执行令牌代次核对、单飞互斥、激光任务忙碌/未知 409 与真实语音对话 409 拦截、24 小时 100 次预扣配额与关开关/重开/过期/断连取消机制：
+  - 挂载在宿主 `127.0.0.1` 调试入口（`moss_voice_host::builtin::ai_test_senses`），统一经 `VerifiedDebugBytes` 与 `DebugTestSession` 公共入口执行令牌代次核对、单飞互斥、激光任务忙碌/未知 409 与真实语音对话 409 拦截与关开关/重开/断连取消机制：
   - ① **摄像头（`POST /debug/v1/camera/capture`）**：与桌面测试共用纯内存抓拍（`capture_usb_camera_frame_authorized_only` / `capture_lan_camera_frame`），**绝不调用 `moss_local_camera::request_permission()`**（权限弹窗只保留在桌面按钮路径）；仅使用用户已选定/已开启的外置 USB 或局域网摄像头，绝不调用电脑内置/虚拟摄像头、绝不代绑/改设置；
   - 默认只回尺寸、字节数、耗时、平均亮度与拉普拉斯清晰度，绝不回传图片也不落盘，近乎全黑须在平均亮度低（`mean_luma < 12` 或 `< 18` 且 95% 像素 `<= 16`）的基础上满足明暗差低（`luma_stddev < 12`）或暗像素占比 `>= 98%`（防带时间/台标白字水印的遮挡黑画面绕过，同时不误杀暗背景加亮物体），纯色（`luma_stddev < 3` 或 `< 5` 且拉普拉斯方差 `< 1.5`）亦判 `ok: false`；
-  - `include_image` 或 `describe` 必须先由用户在桌面主窗口「AI 中心 › AI 测试与验收」点「允许 AI 看下一张照片」（Tauri 命令 `voice_debug_camera_view_grant`，仅 `capabilities/voice-vision.json` 授权且首行 `require_main_window`；内存态 5 分钟有效、绑定当前调试令牌代次与指纹、单次消费且失败不退、关开关/重开/过期/退出立即作废），无许可或代次过期一律拒绝且零拍照；
-  - `describe: true` 经 `OpenAiVision::without_any_retry()` 禁用全部自动重发（本地识图模型预扣 0，云端/回环网关/Colab 须 `accept_cost: true` 且先预扣 1 次），且本地与云端均在启动模型/建好客户端之后紧贴外发前复核取消、令牌代次与生效识图目标（来源、地址、模型、密钥），任一变更或停用立即返 409 `config_changed` 且零外发（许可与预扣不退）；抓拍前记录 `config_epoch`、选源和设备（局域网用 MJPEG 配置修订号），抓拍后、送识图前与响应编码后复核，含仅请求指标的情况。变化即返 409，丢弃照片，许可与预扣不退。
+  - `include_image` 或 `describe` 必须先由用户在桌面主窗口「AI 中心 › AI 测试与验收」点「允许 AI 看下一张照片」（Tauri 命令 `voice_debug_camera_view_grant`，仅 `capabilities/voice-vision.json` 授权且首行 `require_main_window`；内存态 5 分钟有效、绑定当前调试令牌代次与指纹、单次消费且失败不退、关开关/重开/退出立即作废），无许可或代次失效一律拒绝且零拍照；
+  - `describe: true` 经 `OpenAiVision::without_any_retry()` 禁用全部自动重发（本地识图模型免费，云端/回环网关/Colab 须 `accept_cost: true`），且本地与云端均在启动模型/建好客户端之后紧贴外发前复核取消、令牌代次与生效识图目标（来源、地址、模型、密钥），任一变更或停用立即返 409 `config_changed` 且零外发（许可不退）；抓拍前记录 `config_epoch`、选源和设备（局域网用 MJPEG 配置修订号），抓拍后、送识图前与响应编码后复核，含仅请求指标的情况。变化即返 409，丢弃照片，许可不退。
   - `--include-image` 核实一次性许可已消费并实际解码 JPEG，统一命令归档绝不保存图片字节。
   - ② **声纹（`POST /debug/v1/speaker/check`）**：严格只读，不提供登记/录测试音/标定/删除/开关个人模式，绝不写库或修改运行态；不回传姓名、真实标识、向量或录音（只用「第 k 人」序号），恒带 `authorizes_actions: false`；
   - 复用 `person_context` 公共 192 维归一化与打分函数，仅当内存具备全员 ≥3 段测试音时实时重算，MOSS 不持久化测试音向量（标定后清空），此时仅如实返回上次标定结果并标 `is_live_measurement: false`、`ok: false`，统一命令按 `not_tested`（退出 3）处理，绝不算本次实测通过。
   - ③ **长期记忆（`POST /debug/v1/memory/check`）**：在系统临时目录新建独占隔离数据库跑真实迁移、存储与检索（写入设备/说话人专属记忆与保留对照→`ContextRetriever` 真实搜索召回，仅认 `memory_hits` 命中绝不靠自动附带偏好偷渡，返回空如实报“未命中或检索超时”→双边正向对照 + 换设备/换人隔离→删除后遗忘并确认设备 B 不受影响），隔离与删后校验同时覆盖会返回错误的 `ContextService::search`（仅认 `Ok(false)`）与 `retrieve_candidates` 日常自动附带路径（`style_preferences` / `pinned_facts`，只有先看到自己的记录才认可看不到别人或已删除）；
   - 所有出口（正常、出错、取消、配置变更、panic）共用唯一收尾：先彻底释放所有持库对象与 `ContextHost`/hook 并等待超时后的后台检索任务归还连接，再限时重试删库，仅确认无残留句柄且目录删净后才解除 `Drop`（失败时保留 `Drop` 补删并如实汇报 `temp_db_cleaned: false` 与 `cleanup_note`，绝不写死“已清理”）；正式记忆库通过 `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON` 仅查有效条数与一次 FTS5 计数耗时，绝不返回正文、绝不创建/迁移/修改正式库；
-  - 可选 `extract: true` 在 Colab 密钥读取失败时直接报错 `colab_unavailable` 绝不悄悄回退到账本模型，建好客户端后紧贴外发前复核令牌代次并重新解析完整目标（来源、地址、模型、密钥，同时覆盖账本与 Colab 变更，不一致返 409 `config_changed`），经 `OpenAiLlm::without_any_retries()` 用带【测试输入】标注的固定测试对话真实提取入临时库验证（须 `accept_cost: true` 且先预扣 1 次），提取不出即判 `ok: false`。
+  - 可选 `extract: true` 在 Colab 密钥读取失败时直接报错 `colab_unavailable` 绝不悄悄回退到账本模型，建好客户端后紧贴外发前复核令牌代次并重新解析完整目标（来源、地址、模型、密钥，同时覆盖账本与 Colab 变更，不一致返 409 `config_changed`），经 `OpenAiLlm::without_any_retries()` 用带【测试输入】标注的固定测试对话真实提取入临时库验证（须 `accept_cost: true`），提取不出即判 `ok: false`。
 
 - **云端语音识别对比调试接口门禁（`moss_voice_host::builtin::ai_test_asr`，n261，2026-12-26）**：
   - 挂载在宿主 `127.0.0.1` 调试入口 `POST /debug/v1/asr/transcribe`（8 MiB 请求体上限，不依赖内置语音服务运行），只测云端或本机网关语音识别（本地识别仍由脚本直连 `moss-voice-local` 执行，绝不经本接口）。
-  - 统一经 `VerifiedDebugBytes` 与 `DebugTestSession` 公共入口执行令牌代次核对、全局单飞锁、激光任务忙碌/未知 409 与真实语音对话 409 拦截、同代取消通道登记与 24 小时 100 次原子配额预扣（每次最坏 1 次，缺 `accept_cost: true` 返 403 `cost_not_accepted` 且 0 预扣 0 外发）。
+  - 统一经 `VerifiedDebugBytes` 与 `DebugTestSession` 公共入口执行令牌代次核对、全局单飞锁、激光任务忙碌/未知 409 与真实语音对话 409 拦截、同代取消通道登记与外发前复核（每次最坏 1 次，缺 `accept_cost: true` 返 403 `cost_not_accepted` 且 0 外发）。
   - 显式指定 `(provider_id, model_id)` 时必须成对提供并命中 `collect_slot_candidate_models(VoiceAsr)` 同一候选集（否则 404 `model_not_found`），未指定时只认统一账本当前 `voice_asr` 绑定（未绑定返 409 `slot_unbound`，绝不静默走本地或读旧密钥）。
-  - 热词、16 kHz 重采样与语言参数与真实对话同源（`build_cloud_voice_asr_client`），返回原始识别文字并附差异说明；关闭底层 HTTP 自动重试，流式协议（豆包 / Deepgram / AssemblyAI）单次发送且禁止失败后二次重发或走备用；预扣前与外发前紧贴复核令牌代次、取消状态、账本修订号与完整目标（供应商、模型、协议、地址、密钥），任一变化即返 409 `config_changed` 且 0 外发；空文字如实返回且判 `ok: false`（`empty_transcript`），报错文案清除密钥、URL 与含中文/空格的本机路径。
+  - 热词、16 kHz 重采样与语言参数与真实对话同源（`build_cloud_voice_asr_client`），返回原始识别文字并附差异说明；关闭底层 HTTP 自动重试，流式协议（豆包 / Deepgram / AssemblyAI）单次发送且禁止失败后二次重发或走备用；外发前紧贴复核令牌代次、取消状态、账本修订号与完整目标（供应商、模型、协议、地址、密钥），任一变化即返 409 `config_changed` 且 0 外发；空文字如实返回且判 `ok: false`（`empty_transcript`），报错文案清除密钥、URL 与含中文/空格的本机路径。
 
 ### 4.7 过程记录真值标注、问题回归集、本机测试录音与离线测评门禁（VD / n140 / n149 / n151，2026-11-29）
 
@@ -104,7 +104,7 @@
   - 整体测试默认 `--max-online 20` 并经 `.rotation.json` 轮换，预估超窗时按批正常关窗重开且每批复核同一设备会话（单窗硬上限仍为 60 分钟）。
 - **离线测评命令词保护、调试入口收口与零自动生效**：
   - `scripts/voice-bench/asr-bench.mjs` 与 `regression-replay.mjs --asr-only` 默认仅测本机已安装的本地 ASR 模型（无本地模型时明确提示并以退出码 3 退出）；
-  - 云端识别彻底移除直接读取运行目录数据库与密钥的代码，统一改走宿主 `POST /debug/v1/asr/transcribe`（须显式点名 `--models cloud` 或 `cloud:<provider_id>:<model_id>` 并传 `--accept-cost`，计入 24 小时 100 次上限；开跑前按「语料条数 × 噪声档 × 最坏次数」预估并核对剩余配额，不足则直接退出 3 不开跑，支持 `--limit` 限条数；逐个核对点名模型是否实际运行，缺任一模型或出现缺 `text`/缺耗时/空文字/部分失败/中途配额耗尽一律不得判通过）。
+  - 云端识别彻底移除直接读取运行目录数据库与密钥的代码，统一改走宿主 `POST /debug/v1/asr/transcribe`（须显式点名 `--models cloud` 或 `cloud:<provider_id>:<model_id>` 并传 `--accept-cost`；开跑前按「语料条数 × 噪声档 × 最坏次数」预估本次请求数，支持 `--limit` 限条数；逐个核对点名模型是否实际运行，缺任一模型或出现缺 `text`/缺耗时/空文字/部分失败/中途停止一律不得判通过）。
   - 产出的同音纠错候选严格禁止把任意内容映射成停止/退出/确认/开始等保护命令词、禁止改写命令词本身、禁止包含 G-code / `$n=`，违规候选直接丢弃并在 `report.md` 注明；归档全量脱敏；所有候选只写 `suggestions.json`，绝不自动修改源码或 `settings.json`。
 
 ### 4.9 受管本机声音克隆引擎（IndexTTS / GPT-SoVITS，n209 / n214 / n221，2026-12-06）

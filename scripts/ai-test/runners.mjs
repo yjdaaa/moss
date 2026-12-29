@@ -1,6 +1,6 @@
 // AI 自主测试执行器与环境诊断模块：
 // - `debug_api` 执行器共用 `runDebugSamplingLoop`：严格串行、409 仅对 test_busy/voice_turn_active 重试一次、
-//   401/403/余额/配额即停不重试、中途断连样本作废、零造假指标；
+//   401/402/403/429/余额即停不重试、中途断连样本作废、零造假指标；
 // - `script` 执行器：白名单参数与场景名预校验、显式隔离付费模型、表驱动翻译子脚本退出码与 summary；
 // - `doctor` 诊断：纯只读检查前提，绝不在空临时目录探测默认 9666 端口，激光连接只认 `laser_connected === true`。
 
@@ -50,7 +50,6 @@ const BOOLEAN_PASSTHROUGH_FLAGS = new Set([
   "--asr-only", "--include-device-corpus", "--compare-digital", "--skip-calibration",
   "--include-image", "--describe", "--extract",
 ]);
-const QUOTA_REOPEN_HINT = "由用户在桌面重新打开开关（「允许本机 AI 调试注入」）。";
 const CHAIN_STEP_KEYS = ["vad", "asr", "jev", "llm", "tts"];
 const MEMORY_BASE_STEP_KEYS = ["migrate_and_init", "write", "recall", "isolation", "delete_and_forget"];
 const VALID_CHAIN_SOURCES = new Set(["cloud", "local", "colab", "local_gateway"]);
@@ -272,7 +271,6 @@ function makeTargetResult(testDef, startedAt, overrides = {}) {
     reason: null,
     next_step: null,
     notes: [],
-    quota_after: null,
     samples: [],
     ...overrides,
   };
@@ -457,10 +455,10 @@ export function pickChainRecording(runtimeDir, { speaker = "", explicitAudioPath
 
 function isFatalAuthOrQuotaSample(data) {
   if (!data || data.ok) return false;
-  if (data.http_status === 401 || data.http_status === 403) return true;
+  if ([401, 402, 403, 429].includes(data.http_status)) return true;
   const cat = String(data.error?.category || "").toLowerCase();
-  if (["authentication", "authorization", "quota"].includes(cat)) return true;
-  return /quota_exhausted|insufficient|balance|余额/i.test(`${data.error?.code || ""} ${data.error?.message || ""}`);
+  if (["authentication", "authorization", "quota", "rate_limit"].includes(cat)) return true;
+  return /insufficient|balance|余额/i.test(`${data.error?.code || ""} ${data.error?.message || ""}`);
 }
 
 /** 409 只对 test_busy / voice_turn_active 重试一次；laser_job_active 直接停止不重试。 */
@@ -477,11 +475,13 @@ async function postWithSingleBusyRetry({ baseUrl, token, path, body, timeoutMs, 
 /** 单模型与整链共用的串行采样循环（并发恒为 1）、唯一响应契约校验入口及统一收尾判定。 */
 async function runDebugSamplingLoop({
   testDef, title, startedAt, t0, count, baseUrl, token, path, body, timeoutMs, busyRetryDelayMs,
-  mayBill, reservePerCall, quotaLimit, initialQuota, initialEvidence, notes, archive, logStderr,
+  mayBill, maxPerCall, initialEvidence, notes, archive, logStderr,
   contractKind, contractExpected, buildSample, buildVoidSample, onSampleFatal, resolveEvidence,
 }) {
   const samples = [];
-  let quotaAfter = initialQuota ?? null;
+  const perCall = mayBill === "no" ? 0 : maxPerCall;
+  if (perCall) logStderr?.(`[ai-test] ${title} 预计最多发出 ${count * perCall} 次可能收费的请求。`);
+  let attempted = 0;
   let stopReason = null;
   let stopNextStep = null;
   let stoppedByNotTested = false;
@@ -491,6 +491,7 @@ async function runDebugSamplingLoop({
     try {
       res = await postWithSingleBusyRetry({ baseUrl, token, path, body, timeoutMs, busyRetryDelayMs, logStderr });
     } catch (err) {
+      attempted += 1;
       const voided = buildVoidSample(idx, err);
       samples.push(archive ? archive.appendSample(voided) : voided);
       stopReason = `第 ${idx} 次请求中途断开，该条样本已作废并停止后续样本`;
@@ -500,12 +501,15 @@ async function runDebugSamplingLoop({
 
     if (res.status !== 200) {
       const code = res.data?.error || `http_${res.status}`;
-      stopReason = `${res.data?.message || `后端拒绝执行（HTTP ${res.status} ${code}）`}（${code}）`;
-      stopNextStep = res.data?.next_step || (code === "quota_exhausted" ? QUOTA_REOPEN_HINT : "请按提示处理后重试。");
+      stopReason = `${res.data?.message || "后端拒绝执行"}（HTTP ${res.status} ${code}）`;
+      const legacy = res.status === 429 && code === "quota_exhausted";
+      if (res.status >= 500) attempted += 1;
+      stopNextStep = legacy ? "旧版桌面拒绝了请求，请更新 MOSS 后再试。" : res.data?.next_step || "请按提示处理后重试。";
       stoppedByNotTested = true;
       break;
     }
 
+    attempted += 1;
     const d = res.data;
     const check = validateDebugResponse(contractKind, d, contractExpected);
     if (!check.ok) {
@@ -525,7 +529,6 @@ async function runDebugSamplingLoop({
     }
     for (const n of check.notes) if (!notes.includes(n)) notes.push(n);
 
-    if (d.quota) quotaAfter = d.quota;
     const sample = buildSample(idx, d);
     samples.push(archive ? archive.appendSample(sample) : sample);
 
@@ -535,14 +538,6 @@ async function runDebugSamplingLoop({
         stopReason = fatalMsg;
         notes.push(fatalMsg);
       }
-      break;
-    }
-
-    if (mayBill !== "no" && typeof d.quota?.remaining === "number" && d.quota.remaining < reservePerCall && idx < count) {
-      stopReason = `第 ${idx} 次后 24 小时配额已用尽（剩余 ${d.quota.remaining}/${d.quota.limit ?? quotaLimit}），停止余下 ${count - idx} 次`;
-      stopNextStep = QUOTA_REOPEN_HINT;
-      stoppedByNotTested = true;
-      notes.push(stopReason);
       break;
     }
   }
@@ -571,8 +566,11 @@ async function runDebugSamplingLoop({
     duration_ms: valid === 0 && voided === 0 ? null : Date.now() - t0,
     reason: stopReason || (failed > 0 ? samples.find((s) => !s.ok && !s.voided)?.error?.message || null : null),
     next_step: stopNextStep,
+    billable_requests: {
+      kind: perCall && attempted && (perCall > 1 || attempted !== passed) ? "upper_bound" : "actual",
+      count: attempted * perCall,
+    },
     notes,
-    quota_after: quotaAfter,
     samples,
   });
 }
@@ -587,7 +585,7 @@ export async function runAiSlotTest({
   if (!slot) throw makeArgError(`ai.slot 必须指定 --slot <槽位>（可选：${validSlots.join(", ")}）`);
   if (!validSlots.includes(slot)) throw makeArgError(`未知槽位 ${slot}（有效槽位：${validSlots.join(", ")}）`);
   const count = flagMap.has("--count") ? Number(flagMap.get("--count")) : (testDef.runner.default_count ?? 3);
-  if (!Number.isInteger(count) || count < 1 || count > 100) throw makeArgError(`--count 必须为 1~100 的整数`);
+  if (!Number.isSafeInteger(count) || count < 1) throw makeArgError(`--count 必须为正整数`);
   const acceptCost = Boolean(flagMap.get("--accept-cost"));
   const providerOverride = flagMap.get("--provider") || null;
   const modelOverride = flagMap.get("--model") || null;
@@ -625,18 +623,13 @@ export async function runAiSlotTest({
   }
 
   const mayBill = slot === "draw_image" ? "no" : String(targetMeta.may_bill || "unknown");
-  const reserve = numOrNull(targetMeta.reserve) > 0 ? targetMeta.reserve : 1;
-  const quotaRem = numOrNull(manifest?.quota?.remaining);
-  const quotaLimit = numOrNull(manifest?.quota?.limit) ?? 100;
+  const maxRequests = numOrNull(targetMeta.max_requests) || 2;
   if (mayBill !== "no" && !acceptCost) {
     return notTested(
-      `槽位 ${slot} 可能产生上游费用（may_bill=${mayBill}），预计最多消耗 ${count * reserve} 次上游请求（${count} 轮 × 每次预留 ${reserve}；24h 配额剩余 ${quotaRem ?? "未知"}/${quotaLimit}）。未传 --accept-cost，未发任何请求`,
+      `槽位 ${slot} 可能产生上游费用（may_bill=${mayBill}），预计最多消耗 ${count * maxRequests} 次上游请求（${count} 轮 × 每轮最多 ${maxRequests}）。未传 --accept-cost，未发任何请求`,
       `确认费用后加上 --accept-cost 重新运行：node scripts/ai-test.mjs run ai.slot --slot ${slot} --count ${count} --accept-cost`,
-      { estimated_max_requests: count * reserve },
+      { estimated_max_requests: count * maxRequests },
     );
-  }
-  if (mayBill !== "no" && quotaRem !== null && quotaRem < reserve) {
-    return notTested(`24 小时调试配额不足（剩余 ${quotaRem}/${quotaLimit}，单次需预留 ${reserve}），未发请求`, QUOTA_REOPEN_HINT, { quota_after: manifest.quota });
   }
 
   const notes = [];
@@ -654,7 +647,7 @@ export async function runAiSlotTest({
   const res = await runDebugSamplingLoop({
     testDef, title, startedAt, t0, count, baseUrl, token,
     path: `/debug/v1/ai/slots/${encodeURIComponent(slot)}/test`, body, timeoutMs, busyRetryDelayMs,
-    mayBill, reservePerCall: reserve, quotaLimit, initialQuota: manifest?.quota, initialEvidence, notes, archive, logStderr,
+    mayBill, maxPerCall: maxRequests, initialEvidence, notes, archive, logStderr,
     contractKind: "ai_slot",
     contractExpected: { slot, provider_id: targetMeta.provider_id || null, model_id: targetMeta.model_id || null },
     buildVoidSample: (idx, err) => ({
@@ -691,7 +684,7 @@ export async function runAiSlotTest({
       };
     },
     onSampleFatal: (idx, d) => isFatalAuthOrQuotaSample(d)
-      ? `第 ${idx} 次遇鉴权/权限/余额错误（http=${d.http_status ?? "null"}, category=${d.error?.category ?? "unknown"}），立即停止余下 ${count - idx} 次，不重试`
+      ? `第 ${idx} 次遇鉴权/权限/余额或限流错误（http=${d.http_status ?? "null"}, category=${d.error?.category ?? "unknown"}），立即停止余下 ${count - idx} 次，不重试`
       : null,
     resolveEvidence: (samples, fallbackEv) => samples.at(-1)?.evidence || fallbackEv,
   });
@@ -708,7 +701,7 @@ export async function runAiChainTest({
 }) {
   const flagMap = new Map(parsedFlags.map((f) => [f.flag, f.value]));
   const count = flagMap.has("--count") ? Number(flagMap.get("--count")) : (testDef.runner.default_count ?? 2);
-  if (!Number.isInteger(count) || count < 1 || count > 50) throw makeArgError(`--count 必须为 1~50 的整数`);
+  if (!Number.isSafeInteger(count) || count < 1) throw makeArgError(`--count 必须为正整数`);
   const acceptCost = Boolean(flagMap.get("--accept-cost"));
   let localOverride = null;
   if (flagMap.has("--local-override")) {
@@ -734,19 +727,14 @@ export async function runAiChainTest({
   const boundVoice = (manifest?.slots || []).filter((s) => ["voice_asr", "voice_jev", "voice_llm", "voice_tts"].includes(s.slot) && s.bound);
   const inferredBill = boundVoice.length === 0 ? "unknown" : boundVoice.some((s) => s.may_bill === "yes") ? "yes" : boundVoice.some((s) => s.may_bill !== "no") ? "unknown" : "no";
   const mayBill = manifestEntry?.may_bill || inferredBill;
-  const reserve = numOrNull(manifestEntry?.reserve) > 0 ? manifestEntry.reserve : 4;
-  const quotaRem = numOrNull(manifest?.quota?.remaining);
-  const quotaLimit = numOrNull(manifest?.quota?.limit) ?? 100;
+  const maxRequests = numOrNull(manifestEntry?.max_requests) || 10;
 
   if (mayBill !== "no" && !acceptCost) {
     return notTested(
-      `语音 5 步整链可能产生上游费用（may_bill=${mayBill}），预计最多消耗 ${count * reserve} 次上游请求（${count} 轮 × 每次预留 ${reserve}；24h 配额剩余 ${quotaRem ?? "未知"}/${quotaLimit}）。未传 --accept-cost，未发任何请求`,
+      `语音 5 步整链可能产生上游费用（may_bill=${mayBill}），预计最多消耗 ${count * maxRequests} 次上游请求（${count} 轮 × 每轮最多 ${maxRequests}）。未传 --accept-cost，未发任何请求`,
       `确认费用后加上 --accept-cost 重新运行：node scripts/ai-test.mjs run ai.chain --count ${count} --accept-cost`,
-      { estimated_max_requests: count * reserve },
+      { estimated_max_requests: count * maxRequests },
     );
-  }
-  if (mayBill !== "no" && quotaRem !== null && quotaRem < reserve) {
-    return notTested(`24 小时调试配额不足（剩余 ${quotaRem}/${quotaLimit}，单次整链需预留 ${reserve}），未发请求`, QUOTA_REOPEN_HINT, { quota_after: manifest.quota });
   }
 
   const picked = pickChainRecording(runtimeDir, { speaker: flagMap.get("--speaker") || "", explicitAudioPath: flagMap.get("--audio") || null });
@@ -768,7 +756,7 @@ export async function runAiChainTest({
   const res = await runDebugSamplingLoop({
     testDef, title: testDef.title, startedAt, t0, count, baseUrl, token,
     path: "/debug/v1/voice/chain-test", body, timeoutMs, busyRetryDelayMs,
-    mayBill, reservePerCall: reserve, quotaLimit, initialQuota: manifest?.quota, initialEvidence: "cloud_real", notes, archive, logStderr,
+    mayBill, maxPerCall: maxRequests, initialEvidence: "cloud_real", notes, archive, logStderr,
     contractKind: "ai_chain",
     contractExpected: { jevBound },
     buildVoidSample: (idx, err) => ({
@@ -817,9 +805,9 @@ export async function runAiChainTest({
     },
     onSampleFatal: (idx, d) => {
       const fatalStep = (Array.isArray(d.steps) ? d.steps : []).find(
-        (st) => st?.status === "failed" && ["authentication", "authorization", "quota"].includes(String(st.category || "")),
+        (st) => st?.status === "failed" && ["authentication", "authorization", "quota", "rate_limit"].includes(String(st.category || "")),
       );
-      return fatalStep ? `第 ${idx} 次步骤 ${fatalStep.key} 遇鉴权/权限/余额错误（category=${fatalStep.category}），立即停止余下 ${count - idx} 次，不重试` : null;
+      return fatalStep ? `第 ${idx} 次步骤 ${fatalStep.key} 遇鉴权/权限/余额或限流错误（category=${fatalStep.category}），立即停止余下 ${count - idx} 次，不重试` : null;
     },
     resolveEvidence: (samples) => {
       const steps = samples.flatMap((s) => (Array.isArray(s.steps) ? s.steps : [])).filter((st) => st && st.status !== "not_run");
@@ -872,25 +860,20 @@ export async function runCameraCaptureTest({
   }
 
   let mayBill = "no";
-  let reserve = 0;
+  let maxRequests = 0;
   if (describe) {
     const vis = camInfo?.vision || null;
     if (vis && vis.ready === false) {
       return notTested(vis.reason || "当前未配置可用的识图模型", "请在 MOSS 桌面端「语音中心 › 视觉理解」或「AI 中心」配置识图模型。");
     }
     mayBill = vis ? String(vis.may_bill || "unknown") : "unknown";
-    reserve = numOrNull(vis?.reserve) ?? (mayBill === "no" ? 0 : 1);
-    const quotaRem = numOrNull(manifest?.quota?.remaining);
-    const quotaLimit = numOrNull(manifest?.quota?.limit) ?? 100;
+    maxRequests = numOrNull(vis?.max_requests) ?? (mayBill === "no" ? 0 : 1);
     if (mayBill !== "no" && !acceptCost) {
       return notTested(
-        `摄像头识图（--describe，may_bill=${mayBill}，最坏预扣 ${reserve} 次请求；24h 配额剩余 ${quotaRem ?? "未知"}/${quotaLimit}）可能产生上游费用。未传 --accept-cost，未拍照也未发网`,
+        `摄像头识图（--describe，may_bill=${mayBill}，最多 ${maxRequests} 次请求）可能产生上游费用。未传 --accept-cost，未拍照也未发网`,
         "征得用户同意后加上 --accept-cost 重新运行（本地识图模型无需 --accept-cost）。",
-        { estimated_max_requests: reserve },
+        { estimated_max_requests: maxRequests },
       );
-    }
-    if (mayBill !== "no" && quotaRem !== null && quotaRem < reserve) {
-      return notTested(`24 小时调试配额不足（剩余 ${quotaRem}/${quotaLimit}，本次需预留 ${reserve}），未拍照`, QUOTA_REOPEN_HINT, { quota_after: manifest.quota });
     }
   }
 
@@ -909,8 +892,8 @@ export async function runCameraCaptureTest({
   return runDebugSamplingLoop({
     testDef, title: testDef.title, startedAt, t0, count: 1, baseUrl, token,
     path: "/debug/v1/camera/capture", body, timeoutMs, busyRetryDelayMs,
-    mayBill, reservePerCall: reserve, quotaLimit: numOrNull(manifest?.quota?.limit) ?? 100,
-    initialQuota: manifest?.quota, initialEvidence: "device_real", notes, archive, logStderr,
+    mayBill, maxPerCall: maxRequests,
+    initialEvidence: "device_real", notes, archive, logStderr,
     contractKind: "camera_capture",
     contractExpected: { source, includeImage, describe },
     buildVoidSample: (idx, err) => ({
@@ -1044,7 +1027,7 @@ export async function runVoiceSpeakerTest({
     return notTested(
       d.note || "这是上次标定保存的结果，不是这次实测（MOSS 不持久化声纹测试音向量），不得算本次实测通过",
       d.next_step || "如需本次实测，请在桌面「语音中心 › 隐私与家居 › 声纹识别」为每人各录满 3 段测试音后再运行。",
-      { notes: [summaryNote], quota_after: d.quota ?? manifest?.quota ?? null },
+      { notes: [summaryNote] },
     );
   }
 
@@ -1075,7 +1058,6 @@ export async function runVoiceSpeakerTest({
     duration_ms: Date.now() - t0,
     reason: d.ok ? null : (d.reason || "声纹实时重算未通过"),
     notes: ["只读内存重算（未写库、未泄露姓名/标识/向量，声纹结果永不授权任何动作）。"],
-    quota_after: d.quota ?? manifest?.quota ?? null,
     samples: [saved],
   });
 }
@@ -1097,25 +1079,20 @@ export async function runVoiceMemoryTest({
   const { baseUrl, token, manifest } = manifestState;
   const memInfo = manifest?.senses?.memory || null;
   let mayBill = "no";
-  let reserve = 0;
+  let maxRequests = 0;
   if (extract) {
     const llmInfo = memInfo?.extract_llm || null;
     if (llmInfo && llmInfo.ready === false) {
       return notTested(llmInfo.reason || "语音对话大模型未就绪，无法执行记忆提取验证", "请在 MOSS 桌面端「AI 中心」绑定语音对话大模型。");
     }
     mayBill = llmInfo ? String(llmInfo.may_bill || "unknown") : "unknown";
-    reserve = numOrNull(llmInfo?.reserve) ?? (mayBill === "no" ? 0 : 1);
-    const quotaRem = numOrNull(manifest?.quota?.remaining);
-    const quotaLimit = numOrNull(manifest?.quota?.limit) ?? 100;
+    maxRequests = numOrNull(llmInfo?.max_requests) ?? (mayBill === "no" ? 0 : 1);
     if (mayBill !== "no" && !acceptCost) {
       return notTested(
-        `长期记忆提取测试（--extract，may_bill=${mayBill}，最坏预扣 ${reserve} 次请求；24h 配额剩余 ${quotaRem ?? "未知"}/${quotaLimit}）将调用当前大模型。未传 --accept-cost，未发网`,
+        `长期记忆提取测试（--extract，may_bill=${mayBill}，最多 ${maxRequests} 次请求）将调用当前大模型。未传 --accept-cost，未发网`,
         "征得用户同意后加上 --accept-cost 重新运行，或省略 --extract 仅测本地临时库隔离。",
-        { estimated_max_requests: reserve },
+        { estimated_max_requests: maxRequests },
       );
-    }
-    if (mayBill !== "no" && quotaRem !== null && quotaRem < reserve) {
-      return notTested(`24 小时调试配额不足（剩余 ${quotaRem}/${quotaLimit}，本次需预留 ${reserve}），未发网`, QUOTA_REOPEN_HINT, { quota_after: manifest.quota });
     }
   }
 
@@ -1127,8 +1104,8 @@ export async function runVoiceMemoryTest({
   const res = await runDebugSamplingLoop({
     testDef, title: testDef.title, startedAt, t0, count: 1, baseUrl, token,
     path: "/debug/v1/memory/check", body, timeoutMs, busyRetryDelayMs,
-    mayBill, reservePerCall: reserve, quotaLimit: numOrNull(manifest?.quota?.limit) ?? 100,
-    initialQuota: manifest?.quota, initialEvidence: evidence, notes, archive, logStderr,
+    mayBill, maxPerCall: maxRequests,
+    initialEvidence: evidence, notes, archive, logStderr,
     contractKind: "voice_memory",
     contractExpected: { extract },
     buildVoidSample: (idx, err) => ({
@@ -1344,7 +1321,7 @@ const CHILD_TRANSLATORS = {
       const noModels = (Number(summary.counts?.models_tested) || 0) === 0;
       return childOut(noModels ? "not_tested" : "error", noModels ? 3 : 1, ev, 0, 0, 0, noModels ? "无可运行的合成模型（models_tested=0）" : "合成样本数为 0，拒绝判为通过", "在语音中心下载本地合成模型，或显式传 --models cloud --accept-cost。");
     }
-    if (childExitCode !== 0 || failed > 0) return childOut("failed", 1, ev, total, passed, Math.max(failed, 1), `TTS 横评存在失败句（成功 ${passed}/${total}，失败 ${failed}）`, "查看子归档 report.md 与 results.jsonl。");
+    if (childExitCode !== 0 || failed > 0) return childOut("failed", 1, ev, total, passed, Math.max(failed, 1), summary.stop_reason || `TTS 横评存在失败句（成功 ${passed}/${total}，失败 ${failed}）`, "查看子归档 report.md 与 results.jsonl。");
     return childOut("passed", 0, ev, passed, passed, 0);
   },
 
@@ -1374,11 +1351,11 @@ const CHILD_TRANSLATORS = {
       const isNotTested =
         childExitCode === 3 ||
         missingModels.length > 0 ||
-        /未找到已标注|未找到.*识别模型|找不到 moss-voice-local|未测|配额.*不足|未传 --accept-cost|令牌.*过期/i.test(combinedOut);
+        /未找到已标注|未找到.*识别模型|找不到 moss-voice-local|未测|未传 --accept-cost/i.test(combinedOut);
       const reason =
         missingModels.length > 0
           ? `以下点名模型未测：${missingModels.map((m) => `${m.id}（${m.reason}）`).join("；")}`
-          : stderr.trim() || "离线识别测评未产出有效样本（n=0）";
+          : summary?.stop_reason || stderr.trim() || "离线识别测评未产出有效样本（n=0）";
       return childOut(
         isNotTested ? "not_tested" : "error",
         isNotTested ? 3 : 1,
@@ -1387,7 +1364,7 @@ const CHILD_TRANSLATORS = {
         0,
         0,
         reason,
-        isNotTested ? "请按提示补齐模型/语料/调试开关/配额或 --accept-cost 后重试。" : "检查 stderr。",
+        isNotTested ? "请按提示补齐模型/语料/调试开关或 --accept-cost 后重试。" : "检查 stderr。",
       );
     }
     if (missingModels.length > 0) {
@@ -1411,7 +1388,7 @@ const CHILD_TRANSLATORS = {
         ok,
         Math.max(1, failed + untested),
         `识别测评提前中止（已测 ${total} 条、没测 ${untested} 条；原因：${summary?.stop_reason || stderr.trim() || "中途停止"}），不能算通过`,
-        "查看子归档 report.md 与 summary.json，必要时在桌面重开调试开关重置 100 次配额或用 --limit 分批测试。",
+        "查看子归档 report.md 与 summary.json。",
       );
     }
     if (childExitCode !== 0 || failed > 0 || bad > 0 || contractErr > 0 || ok === 0) {
@@ -1560,7 +1537,7 @@ function spawnNodeScript(scriptAbs, args, { cwd = REPO_ROOT, onChild = null, ben
 const hasHostBinary = () => { try { resolveHostBinary(REPO_ROOT); return true; } catch { return false; } };
 const hasPlaywrightInstalled = () => existsSync(join(REPO_ROOT, "frontend", "node_modules", "playwright"));
 
-export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive, manifestState, redactOpts, jsonMode = false, onChild = null }) {
+export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive, manifestState, redactOpts, jsonMode = false, logStderr, onChild = null }) {
   const kind = testDef.runner.kind;
   const scriptAbs = resolve(REPO_ROOT, testDef.runner.script);
   const flagMap = new Map();
@@ -1618,6 +1595,7 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
   }
 
   let cloudIncluded = false;
+  let plannedRequests = 0;
   let effectiveModelsArg = null;
   const isRegressionAsrOnly = kind === "voice_regression" && Boolean(flagMap.get("--asr-only"));
 
@@ -1675,12 +1653,10 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
     const clipsPerModel = sampleCount * noiseCount;
 
     if (cloudIncluded && !acceptCost) {
-      const quotaRem = numOrNull(manifestState.manifest?.quota?.remaining);
-      const quotaLimit = numOrNull(manifestState.manifest?.quota?.limit) ?? 100;
       const defaultEst = clipsPerModel * cloudTokens.length;
       const estText = defaultEst > 0 ? `${defaultEst} 次上游请求（${sampleCount} 条语料 × ${noiseCount} 档噪声 × ${cloudTokens.length} 个云端模型 × 每次最坏 1 次）` : "按已标注语料×噪声档位计算次数";
       return notTested(
-        `--models 包含云端识别（${cloudTokens.join(", ")}），预计最多消耗 ${estText}${quotaRem !== null ? `（24h 配额剩余 ${quotaRem}/${quotaLimit}）` : ""}。未传 --accept-cost，未启动测评`,
+        `--models 包含云端识别（${cloudTokens.join(", ")}），预计最多消耗 ${estText}。未传 --accept-cost，未启动测评`,
         "确认费用后加 --accept-cost，或去掉 cloud 仅测本地。",
         { evidence: "cloud_real", ...(defaultEst > 0 ? { estimated_max_requests: defaultEst } : {}) },
       );
@@ -1726,22 +1702,22 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
         }
       }
       const missingClouds = [];
-      let estimatedRequests = 0;
+
       for (const c of parsedClouds) {
         if (!c.explicit) {
           if (!asrSlot?.bound || asrSlot.available === false || asrTestEntry?.available === false) {
             missingClouds.push(`${c.token}（${asrSlot?.unavailable_reason || asrTestEntry?.unavailable_reason || "尚未配置云端语音识别槽位 voice_asr"}）`);
           } else {
-            const perCall = Math.max(1, numOrNull(asrTestEntry?.reserve ?? asrSlot.reserve) ?? 1);
-            estimatedRequests += clipsPerModel * perCall;
+            const perCall = Math.max(1, numOrNull(asrTestEntry?.max_requests ?? asrSlot.max_requests) ?? 1);
+            plannedRequests += clipsPerModel * perCall;
           }
         } else {
           const hit = (explicitCandidates || []).find((m) => m.provider_id === c.providerId && m.model_id === c.modelId);
           if (!hit) {
             missingClouds.push(`${c.token}（不在 voice_asr 可用候选列表中）`);
           } else {
-            const perCall = Math.max(1, numOrNull(hit.reserve) ?? 1);
-            estimatedRequests += clipsPerModel * perCall;
+            const perCall = Math.max(1, numOrNull(hit.max_requests) ?? 1);
+            plannedRequests += clipsPerModel * perCall;
           }
         }
       }
@@ -1750,15 +1726,6 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
           `点名的云端识别模型不可用，未开跑：${missingClouds.join("；")}`,
           "请在 MOSS 桌面端「AI 中心」绑定语音识别槽（voice_asr）或核对候选模型，避免漏测误报通过。",
           { evidence: "cloud_real" },
-        );
-      }
-      const rem = numOrNull(manifest?.quota?.remaining) ?? 0;
-      const lim = numOrNull(manifest?.quota?.limit) ?? 100;
-      if (estimatedRequests > rem) {
-        return notTested(
-          `云端语音识别预计需要 ${estimatedRequests} 次请求（${sampleCount} 条语料 × ${noiseCount} 档噪声 × 最坏次数），但 24 小时调试配额仅剩余 ${rem}/${lim} 次，未开跑`,
-          `请用 --limit 减少语料条数或减少 --noise-levels 档位，或${QUOTA_REOPEN_HINT}`,
-          { evidence: "cloud_real", estimated_max_requests: estimatedRequests, quota_after: manifest?.quota ?? null },
         );
       }
     }
@@ -1770,9 +1737,9 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
       const toks = String(rawModels).split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
       const primaryTts = (manifestState.manifest?.slots || []).find((s) => s.slot === "voice_tts");
       if (toks.includes("cloud") || (toks.includes("primary") && (!primaryTts || primaryTts.may_bill !== "no"))) cloudIncluded = true;
-      if (cloudIncluded && !acceptCost) {
-        const est = estimateCorpusCount(flagMap.get("--corpus") ? resolve(String(flagMap.get("--corpus"))) : join(REPO_ROOT, "scripts", "voice-bench", "tts-corpus.json"), 10);
-        return notTested(`voice.tts 包含云端合成（--models ${rawModels}），预计最多发送 ${est} 次请求。未传 --accept-cost，未启动横评`, "征得用户同意后加 --accept-cost，或省略 --models 仅测本地。", { evidence: "cloud_real" });
+      if (cloudIncluded) {
+        plannedRequests = estimateCorpusCount(flagMap.get("--corpus") ? resolve(String(flagMap.get("--corpus"))) : join(REPO_ROOT, "scripts", "voice-bench", "tts-corpus.json"), null);
+        if (!acceptCost) return notTested(`voice.tts 包含云端合成（--models ${rawModels}），预计最多发送 ${plannedRequests ?? "语料条数"} 次请求。未传 --accept-cost，未启动横评`, "征得用户同意后加 --accept-cost，或省略 --models 仅测本地。", { evidence: "cloud_real" });
       }
     }
     if (!manifestState.connected) return notTested(`未连接 MOSS 调试接口：${manifestState.reason}`, manifestState.next_step, { evidence: cloudIncluded ? "cloud_real" : "local_real" });
@@ -1783,7 +1750,7 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
     if (!acceptCost) {
       const defCorpus = kind === "voice_live" ? join(REPO_ROOT, "scripts", "voice-bench", "live-corpus.json") : kind === "voice_e2e" ? join(REPO_ROOT, "scripts", "voice-bench", "e2e-corpus.json") : null;
       const est = defCorpus ? estimateCorpusCount(flagMap.get("--corpus") ? resolve(String(flagMap.get("--corpus"))) : defCorpus, 8) : "按回归用例数";
-      return notTested(`真小智测试（${testDef.id}）不受 24 小时 100 次调试配额限制，可能产生云端费用（预计约 ${est} 轮）。未传 --accept-cost，未启动测试`, "请先征得用户同意后再加 --accept-cost 重新运行。");
+      return notTested(`真小智测试（${testDef.id}）可能产生云端费用（预计约 ${est} 轮）。未传 --accept-cost，未启动测试`, "请先征得用户同意后再加 --accept-cost 重新运行。");
     }
     if (!manifestState.connected) return notTested(`未连接 MOSS 调试接口：${manifestState.reason}`, manifestState.next_step);
     if (manifestState.manifest?.voice_service_running === false) return notTested("内置语音服务未运行", "请在桌面「语音中心 › 服务」启动内置语音服务。");
@@ -1792,6 +1759,8 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
   if (kind === "voice_endpoint_review" && !existsSync(resolveProcessTraceDir(runtimeDir))) {
     return notTested("运行目录中不存在完整过程记录目录（logs/process-trace）", "请在语音中心开启完整过程记录并用小智对话后再复盘。");
   }
+
+  if (plannedRequests) logStderr?.(`[ai-test] ${testDef.id} 预计最多发出 ${plannedRequests} 次可能收费的请求。`);
 
   // 2. 组装子脚本参数并执行
   const childSlug = testDef.id.replace(/[^a-z0-9._-]+/gi, "-");
@@ -1857,7 +1826,11 @@ export async function runScriptTest({ testDef, parsedFlags, runtimeDir, archive,
     child_archive_rel: childRel,
     reason: translated.reason ? redactAiText(translated.reason, redactOpts) : null,
     notes: resultNotes,
-    quota_after: childSummary?.quota_after ?? null,
+    billable_requests: childSummary?.billable_requests ?? (
+      ["voice_live", "voice_e2e"].includes(kind) || (kind === "voice_regression" && !isRegressionAsrOnly) || plannedRequests === null
+        ? { kind: "unknown", count: null }
+        : { kind: plannedRequests ? "upper_bound" : "actual", count: plannedRequests }
+    ),
     samples,
   });
 }
@@ -1899,7 +1872,7 @@ export async function runDoctor({ runtimeDir = null } = {}) {
   const chk = (ok, owner, detail, how_to_fix) => ({ ok: Boolean(ok), owner, detail, how_to_fix });
   const checks = {
     moss_running: chk(manifestState.connected || laserWeb.reachable, "user", manifestState.connected ? `调试入口已连通（app=${manifestState.manifest?.app_version || "未知"}）` : laserWeb.reachable ? "激光 Web 接口已连通（调试开关未开）" : manifestState.reason, "请用户启动 MOSS 桌面端。"),
-    debug_switch: chk(manifestState.connected, "user", manifestState.connected ? `已开启（24h 配额剩余 ${manifestState.manifest?.quota?.remaining ?? "未知"}/${manifestState.manifest?.quota?.limit ?? 100}）` : manifestState.reason, "请用户在桌面「AI 中心 › AI 测试与验收」开启「允许本机 AI 调试注入」。"),
+    debug_switch: chk(manifestState.connected, "user", manifestState.connected ? "已开启" : manifestState.reason, "请用户在桌面「AI 中心 › AI 测试与验收」开启「允许本机 AI 调试注入」。"),
     voice_service_running: chk(manifestState.connected && manifestState.manifest?.voice_service_running, "user", manifestState.connected ? (manifestState.manifest?.voice_service_running ? "内置语音服务运行中" : "内置语音服务未启动") : "未连调试入口，状态未知", "请用户在桌面「语音中心 › 服务」启动内置语音服务。"),
     slot_bound: chk(boundSlots.length > 0, "user", manifestState.connected ? (boundSlots.length ? `已绑定 ${boundSlots.length} 槽（${boundSlots.join(", ")}）` : "无已绑定槽位") : "未连调试入口，无法查询", "请用户在桌面「AI 中心」为目标用途绑定模型。"),
     laser_connected: chk(laserWeb.reachable && laserWeb.laser_connected === true, "user", laserWeb.reachable ? (laserWeb.laser_connected === true ? "激光雕刻机实时已连接" : laserWeb.laser_connected === false ? "激光机未连接（laser_connected=false）" : laserWeb.reason) : laserWeb.reason, "请用户在桌面工作台连接激光雕刻机并完成握手。"),
@@ -1995,14 +1968,13 @@ export async function runDoctor({ runtimeDir = null } = {}) {
     const missing = (t.requires || [])
       .filter((k) => k !== "user_confirm" && !checks[k]?.ok)
       .map((k) => ({ key: k, owner: checks[k]?.owner || "user", detail: checks[k]?.detail || `缺 ${k}`, how_to_fix: checks[k]?.how_to_fix || "请检查配置。" }));
-    return { id: t.id, title: t.title, status: missing.length === 0 ? "ready" : "blocked", ready: missing.length === 0, needs_cost_consent: t.may_bill !== "no", real_device: Boolean(t.real_device), quota_exempt: Boolean(t.quota_exempt), missing };
+    return { id: t.id, title: t.title, status: missing.length === 0 ? "ready" : "blocked", ready: missing.length === 0, needs_cost_consent: t.may_bill !== "no", real_device: Boolean(t.real_device), missing };
   });
 
   return {
     schema_version: 1,
     manifest_connected: manifestState.connected,
     manifest_reason: manifestState.reason,
-    quota: manifestState.manifest?.quota ?? null,
     busy: manifestState.manifest?.busy ?? null,
     slots: manifestState.manifest?.slots ?? [],
     checks,

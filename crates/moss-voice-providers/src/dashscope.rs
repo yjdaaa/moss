@@ -399,7 +399,7 @@ impl DashscopeTts {
         Ok(tts)
     }
 
-    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过预扣配额）。
+    /// 关闭 reqwest 0.13 底层自动重试（供 AI 整链测试使用，保证实际外发次数不超过预估）。
     pub fn without_http_retries(mut self) -> Result<Self, ProviderError> {
         self.client = no_retry_client_for_url(&self.tts_url)?;
         Ok(self)

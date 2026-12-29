@@ -585,11 +585,10 @@ test("n158 no_reply 强制校验真实语音帧输出，且不应答用例兼容
   }
 });
 
-test("regression-replay --asr-only --models cloud 改走本机调试入口并受 --accept-cost 与配额预估约束", async () => {
+test("regression-replay --asr-only --models cloud 改走本机调试入口并受 --accept-cost 约束并逐次报告", async () => {
   const token = "reg_asr_debug_token_0123456789abcdef012345";
   const runtimeDir = setupRuntimeWithToken("moss-reg-cloud-asr-", token);
   let hits = 0;
-  let remaining = 1;
   const server = createServer(async (req, res) => {
     if ((req.headers.authorization || "") !== `Bearer ${token}`) {
       res.writeHead(401, { "Content-Type": "application/json" });
@@ -602,7 +601,6 @@ test("regression-replay --asr-only --models cloud 改走本机调试入口并受
       res.end(
         JSON.stringify({
           schema_version: 1,
-          quota: { unit: "upstream_requests", limit: 100, reserved: 100 - remaining, remaining },
           slots: [
             {
               slot: "voice_asr",
@@ -612,7 +610,7 @@ test("regression-replay --asr-only --models cloud 改走本机调试入口并受
               model_id: "whisper-1",
               protocol: "openai_compat",
               may_bill: "yes",
-              reserve: 1,
+              max_requests: 1,
               available: true,
             },
           ],
@@ -621,7 +619,7 @@ test("regression-replay --asr-only --models cloud 改走本机调试入口并受
               id: "voice.asr.cloud",
               path: "/debug/v1/asr/transcribe",
               may_bill: "yes",
-              reserve: 1,
+              max_requests: 1,
               available: true,
             },
           ],
@@ -631,7 +629,6 @@ test("regression-replay --asr-only --models cloud 改走本机调试入口并受
     }
     if (req.method === "POST" && url.pathname === "/debug/v1/asr/transcribe") {
       hits += 1;
-      remaining = Math.max(0, remaining - 1);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
@@ -644,7 +641,6 @@ test("regression-replay --asr-only --models cloud 改走本机调试入口并受
           protocol: "openai_compat",
           source: "cloud",
           http_status: 200,
-          quota: { unit: "upstream_requests", limit: 100, reserved: 100 - remaining, remaining },
         }),
       );
       return;
@@ -669,18 +665,6 @@ test("regression-replay --asr-only --models cloud 改走本机调试入口并受
     assert.equal(noCost.exitCode, 3);
     assert.equal(hits, 0);
 
-    // 2. 2 条用例但配额仅剩 1 -> 退出 3 不开跑，0 请求
-    const lowQ = await runRegressionReplay({
-      runtimeDir,
-      asrOnly: true,
-      models: "cloud",
-      acceptCost: true,
-    });
-    assert.equal(lowQ.exitCode, 3);
-    assert.equal(hits, 0);
-
-    // 3. 配额充足 + --accept-cost -> 走 /debug/v1/asr/transcribe 全部通过
-    remaining = 10;
     const okRes = await runRegressionReplay({
       runtimeDir,
       asrOnly: true,
@@ -688,6 +672,7 @@ test("regression-replay --asr-only --models cloud 改走本机调试入口并受
       acceptCost: true,
     });
     assert.equal(okRes.exitCode, 0, okRes.errorMessage || "");
+    assert.deepEqual(okRes.summary.billable_requests, { kind: "actual", count: 2 });
     assert.equal(hits, 2);
   } finally {
     await new Promise((r) => server.close(r));

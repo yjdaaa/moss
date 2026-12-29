@@ -5,7 +5,7 @@
 
 import { canonicalLocalJevModel } from "./jev.js";
 import { voiceBindingReady } from "./sections.js";
-import { debugInjectStateView } from "./devices.js";
+import { DEBUG_TEXT_INJECT_CONFIRM_TEXT, debugInjectStateView } from "./devices.js";
 import { formatDryRunFeedSummary, formatLaserBenchStatusLine } from "../shared/device/laserBenchPrompt.js";
 
 /** 与 `scripts/voice-bench/asr-bench.mjs` 的 `LOCAL_ASR_CATALOG` 对齐的本地识别模型 ID 清单（传给 `--models` 可只测已安装本地模型、跳过计费云端模型）。 */
@@ -387,11 +387,7 @@ export function aiBenchChecklistView(status) {
           ? `已开启（127.0.0.1:${debugInject.port}）`
           : "已开启（入口未就绪）"
         : "未开启",
-      fixHint: debugInject.enabled
-        ? debugInject.voiceRunning
-          ? "已就绪；仅限本机 127.0.0.1，24 小时最多 100 次可能收费的请求，关闭开关或到期自动失效。"
-          : "模型测试可用，真小智测试要先启动语音；仅限本机 127.0.0.1，24 小时最多 100 次可能收费的请求。"
-        : "打开右侧开关允许本机 AI 实测模型、5 步语音整链与小智联调（仅限 127.0.0.1，24 小时最多 100 次可能收费的请求，测试期间锁死激光动作）。",
+      fixHint: DEBUG_TEXT_INJECT_CONFIRM_TEXT,
       goto: { tab: "records", group: "ai-bench-hub", target: "voice-debug-inject-switch" },
     },
     {

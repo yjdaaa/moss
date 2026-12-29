@@ -415,6 +415,24 @@ test("n147 显式 --models cloud 时按实测有效语速差排序并量化主�
     assert.ok(pvf.effective_cps_delta < -1.0, `兜底应显著慢于主合成，实际 ${pvf.effective_cps_delta}`);
     assert.match(pvf.diagnosis, /实测有效语速差异显著/);
 
+    assert.deepEqual(res.summary.billable_requests, { kind: "actual", count: 1 });
+    for (const failure of [
+      { status: 429, data: { error: "quota_exhausted" } },
+      { status: 502, data: { failure_category: "quota" } },
+    ]) {
+      let calls = 0;
+      const stopped = await runTtsBench({
+        runtimeDir, models: ["cloud"],
+        synthesizeFn: async () => { calls++; return { ok: false, ...failure }; },
+      });
+      assert.equal(calls, 1);
+      assert.equal(stopped.exitCode, 1);
+      if (failure.status === 429) {
+        assert.match(stopped.summary.stop_reason, /429 quota_exhausted.*更新 MOSS/);
+        assert.deepEqual(stopped.summary.billable_requests, { kind: "actual", count: 0 });
+      }
+    }
+
     // 错误令牌返回非 0 退出码
     writeFileSync(join(runtimeDir, "debug", "voice-debug.token"), "wrong-token-value-1234", "utf8");
     const badAuth = await runTtsBench({ runtimeDir, corpus: corpusPath });

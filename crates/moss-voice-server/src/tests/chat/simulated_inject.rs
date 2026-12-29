@@ -36,15 +36,8 @@ impl TestDebugHost {
         }
     }
 
-    fn enable(&self, server: &VoiceServer, token: &str, issued_at: u64, expires_at: u64) -> u16 {
-        let shared = server.shared.clone();
-        self.gate.set_on_expired(Some(Arc::new(move || {
-            shared.close_all_bench_windows(
-                crate::BenchWindowCloseReason::TokenExpired,
-                "调试令牌已失效",
-            );
-        })));
-        self.gate.enable(token.to_owned(), issued_at, expires_at);
+    fn enable(&self, server: &VoiceServer, token: &str, issued_at: u64) -> u16 {
+        self.gate.enable(token.to_owned(), issued_at);
         server.on_debug_enabled();
         let mut slot = self.listener.lock().unwrap();
         if let Some((port, _)) = slot.as_ref() {
@@ -538,7 +531,7 @@ fn simulated_turns_support_multi_turn_followup_but_skip_memory_extraction() {
     server.stop();
 }
 
-/// VA2 #4–#5 + VA3：本机 127.0.0.1 调试 HTTP 入口门禁（鉴权、关闭、过期、禁跨源、禁未授权路由）与完整联调流程。
+/// VA2 #4–#5 + VA3：本机 127.0.0.1 调试 HTTP 入口门禁（鉴权、关闭、禁跨源、禁未授权路由）与完整联调流程。
 #[test]
 fn debug_http_api_enforces_auth_ttl_disable_and_completes_full_turn() {
     struct FakeTraceControl {
@@ -599,7 +592,7 @@ fn debug_http_api_enforces_auth_ttl_disable_and_completes_full_turn() {
     let token = "test-debug-token-0123456789abcdef0123456789abcdef";
     let now = crate::unix_now();
     let debug_host = TestDebugHost::for_server(&server);
-    let port = debug_host.enable(&server, token, now, now + 3600);
+    let port = debug_host.enable(&server, token, now);
     let base = format!("http://127.0.0.1:{port}");
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
@@ -728,18 +721,7 @@ fn debug_http_api_enforces_auth_ttl_disable_and_completes_full_turn() {
     assert_eq!(pt_off["enabled"], false);
     assert!(trace_ctrl.flushes.load(Ordering::SeqCst) >= 1);
 
-    // 4. 过期令牌自动作废（401 token_expired）
-    let _ = debug_host.enable(&server, token, now - 90_000, now - 1);
-    let expired_res = client
-        .get(format!("{base}/debug/v1/devices"))
-        .header("Authorization", format!("Bearer {token}"))
-        .send()
-        .unwrap();
-    assert_eq!(expired_res.status(), 401);
-    let expired_body: Value = expired_res.json().unwrap();
-    assert_eq!(expired_body["error"], "token_expired");
-
-    // 5. 关闭开关后立即停止入口，原令牌无法再访问
+    // 4. 关闭开关后立即停止入口，原令牌无法再访问
     debug_host.disable(&server);
     assert!(debug_host.port().is_none());
 
@@ -825,7 +807,7 @@ fn vc1_bench_window_locks_real_audio_turns_skips_estop_and_restores_after_close(
     let token = "vc1-test-token-0123456789abcdef0123456789abcdef";
     let now = crate::unix_now();
     let debug_host = TestDebugHost::for_server(&server);
-    let port = debug_host.enable(&server, token, now, now + 3600);
+    let port = debug_host.enable(&server, token, now);
     let base = format!("http://127.0.0.1:{port}");
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
@@ -1060,12 +1042,7 @@ fn vc1_bench_window_auto_closes_on_timeout_disconnect_disable_and_token_expiry()
     let token = "vc1-autoclose-token-0123456789abcdef0123456789";
     let now = crate::unix_now();
     let debug_host = TestDebugHost::for_server(&server);
-    let port = debug_host.enable(&server, token, now, now + 3600);
-    let base = format!("http://127.0.0.1:{port}");
-    let client = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap();
+    debug_host.enable(&server, token, now);
 
     let mut device = chat_device(&server, &registry, 1);
     wait_until("设备 1 上线", || {
@@ -1135,32 +1112,6 @@ fn vc1_bench_window_auto_closes_on_timeout_disconnect_disable_and_token_expiry()
         "关闭调试开关必须立即关闭时间窗"
     );
 
-    // D. 重新开启调试入口并打开时间窗，令牌过期 -> 拒绝访问并自动关闭时间窗
-    let port2 = debug_host.enable(&server, token, now, now + 3600);
-    let base2 = format!("http://127.0.0.1:{port2}");
-    server.open_bench_window(DEVICE, 30).unwrap();
-    assert_eq!(server.bench_windows().len(), 1);
-    server.shared.debug_gate.force_expire_for_test();
-    let expired_res = client
-        .post(format!("{base2}/debug/v1/bench-window"))
-        .header("Authorization", format!("Bearer {token}"))
-        .json(&serde_json::json!({"device_id": DEVICE, "action": "open", "max_minutes": 10}))
-        .send()
-        .unwrap();
-    assert_eq!(expired_res.status(), 401);
-    let _ = base;
-    wait_until("令牌失效自动关闭时间窗", || {
-        server.bench_windows().is_empty()
-    });
-    assert!(
-        server
-            .status()
-            .events
-            .iter()
-            .any(|e| e.text.contains("测试时间窗已关闭（调试令牌已失效）")),
-        "令牌失效必须自动关闭时间窗并写事件"
-    );
-
     server.stop();
 }
 
@@ -1184,7 +1135,7 @@ fn silent_injection_does_not_interrupt_the_next_real_answer_on_debug_disable() {
     let debug = TestDebugHost::for_server(&server);
     let now = crate::unix_now();
     let token = "tok_silent_injection_0123456789abcdef";
-    let port = debug.enable(&server, token, now, now + 3600);
+    let port = debug.enable(&server, token, now);
     server.open_bench_window(DEVICE, 5).unwrap();
     let response = reqwest::blocking::Client::builder().no_proxy().build().unwrap()
         .post(format!("http://127.0.0.1:{port}/debug/v1/devices/{DEVICE}/inject-audio"))
@@ -1276,7 +1227,7 @@ fn vc2_digital_audio_inject_requires_bench_window_and_enforces_auth() {
     let token = "vc2-digital-token-0123456789abcdef0123456789abcd";
     let now = crate::unix_now();
     let debug_host = TestDebugHost::for_server(&server);
-    let port = debug_host.enable(&server, token, now, now + 3600);
+    let port = debug_host.enable(&server, token, now);
     let base = format!("http://127.0.0.1:{port}");
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
@@ -1456,7 +1407,7 @@ fn vc1_bench_window_enforces_chat_mode_revocation_host_and_session_binding_on_re
     let token = "vc1-sec-token-0123456789abcdef0123456789abcdef";
     let now = crate::unix_now();
     let debug_host = TestDebugHost::for_server(&server);
-    let port = debug_host.enable(&server, token, now, now + 3600);
+    let port = debug_host.enable(&server, token, now);
     let base = format!("http://127.0.0.1:{port}");
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
@@ -1599,7 +1550,6 @@ fn ve4_bench_window_blocks_play_music_and_restores_after_close() {
         &server,
         "ve4-music-token-0123456789abcdef0123456789abcdef",
         now,
-        now + 3600,
     );
     server.open_bench_window(DEVICE, 10).unwrap();
     speak_manual(&mut device, 1, 500);
@@ -1869,7 +1819,7 @@ fn debug_api_devices_exposes_readonly_wake_word_and_audio_channel_open() {
     let now = crate::unix_now();
     let token = "tok_n146_wake_word_check_0123456789abcdef";
     let debug_host = TestDebugHost::for_server(&server);
-    let port = debug_host.enable(&server, token, now, now + 3600);
+    let port = debug_host.enable(&server, token, now);
     let base = format!("http://127.0.0.1:{port}");
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
@@ -1937,7 +1887,7 @@ fn bench_window_last_closed_tracks_all_close_reasons_on_debug_api() {
     let now = crate::unix_now();
     let token = "tok_n146_close_reason_0123456789abcdef01";
     let debug_host = TestDebugHost::for_server(&server);
-    let port = debug_host.enable(&server, token, now, now + 3600);
+    let port = debug_host.enable(&server, token, now);
     let base = format!("http://127.0.0.1:{port}");
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
@@ -2031,7 +1981,7 @@ fn bench_window_last_closed_tracks_all_close_reasons_on_debug_api() {
 
     // 桌面重新授权（关闭再开启联调开关）清除 user_stopped 锁定
     debug_host.disable(&server);
-    let port = debug_host.enable(&server, token, now, now + 3600);
+    let port = debug_host.enable(&server, token, now);
     let base = format!("http://127.0.0.1:{port}");
     let fetch_devices = |tok: &str| -> Value {
         client
@@ -2092,7 +2042,7 @@ fn bench_window_last_closed_tracks_all_close_reasons_on_debug_api() {
     assert_eq!(last_disabled.session_id, s3);
 
     // 6. 移除设备 => device_removed
-    let _ = debug_host.enable(&server, token, now, now + 3600);
+    let _ = debug_host.enable(&server, token, now);
     server.open_bench_window(DEVICE, 10).unwrap();
     server.clear_device_state(DEVICE);
     let last_removed = server
@@ -2734,7 +2684,7 @@ fn n147_debug_tts_endpoints_enforce_auth_and_do_not_interfere_with_active_sessio
     let token = "n147-tts-bench-token-0123456789abcdef0123456789";
     let now = crate::unix_now();
     let debug_host = TestDebugHost::for_server(&server);
-    let port = debug_host.enable(&server, token, now, now + 3600);
+    let port = debug_host.enable(&server, token, now);
     let base = format!("http://127.0.0.1:{port}");
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
@@ -2865,7 +2815,7 @@ fn n150_user_stopped_between_windows_blocks_reopen_until_reauthorized() {
     let now = crate::unix_now();
     let token = "tok_n150_user_stopped_between_windows_0123456789";
     let debug_host = TestDebugHost::for_server(&server);
-    let port = debug_host.enable(&server, token, now, now + 3600);
+    let port = debug_host.enable(&server, token, now);
     let base = format!("http://127.0.0.1:{port}");
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
@@ -2952,7 +2902,7 @@ fn n150_user_stopped_between_windows_blocks_reopen_until_reauthorized() {
 
     // 5. 桌面重新开启联调开关授权后恢复允许开窗
     debug_host.disable(&server);
-    let port2 = debug_host.enable(&server, token, now, now + 3600);
+    let port2 = debug_host.enable(&server, token, now);
     let open_after_reauth = client
         .post(format!("http://127.0.0.1:{port2}/debug/v1/bench-window"))
         .header("Authorization", format!("Bearer {token}"))
@@ -3018,7 +2968,7 @@ fn n150_allow_offline_pre_arm_locks_new_session_from_first_turn_and_respects_use
     let now = crate::unix_now();
     let token = "tok_n150_pre_arm_offline_0123456789abcdef";
     let debug_host = TestDebugHost::for_server(&server);
-    let port = debug_host.enable(&server, token, now, now + 3600);
+    let port = debug_host.enable(&server, token, now);
     let base = format!("http://127.0.0.1:{port}");
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
@@ -3148,7 +3098,7 @@ fn n150_allow_offline_pre_arm_locks_new_session_from_first_turn_and_respects_use
 
     // 桌面重新开启调试授权后，通配 `*` 重新允许预置并可挂载新接入设备
     debug_host.disable(&server);
-    let port2 = debug_host.enable(&server, token, now, now + 3600);
+    let port2 = debug_host.enable(&server, token, now);
     let pre_arm_reauth = client
         .post(format!("http://127.0.0.1:{port2}/debug/v1/bench-window"))
         .header("Authorization", format!("Bearer {token}"))
@@ -3233,7 +3183,7 @@ fn round3_item5_voice_post_routes_reverify_grant_after_slow_body_upload() {
     let now = crate::unix_now();
     let token1 = "tok_round3_item5_slow_body_upload_0123456789abcdef";
     let debug_host = TestDebugHost::for_server(&server);
-    let port = debug_host.enable(&server, token1, now, now + 3600);
+    let port = debug_host.enable(&server, token1, now);
 
     // 1. /debug/v1/devices/{id}/inject 上传正文到一半时关掉开关 -> 读完正文后二次校验必须拒绝，不送进会话
     let full_body = r#"{"text":"你好小智"}"#.as_bytes();
@@ -3283,7 +3233,7 @@ fn round3_item5_voice_post_routes_reverify_grant_after_slow_body_upload() {
 
     // 2. /debug/v1/bench-window 上传正文到一半时重开新代令牌 -> 读完正文后旧代必须 401 拒绝，不得开窗
     let token2 = "tok_round3_item5_second_gen_token_0123456789abcdef";
-    debug_host.gate.enable(token2.to_owned(), now, now + 3600);
+    debug_host.gate.enable(token2.to_owned(), now);
     let bw_body = format!(r#"{{"device_id":"{DEVICE}","action":"open","max_minutes":5}}"#);
     let bw_split = bw_body.len() / 2;
     let mut bw_stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -3306,7 +3256,7 @@ fn round3_item5_voice_post_routes_reverify_grant_after_slow_body_upload() {
 
     // 重开新代令牌（token3，新代次）
     let token3 = "tok_round3_item5_third_gen_token_0123456789abcdef0";
-    debug_host.gate.enable(token3.to_owned(), now, now + 3600);
+    debug_host.gate.enable(token3.to_owned(), now);
 
     bw_stream
         .write_all(&bw_body.as_bytes()[bw_split..])
@@ -3448,7 +3398,7 @@ fn round4_m2_disabling_or_reopening_aborts_active_simulated_turn_and_queued_audi
     let now = crate::unix_now();
     let token1 = "tok_round4_m2_active_turn_abort_0123456789abcdef";
     let debug_host = TestDebugHost::for_server(&server);
-    let port = debug_host.enable(&server, token1, now, now + 3600);
+    let port = debug_host.enable(&server, token1, now);
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
         .build()
@@ -3480,7 +3430,7 @@ fn round4_m2_disabling_or_reopening_aborts_active_simulated_turn_and_queued_audi
 
     // 2. 音频注入喂帧中途关闭再重开新代令牌（新代重开时间窗）：旧代音频喂帧必须作废，不得触发新轮次
     let token2 = "tok_round4_m2_audio_gen2_0123456789abcdef012345";
-    debug_host.gate.enable(token2.to_owned(), now, now + 3600);
+    debug_host.gate.enable(token2.to_owned(), now);
     server.on_debug_enabled();
     assert_eq!(
         client
@@ -3523,7 +3473,7 @@ fn round4_m2_disabling_or_reopening_aborts_active_simulated_turn_and_queued_audi
     });
     std::thread::sleep(Duration::from_millis(120));
     let token3 = "tok_round4_m2_audio_gen3_0123456789abcdef012345";
-    debug_host.gate.enable(token3.to_owned(), now, now + 3600);
+    debug_host.gate.enable(token3.to_owned(), now);
     let audio_res = audio_thread.join().unwrap().unwrap();
     assert!(
         !audio_res.status().is_success(),
@@ -3870,12 +3820,7 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
     //    无一次性许可 -> 403 vision_simulated_consent_required 且 0 次识图外发
     let now = crate::unix_now();
     let debug_host = TestDebugHost::for_server(&server);
-    let _port = debug_host.enable(
-        &server,
-        "tok_m5_explain_0123456789abcdef0123456789",
-        now,
-        now + 3600,
-    );
+    let _port = debug_host.enable(&server, "tok_m5_explain_0123456789abcdef0123456789", now);
     server.open_bench_window(DEVICE, 5).unwrap();
     let explain_token = server.shared.signer.issue(CLIENT, DEVICE, now);
     let explain_url = format!("http://127.0.0.1:{}/mcp/vision/explain", server.http_port());
@@ -4147,12 +4092,7 @@ fn round4_m5_simulated_camera_allows_once_with_desktop_consent_and_guards_explai
     assert!(server.shared.vision_photos.take(DEVICE).is_none());
     let switched = start("切换调试授权", true);
     let (id, stale) = next_capture(&mut device);
-    debug_host.enable(
-        &server,
-        "tok_n263_reopened_0123456789abcdef0123456789",
-        now,
-        now + 3600,
-    );
+    debug_host.enable(&server, "tok_n263_reopened_0123456789abcdef0123456789", now);
     one_shot_grant.store(true, Ordering::Release);
     assert_eq!(post_explain(&stale).status(), 403);
     assert!(one_shot_grant.load(Ordering::Acquire));

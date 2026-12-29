@@ -139,9 +139,7 @@ pub struct BuiltinVoice {
     llm_web_search_enabled: Arc<std::sync::atomic::AtomicBool>,
     /// 对话记录关闭/清空代次：每次关闭或清表递增，防止在途轮次回写数据库
     chat_log_epoch: Arc<std::sync::atomic::AtomicU64>,
-    /// VA2 #4 本机 AI 调试注入令牌与端口运行态（随开关热启停、24 小时自动作废）
-    debug_inject: Arc<Mutex<DebugInjectRuntime>>,
-    /// 宿主持有的唯一调试入口门禁（由宿主启停与计时过期，语音服务启动时共享同一实例）
+    /// 宿主持有的唯一调试入口门禁（由宿主启停，语音服务启动时共享同一实例）
     debug_gate: Arc<moss_voice_server::debug_api::DebugApiGate>,
     /// 宿主持有的唯一 `127.0.0.1` 调试 HTTP 监听句柄（与语音服务启停独立）
     debug_listener: Arc<Mutex<Option<ai_test::DebugListenerHandle>>>,
@@ -151,12 +149,8 @@ pub struct BuiltinVoice {
     debug_listener_live_ports: Arc<Mutex<std::collections::HashMap<u64, u16>>>,
     /// 调试入口全站测试单飞互斥标记（同一时间最多运行一个测试）
     ai_test_busy: Arc<std::sync::atomic::AtomicBool>,
-    /// 活跃调试测试（槽位/整链/离线合成）按令牌代次标记的取消广播发送端：关开关、重开、过期或退出桌面时精准中止
+    /// 活跃调试测试（槽位/整链/离线合成）按令牌代次标记的取消广播发送端：关开关、重开或退出桌面时精准中止
     active_ai_test_cancels: Mutex<Vec<ai_test::ActiveAiTestCancelEntry>>,
-    /// 24 小时调试配额文件读写与原子预扣串行锁
-    debug_quota_lock: Arc<Mutex<()>>,
-    /// 当前令牌在进程内存中的配额最高已用水位（`(token_sha256, max_reserved)`），防止手动改小磁盘配额文件绕过上限
-    debug_quota_high_water: Mutex<Option<(String, u32)>>,
     /// 桌面主窗口「允许 AI 看下一张照片」签发的一次性 5 分钟有效内存许可（关开关/过期/重开/重启均自动作废）
     debug_camera_view_grant: Mutex<Option<ai_test_senses::CameraViewGrant>>,
     memory: Arc<MemoryService>,
@@ -201,7 +195,7 @@ pub struct BuiltinVoice {
     /// 测试用：整链各步读取完绑定之后、外发之前触发的钩子（验证账本修订核对紧贴外发）
     #[cfg(test)]
     on_chain_step_resolved_for_test: Mutex<Option<Arc<dyn Fn(&'static str) + Send + Sync>>>,
-    /// 测试用：云端识别调试接口在预扣前与外发前触发的钩子（验证改绑定与重开令牌阻断外发）
+    /// 测试用：云端识别调试接口在构造客户端前与外发前触发的钩子（验证改绑定与重开令牌阻断外发）
     #[cfg(test)]
     on_asr_debug_stage_for_test: Mutex<Option<Arc<dyn Fn(&'static str) + Send + Sync>>>,
     /// 测试用摄像头采集与权限替身（验证未授权绝不弹窗、内置摄像头拒拍、全黑帧不通过等）
@@ -430,7 +424,7 @@ fn normalize_agent_save(
 impl BuiltinVoice {
     /// MOSS 退出时停止内置语音服务、Colab CLI 后台进程及本地 Jev（OneJev / Laya）子进程（在急停之后调用）。
     pub fn shutdown(&self) {
-        // 退出一开始立即在内存里关调试门禁并广播取消（不等试听收尾与停服），同时保留磁盘令牌与配额供重启恢复。
+        // 退出一开始立即在内存里关调试门禁并广播取消（不等试听收尾与停服），同时保留磁盘令牌供重启恢复。
         self.debug_gate.disable();
         self.broadcast_cancel_active_ai_tests();
         self.camera_runtime.signal_cancel();

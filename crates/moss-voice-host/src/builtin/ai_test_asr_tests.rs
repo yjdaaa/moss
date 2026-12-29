@@ -162,7 +162,7 @@ fn asr_transcribe_enforces_auth_accept_cost_strict_fields_and_manifest() {
     let client = blocking_client();
     let wav_b64 = synthetic_wav_b64(16_000, 300);
 
-    // 1. manifest 包含 /debug/v1/asr/transcribe 且 available=true, reserve=1
+    // 1. manifest 包含 /debug/v1/asr/transcribe 且 available=true, max_requests=1
     let manifest: Value = client
         .get(format!("{base}/debug/v1/manifest"))
         .header("Authorization", format!("Bearer {token}"))
@@ -177,9 +177,9 @@ fn asr_transcribe_enforces_auth_accept_cost_strict_fields_and_manifest() {
         .find(|t| t["path"] == "/debug/v1/asr/transcribe")
         .expect("manifest 必须列出 /debug/v1/asr/transcribe");
     assert_eq!(asr_entry["available"], true);
-    assert_eq!(asr_entry["reserve"], 1);
+    assert_eq!(asr_entry["max_requests"], 1);
 
-    // 2. 无令牌 -> 401 unauthorized, 0 外发 0 预扣
+    // 2. 无令牌 -> 401 unauthorized, 0 外发
     let no_tok = client
         .post(format!("{base}/debug/v1/asr/transcribe"))
         .json(&serde_json::json!({"audio_wav_base64": wav_b64, "accept_cost": true}))
@@ -187,12 +187,8 @@ fn asr_transcribe_enforces_auth_accept_cost_strict_fields_and_manifest() {
         .unwrap();
     assert_eq!(no_tok.status(), 401);
     assert_eq!(hits.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        builtin.read_debug_quota_snapshot_for_token(&token).reserved,
-        0
-    );
 
-    // 3. 无 accept_cost -> 403 cost_not_accepted, 0 外发 0 预扣
+    // 3. 无 accept_cost -> 403 cost_not_accepted, 0 外发
     let no_cost = client
         .post(format!("{base}/debug/v1/asr/transcribe"))
         .header("Authorization", format!("Bearer {token}"))
@@ -205,10 +201,6 @@ fn asr_transcribe_enforces_auth_accept_cost_strict_fields_and_manifest() {
         "cost_not_accepted"
     );
     assert_eq!(hits.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        builtin.read_debug_quota_snapshot_for_token(&token).reserved,
-        0
-    );
 
     // 4. 未知字段 -> 400 invalid_request; provider_id/model_id 只传一个 -> 400 invalid_request
     let extra_field = client
@@ -235,10 +227,6 @@ fn asr_transcribe_enforces_auth_accept_cost_strict_fields_and_manifest() {
         "invalid_request"
     );
     assert_eq!(hits.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        builtin.read_debug_quota_snapshot_for_token(&token).reserved,
-        0
-    );
 
     builtin.shutdown();
 }
@@ -287,7 +275,7 @@ fn asr_transcribe_validates_explicit_candidate_and_rejects_unregistered_model() 
     let client = blocking_client();
     let wav_b64 = synthetic_wav_b64(16_000, 300);
 
-    // 未登记模型 -> 404 model_not_found, 0 外发 0 预扣
+    // 未登记模型 -> 404 model_not_found, 0 外发
     let bad = client
         .post(format!("{base}/debug/v1/asr/transcribe"))
         .header("Authorization", format!("Bearer {token}"))
@@ -303,10 +291,6 @@ fn asr_transcribe_validates_explicit_candidate_and_rejects_unregistered_model() 
     assert_eq!(bad.json::<Value>().unwrap()["error"], "model_not_found");
     assert_eq!(primary_hits.load(Ordering::SeqCst), 0);
     assert_eq!(alt_hits.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        builtin.read_debug_quota_snapshot_for_token(&token).reserved,
-        0
-    );
 
     // 显式指定已登记的候选模型 -> 200 并准确路由到 alt_url
     let ok = client
@@ -329,7 +313,6 @@ fn asr_transcribe_validates_explicit_candidate_and_rejects_unregistered_model() 
     assert_eq!(body["model_id"], "whisper-alt");
     assert_eq!(body["source"], "local_gateway");
     assert_eq!(body["http_status"], 200);
-    assert_eq!(body["quota"]["remaining"], 99);
     assert_eq!(primary_hits.load(Ordering::SeqCst), 0);
     assert_eq!(alt_hits.load(Ordering::SeqCst), 1);
 
@@ -464,7 +447,7 @@ fn asr_transcribe_matches_real_dialog_parity_handles_empty_text_and_never_retrie
     assert_eq!(empty_json["http_status"], 200);
     assert_eq!(empty_json["error"]["code"], "empty_transcript");
 
-    // 3. 上游 5xx 只外发预扣的 1 次，绝不自动重试
+    // 3. 上游 5xx 只外发1 次，绝不自动重试
     mode.store(2, Ordering::SeqCst);
     let hits_before = hits.load(Ordering::SeqCst);
     let err_res = client
@@ -483,8 +466,6 @@ fn asr_transcribe_matches_real_dialog_parity_handles_empty_text_and_never_retrie
         1,
         "上游 5xx 必须严格只发 1 次请求，禁止底层自动重试"
     );
-    assert_eq!(err_json["quota"]["reserved"], 3);
-    assert_eq!(err_json["quota"]["remaining"], 97);
     for result in [ok_json, empty_json, err_json] {
         assert_eq!(result["provider_name"], pid);
     }
@@ -493,7 +474,7 @@ fn asr_transcribe_matches_real_dialog_parity_handles_empty_text_and_never_retrie
 }
 
 #[test]
-fn asr_transcribe_enforces_quota_exhausted_and_streaming_single_attempt() {
+fn asr_transcribe_enforces_streaming_single_attempt() {
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
@@ -532,18 +513,6 @@ fn asr_transcribe_enforces_quota_exhausted_and_streaming_single_attempt() {
     let client = blocking_client();
     let wav_b64 = synthetic_wav_b64(16_000, 300);
 
-    // 预扣到只剩 1 次，先跑一次流式失败 -> 严格只建连 1 次、剩 0 次
-    let auth = builtin.current_debug_auth_grant_for_test();
-    assert_eq!(
-        builtin
-            .begin_debug_test_session(auth)
-            .unwrap()
-            .reserve_quota(99)
-            .unwrap()
-            .remaining,
-        1
-    );
-
     let ws_res = client
         .post(format!("{base}/debug/v1/asr/transcribe"))
         .header("Authorization", format!("Bearer {token}"))
@@ -554,29 +523,17 @@ fn asr_transcribe_enforces_quota_exhausted_and_streaming_single_attempt() {
     let ws_json: Value = ws_res.json().unwrap();
     assert_eq!(ws_json["ok"], false);
     assert_eq!(ws_json["http_status"], 503);
-    assert_eq!(ws_json["quota"]["remaining"], 0);
     assert_eq!(
         ws_hits.load(Ordering::SeqCst),
         1,
         "流式识别失败绝不允许二次建连重发或走备用"
     );
 
-    // 2. 剩余配额为 0 -> 429 quota_exhausted 且 0 外发
-    let over = client
-        .post(format!("{base}/debug/v1/asr/transcribe"))
-        .header("Authorization", format!("Bearer {token}"))
-        .json(&serde_json::json!({"audio_wav_base64": wav_b64, "accept_cost": true}))
-        .send()
-        .unwrap();
-    assert_eq!(over.status(), 429);
-    assert_eq!(over.json::<Value>().unwrap()["error"], "quota_exhausted");
-    assert_eq!(ws_hits.load(Ordering::SeqCst), 1, "配额耗尽必须 0 外发");
-
     builtin.shutdown();
 }
 
 #[test]
-fn asr_transcribe_aborts_on_config_changed_before_reserve_and_before_outbound() {
+fn asr_transcribe_aborts_on_config_changed_before_client_setup_and_before_outbound() {
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
@@ -603,13 +560,13 @@ fn asr_transcribe_aborts_on_config_changed_before_reserve_and_before_outbound() 
     let client = blocking_client();
     let wav_b64 = synthetic_wav_b64(16_000, 300);
 
-    // 场景 A：预扣前改绑定 -> 409 config_changed，0 预扣、0 外发
+    // 场景 A：构造客户端前改绑定 -> 409 config_changed，0 外发
     {
         let h = host.clone();
         let u = fake_url.clone();
         let fired = Arc::new(AtomicBool::new(false));
         *builtin.on_asr_debug_stage_for_test.lock().unwrap() = Some(Arc::new(move |stage| {
-            if stage == "before_reserve" && !fired.swap(true, Ordering::SeqCst) {
+            if stage == "before_client_setup" && !fired.swap(true, Ordering::SeqCst) {
                 super::super::registry_bridge::test_bind_quick_slot(
                     &h,
                     ModelSlotKind::VoiceAsr,
@@ -630,13 +587,9 @@ fn asr_transcribe_aborts_on_config_changed_before_reserve_and_before_outbound() 
         assert_eq!(res.status(), 409);
         assert_eq!(res.json::<Value>().unwrap()["error"], "config_changed");
         assert_eq!(hits.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            builtin.read_debug_quota_snapshot_for_token(&token).reserved,
-            0
-        );
     }
 
-    // 场景 B：预扣后紧贴外发前改绑定 -> 409 config_changed，0 外发
+    // 场景 B：紧贴外发前改绑定 -> 409 config_changed，0 外发
     {
         let h = host.clone();
         let u = fake_url.clone();
@@ -676,7 +629,7 @@ fn asr_transcribe_cancels_on_switch_off_and_rejects_old_token_after_reopen() {
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
     let builtin = init(Some(host.clone())).0.unwrap();
 
-    // 场景 A：旧令牌请求在预扣前遭遇关开关后重开（新令牌签发并重置配额）-> 旧令牌被拒、新令牌配额 0 消耗、0 外发
+    // 场景 A：旧令牌请求在构造客户端前遭遇关开关后重开（新令牌签发）-> 旧令牌被拒、0 外发
     let (fast_url, fast_hits) = spawn_fake_asr_http_server(|_, _| {
         (
             "200 OK".into(),
@@ -699,7 +652,7 @@ fn asr_transcribe_cancels_on_switch_off_and_rejects_old_token_after_reopen() {
     let reopened = Arc::new(AtomicBool::new(false));
     let reopened_bg = reopened.clone();
     *builtin.on_asr_debug_stage_for_test.lock().unwrap() = Some(Arc::new(move |stage| {
-        if stage == "before_reserve" && !reopened_bg.swap(true, Ordering::SeqCst) {
+        if stage == "before_client_setup" && !reopened_bg.swap(true, Ordering::SeqCst) {
             b_hook
                 .local_save(&serde_json::json!({"debug_text_inject_enabled": false}))
                 .unwrap();
@@ -720,20 +673,13 @@ fn asr_transcribe_cancels_on_switch_off_and_rejects_old_token_after_reopen() {
     assert_eq!(
         old_res.status(),
         401,
-        "重开开关后的旧令牌请求必须被拒（401），不能借新额度发网"
+        "重开开关后的旧令牌请求必须被拒（401），不得外发"
     );
     assert_eq!(fast_hits.load(Ordering::SeqCst), 0);
     let new_token = read_debug_token(temp.path());
     assert_ne!(new_token, old_token);
-    assert_eq!(
-        builtin
-            .read_debug_quota_snapshot_for_token(&new_token)
-            .reserved,
-        0,
-        "旧令牌请求不得消耗新令牌配额"
-    );
 
-    // 场景 A2：旧令牌在预扣后紧贴外发前遭遇关开关后重开 -> 仍被 401 拒绝且 0 外发、新令牌配额 0 消耗
+    // 场景 A2：旧令牌在紧贴外发前遭遇关开关后重开 -> 仍被 401 拒绝且 0 外发
     let st_a2 = builtin.status();
     let port_a2 = st_a2["debug_inject"]["port"].as_u64().unwrap() as u16;
     let tok_a2 = read_debug_token(temp.path());
@@ -767,12 +713,6 @@ fn asr_transcribe_cancels_on_switch_off_and_rejects_old_token_after_reopen() {
     );
     let tok_after_a2 = read_debug_token(temp.path());
     assert_ne!(tok_after_a2, tok_a2);
-    assert_eq!(
-        builtin
-            .read_debug_quota_snapshot_for_token(&tok_after_a2)
-            .reserved,
-        0
-    );
     *builtin.on_asr_debug_stage_for_test.lock().unwrap() = None;
 
     // 场景 B：请求正在等待慢上游期间关闭调试开关 -> 立即中止释放锁，不等慢上游超时
@@ -861,7 +801,7 @@ fn asr_transcribe_scrubs_errors_and_blocks_laser_busy_voice_turn_and_unbound() {
     let client = blocking_client();
     let wav_b64 = synthetic_wav_b64(16_000, 300);
 
-    // 1. 未绑定云端 voice_asr（即便本地开关开启）-> 409 slot_unbound, 0 外发 0 预扣
+    // 1. 未绑定云端 voice_asr（即便本地开关开启）-> 409 slot_unbound, 0 外发
     moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
         s.builtin_local.asr = true;
         Ok(())
@@ -875,10 +815,6 @@ fn asr_transcribe_scrubs_errors_and_blocks_laser_busy_voice_turn_and_unbound() {
         .unwrap();
     assert_eq!(unbound.status(), 409);
     assert_eq!(unbound.json::<Value>().unwrap()["error"], "slot_unbound");
-    assert_eq!(
-        builtin.read_debug_quota_snapshot_for_token(&token).reserved,
-        0
-    );
 
     // 绑定云端
     super::super::registry_bridge::test_bind_quick_slot(
@@ -891,7 +827,7 @@ fn asr_transcribe_scrubs_errors_and_blocks_laser_busy_voice_turn_and_unbound() {
         SlotExtras::default(),
     );
 
-    // 2. 激光忙碌或状态未知 -> 409 laser_job_active, 0 外发 0 预扣
+    // 2. 激光忙碌或状态未知 -> 409 laser_job_active, 0 外发
     for probe in [Some(true), None] {
         *builtin.laser_job_probe_override.lock().unwrap() = Some(probe);
         let res = client
@@ -905,7 +841,7 @@ fn asr_transcribe_scrubs_errors_and_blocks_laser_busy_voice_turn_and_unbound() {
     }
     *builtin.laser_job_probe_override.lock().unwrap() = None;
 
-    // 3. 真实对话进行中 -> 409 voice_turn_active, 0 外发 0 预扣
+    // 3. 真实对话进行中 -> 409 voice_turn_active, 0 外发
     builtin
         .active_voice_turn_for_test
         .store(true, Ordering::SeqCst);
@@ -925,10 +861,6 @@ fn asr_transcribe_scrubs_errors_and_blocks_laser_busy_voice_turn_and_unbound() {
         .store(false, Ordering::SeqCst);
 
     assert_eq!(hits.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        builtin.read_debug_quota_snapshot_for_token(&token).reserved,
-        0
-    );
 
     // 4. 错误文字脱敏：不泄露密钥、URL 或含中文空格的本机路径
     let err_res = client
@@ -1143,7 +1075,6 @@ fn asr_transcribe_streaming_ws_success_returns_null_http_status_and_single_conne
     assert_eq!(body["protocol"], "deepgram");
     assert_eq!(body["parity"]["language"], "zh-CN");
     assert_eq!(ws_hits.load(Ordering::SeqCst), 1);
-    assert_eq!(body["quota"]["remaining"], 99);
 
     // 额外验证来源判定逻辑：非回环云端协议为 "cloud"，LocalGateway 或回环为 "local_gateway"
     assert_eq!(

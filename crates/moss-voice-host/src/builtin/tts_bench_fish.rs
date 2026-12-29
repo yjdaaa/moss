@@ -4,7 +4,7 @@
 //! 安全门禁：
 //! - 仅在当前 `voice_tts` 槽绑定为 `ProviderProtocolFamily::FishAudio` 且未开启 Colab 时允许临时覆盖；
 //! - 仅允许白名单型号与档位，拒绝给 `s3-pro-free` 传入 `low`；
-//! - 始终按付费路径校验 `accept_cost: true` 并预扣 1 次 24h 调试配额，绝不修改 `settings.json` 或数据库。
+//! - 始终按付费路径校验 `accept_cost: true` ，绝不修改 `settings.json` 或数据库。
 
 use std::sync::Arc;
 
@@ -70,7 +70,7 @@ pub(super) fn parse_fish_bench_model_id(
 }
 
 /// 构造调试横评用的云端合成客户端，返回 `(tts, label, kind, voice, speed, is_free)`。
-/// 其中 `is_free` 仅在明确免费协议（`EdgeTts`）时为 `true`，其余（含 Fish 临时覆盖）均按付费校验并预扣配额。
+/// 其中 `is_free` 仅在明确免费协议（`EdgeTts`）时为 `true`，其余（含 Fish 临时覆盖）均按付费校验。
 pub(super) fn build_cloud_tts_for_bench(
     builtin: &BuiltinVoice,
     settings: &moss_voice::settings::VoiceSettings,
