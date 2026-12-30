@@ -102,7 +102,9 @@ function findReadyProviderAndModel(slotId, providers, catalog, accepts) {
 
 export function useVoiceSchemes({ builtin, onApplied, downloadModel }) {
   const { status, busy, refresh, setStatus, setBusy } = builtin;
-  const { snapshot, catalog, refresh: refreshRegistry, applyMutationResult } = useAiRegistry({ autoLoad: true });
+  const { snapshot, catalog, error, forbidden, refresh: refreshRegistry, applyMutationResult } = useAiRegistry({ autoLoad: true });
+  // 账本还没读到时“没有供应商”只是还不知道，不能据此说缺密钥
+  const registryPending = !snapshot && !error && !forbidden;
   const models = useMemo(() => (Array.isArray(status?.local?.models) ? status.local.models : []), [status?.local?.models]);
   const localSettings = status?.local?.settings || {};
   const bindings = status?.registry_bindings || {};
@@ -441,6 +443,7 @@ export function useVoiceSchemes({ builtin, onApplied, downloadModel }) {
   return {
     quickBatch,
     quickBusyId,
+    registryPending,
     quickGuide,
     setQuickGuide,
     quickFeedback,

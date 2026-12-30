@@ -69,6 +69,20 @@ await scenario("快捷方案：要绑的模型在保存后又被别处改掉，�
   assert.equal(await feedbackOk(page), false);
 });
 
+let releaseLedger;
+await scenario("快捷方案：供应商账本还没读到时不能点，读到后一次套用成功", (state) => {
+  withoutEdge(state);
+  releaseLedger = gate(state, "registryGet");
+}, async ({ page }) => {
+  assert.equal(await quickApply(page).isDisabled(), true, "还不知道有没有供应商，不能误报缺密钥");
+  assert.equal(await quickApply(page).innerText(), "读取配置…");
+  releaseLedger();
+  await quickApply(page).click();
+  await quickFeedback(page).waitFor();
+  assert.equal(await feedbackOk(page), true);
+  assert.equal(await page.locator("#voice-scheme-quick-guide").count(), 0);
+});
+
 // ── 新建供应商：密钥只属于填它时的地址 ──────────────────────────
 
 const connect = async (scope, vendor) => {

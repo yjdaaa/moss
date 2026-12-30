@@ -36,11 +36,13 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
             ? "下载中…"
             : isBusy
               ? "使用中…"
-              : info.missingSlots.length > 0
-                ? "补配置并使用"
-                : info.missingLocal.length > 0
-                  ? `下载 ${formatBytes(info.missingBytes)}`
-                  : "套用方案";
+              : schemes.registryPending
+                ? "读取配置…"
+                : info.missingSlots.length > 0
+                  ? "补配置并使用"
+                  : info.missingLocal.length > 0
+                    ? `下载 ${formatBytes(info.missingBytes)}`
+                    : "套用方案";
           return (
             <div
               key={preset.id}
@@ -64,7 +66,7 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
                     size="sm"
                     icon={info.missingLocal.length > 0 && info.missingSlots.length === 0 ? <Download size={12} aria-hidden="true" /> : null}
                     id={`voice-scheme-quick-apply-${preset.id}`}
-                    disabled={Boolean(busy || schemes.quickBusyId || isDownloading)}
+                    disabled={Boolean(busy || schemes.quickBusyId || isDownloading || schemes.registryPending)}
                     onClick={() => void schemes.commitQuickPreset(preset, false)}
                   >
                     {btnLabel}
