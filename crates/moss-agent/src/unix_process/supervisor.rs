@@ -504,6 +504,16 @@ enum WaitOutcome {
     ParentDied,
 }
 
+fn wait_for_supervisor_event(kq: libc::c_int, out: &mut libc::kevent) -> libc::c_int {
+    // XNU 先发 NOTE_EXIT 再标记 SZOMB，单次通知被消费后 waitpid(WNOHANG)
+    // 仍可能返回 0。定期回到 waitpid，期间 fd 9 的 EOF 仍可立即唤醒看守。
+    let timeout = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 100_000_000,
+    };
+    unsafe { libc::kevent(kq, ptr::null(), 0, out, 1, &timeout) }
+}
+
 fn wait_cli_or_parent_eof(cli_pid: libc::pid_t) -> WaitOutcome {
     let kq = unsafe { libc::kqueue() };
     if kq >= 0 {
@@ -543,7 +553,7 @@ fn wait_cli_or_parent_eof(cli_pid: libc::pid_t) -> WaitOutcome {
                 return WaitOutcome::CliExited(0);
             }
             let mut out: libc::kevent = unsafe { std::mem::zeroed() };
-            let n = unsafe { libc::kevent(kq, ptr::null(), 0, &mut out, 1, ptr::null()) };
+            let n = wait_for_supervisor_event(kq, &mut out);
             if n < 0 {
                 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                     continue;
@@ -668,6 +678,17 @@ pub(super) fn run_supervisor_core() -> libc::c_int {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consumed_exit_event_allows_waitpid_recheck_without_another_event() {
+        // 用空队列重现一次性退出通知已被取走、父端仍保持连接的状态。
+        let kq = unsafe { libc::kqueue() };
+        assert!(kq >= 0, "{}", io::Error::last_os_error());
+        let mut event = unsafe { std::mem::zeroed() };
+        let n = wait_for_supervisor_event(kq, &mut event);
+        unsafe { libc::close(kq) };
+        assert_eq!(n, 0);
+    }
 
     fn info(pid: libc::pid_t, ppid: libc::pid_t, pgid: libc::pid_t, sec: i64) -> ProcInfo {
         ProcInfo {

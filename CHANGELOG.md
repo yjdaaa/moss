@@ -4,11 +4,18 @@
 
 ## [Unreleased]
 
+### 修复 macOS 本机 Agent 已退出却被判超时
+
+- **现象**：macOS 上命令已结束，看守偶尔仍等到任务超时，正常退出和非零退出都可能丢失结果。
+- **根因与修复**：系统可能在退出码可读前发出一次性退出通知。看守每次等待事件最多 100 ms，再复查退出状态，保留父端断开唤醒、原任务时限和审批规则。
+- **验证**：Windows 的 `cargo test -p moss-agent` 通过 39 项、忽略 2 项。新增 1 项 macOS 空事件队列回归测试，与退出码、信号及进程回收矩阵一同在 GitHub Actions 验证。
+- **关联**：`crates/moss-agent/src/unix_process/supervisor.rs` 的 `wait_cli_or_parent_eof`、`wait_for_supervisor_event`。
+
 ### CI 按平台共享 Rust 测试归档，桌面构建跨次复用增量数据
 
 - **现象**：Windows 和 macOS 的 5 个测试分片分别编译工作区，命中第三方依赖缓存后仍重复编译项目代码。
 - **根因与修复**：每个平台各编译一份 nextest 归档，分片还原桌面程序路径后按原哈希规则运行。主分支桌面测试与 Windows CI Release 按 Cargo 清单复用增量数据，避免每次改源码都写入约 3.6 GB 缓存，正式发布仍独立构建。
-- **验证**：分片和缓存契约覆盖归档路径、清单复用与发布隔离。首轮 23/24 后修复 macOS 看守测试的解压路径，跨提交实测 Windows Release 编译从 470 秒降至 80 秒，未触发正式发布。
+- **验证**：修复 macOS 看守测试解压路径并调整缓存键后，GitHub Actions 52697158049 全部 24 项通过，Windows 与 macOS 分片分别运行 3050 和 3096 项。Windows CI Release 编译从 470 秒降至 84 秒，未触发正式发布。
 - **关联**：`.github/workflows/ci.yml`、`.github/workflows/rust-tests.yml`、`scripts/tests/release-gates.test.mjs`。
 
 ### 为 CI 的 nextest 分片启用 `--no-fail-fast` 并解耦慢首帧抓拍测试的上游抖动
