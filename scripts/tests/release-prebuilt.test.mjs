@@ -196,7 +196,8 @@ function signRelease(t, { sidecar = false, env = {}, prepare = () => {} } = {}) 
   };
   const tools = (version) => join(root, "sdk/build-tools", version);
   tool(join(bin, "keytool"), '[[ "$KEY_PASSWORD" == right ]] || exit 1\nprintf "%s" "$FAKE_CERT" > "${@: -1}"');
-  tool(join(bin, "cargo-tauri"), 'echo sig > "${@: -1}.sig"');
+  tool(join(bin, "cargo-tauri"), 'echo "updates-step sees keystore=[${KEYSTORE_B64:-}]" >> "$CALLS"\necho sig | base64 > "${@: -1}.sig"');
+  tool(join(bin, "minisign"), 'printf "timestamp:1\\tfile:x\\tversion:%s\\n" "$FAKE_SIGNED_VERSION"');
   tool(join(tools("36.0.0"), "zipalign"), '[[ "$1" == -c ]] || cp "${@: -2:1}" "${@: -1}"');
   tool(join(tools("36.0.0"), "apksigner"), [
     'if [[ "$1" == sign ]]; then while [[ "$1" != --out ]]; do shift; done; { echo signed; cat "$3"; } > "$2"; exit; fi',
@@ -206,16 +207,21 @@ function signRelease(t, { sidecar = false, env = {}, prepare = () => {} } = {}) 
   // 37 改了输出格式，必须仍用固定的 36.0.0
   tool(join(tools("37.0.0"), "apksigner"), "exit 9");
   prepare(root);
-  const result = spawnSync("bash", [join(ROOT, "scripts/sign-release-assets.sh"), dist, VERSION, String(sidecar)], {
-    encoding: "utf8",
-    env: {
-      PATH: `${bin}${delimiter}${process.env.PATH}`, TMPDIR: root, CALLS: log,
+  const common = { PATH: `${bin}${delimiter}${process.env.PATH}`, TMPDIR: root, CALLS: log };
+  const stepEnv = {
+    android: {
       ANDROID_HOME: join(root, "sdk"), ANDROID_RELEASE_BUILD_TOOLS: "36.0.0",
       KEYSTORE_B64: Buffer.from("keystore").toString("base64"), KEY_ALIAS: "moss", KEY_PASSWORD: "right",
-      TAURI_SIGNING_PRIVATE_KEY: "updater-key", FAKE_CERT: CERT, FAKE_VERIFY_EXIT: "0",
-      FAKE_SIGNERS: `Signer #1 certificate SHA-256 digest: ${CERT_SHA.toUpperCase()}`, ...env,
+      FAKE_CERT: CERT, FAKE_VERIFY_EXIT: "0", FAKE_SIGNERS: `Signer #1 certificate SHA-256 digest: ${CERT_SHA.toUpperCase()}`,
     },
+    updates: { TAURI_SIGNING_PRIVATE_KEY: "updater-key", FAKE_SIGNED_VERSION: VERSION },
+  };
+  // 与工作流一样分两个进程，各自只有自己的密钥
+  const step = (mode, ...args) => spawnSync("bash", [join(ROOT, "scripts/sign-release-assets.sh"), mode, dist, VERSION, ...args], {
+    encoding: "utf8", env: { ...common, ...stepEnv[mode], ...env },
   });
+  let result = step("android");
+  if (result.status === 0) result = step("updates", String(sidecar), join(ROOT, "apps/desktop/src-tauri/updater-pubkey.txt"));
   return {
     ...result, dist, files: readdirSync(dist).sort(),
     calls: existsSync(log) ? readFileSync(log, "utf8") : "",
@@ -231,9 +237,10 @@ test("签名：先对齐再签 APK，再给更新包签名，未签名 APK 和�
     "MOSS_1.2.3_windows_x64_portable.exe", "MOSS_1.2.3_x64-lite-setup.exe", "MOSS_1.2.3_x64-lite-setup.exe.sig",
   ]);
   assert.match(readFileSync(join(done.dist, "MOSS_1.2.3_android_aarch64.apk"), "utf8"), /^signed\nbytes of/);
-  assert.deepEqual(done.calls.trim().split("\n").map((line) => line.split(" ").slice(0, 2).join(" ")), [
+  assert.equal(done.calls.match(/updates-step sees keystore=\[\]/g).length, 2);
+  assert.deepEqual(done.calls.trim().split("\n").filter((line) => !line.startsWith("updates-step")).map((line) => line.split(" ").slice(0, 2).join(" ")), [
     "keytool -exportcert", "zipalign -P", "zipalign -c", "apksigner sign", "apksigner verify",
-    "cargo-tauri signer", "cargo-tauri signer",
+    "cargo-tauri signer", "minisign -V", "cargo-tauri signer", "minisign -V",
   ]);
   assert.equal(done.calls.match(/signer sign --app-version 1\.2\.3 /g).length, 2);
   assert.doesNotMatch(done.calls + done.stdout + done.stderr, /right|updater-key/, "密码与私钥不得出现在命令行或日志");
@@ -274,6 +281,57 @@ test("签名：缺密钥、密码错误、证书不符、多个签名者或缺�
   }
 });
 
+const hasTool = (name) => !spawnSync(name, ["-h"]).error;
+const REAL_SIGNING = { skip: !(hasTool("cargo-tauri") && hasTool("minisign")) && "未安装 cargo-tauri 或 minisign" };
+
+test("更新签名真实验证：配对密钥通过；另一把有效私钥、版本不符、签后被改都停止", REAL_SIGNING, (t) => {
+  const dir = tempDir(t);
+  const key = (name) => {
+    const made = spawnSync("cargo-tauri", ["signer", "generate", "-w", join(dir, name), "-p", "throwaway"], { env: { ...process.env, CI: "true" }, encoding: "utf8" });
+    assert.equal(made.status, 0, made.stderr);
+    writeFileSync(join(dir, `${name}.txt`), `# 注释\n\n${readFileSync(join(dir, `${name}.pub`), "utf8").trim()}\n`);
+    return readFileSync(join(dir, name), "utf8").trim();
+  };
+  const [ours, foreign] = [key("ours"), key("foreign")];
+  const real = spawnSync("bash", ["-c", "command -v cargo-tauri"], { encoding: "utf8" }).stdout.trim();
+  const sign = (secret, wrapper) => {
+    const dist = makeDist(t, true);
+    writeFileSync(join(dist, "MOSS_1.2.3_android_aarch64.apk"), "signed apk");
+    const bin = tempDir(t);
+    if (wrapper) writeFileSync(join(bin, "cargo-tauri"), `#!/usr/bin/env bash\nset -e\nREAL=${JSON.stringify(real)}\n${wrapper}\n`, { mode: 0o755 });
+    return spawnSync("bash", [join(ROOT, "scripts/sign-release-assets.sh"), "updates", dist, VERSION, "true", join(dir, "ours.txt")], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, TAURI_SIGNING_PRIVATE_KEY: secret, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "throwaway" },
+    });
+  };
+  const good = sign(ours);
+  assert.equal(good.status, 0, good.stderr);
+  const cases = [
+    [sign(foreign), /does not verify with the update public key/],
+    [sign(ours, '"$REAL" signer sign --app-version 1.2.2 "${@: -1}"'), /bound to version '1\.2\.2', expected '1\.2\.3'/],
+    [sign(ours, '"$REAL" signer sign "${@: -1}"'), /bound to version '<missing>'/],
+    [sign(ours, '"$REAL" "$@"\necho x >> "${@: -1}"'), /does not verify with the update public key/],
+  ];
+  for (const [failed, reason] of cases) {
+    assert.equal(failed.status, 1, String(reason));
+    assert.match(failed.stderr, reason);
+  }
+});
+
+test("标签源码的版本与标签不一致时在编译前停止，并指明手动入口", (t) => {
+  const root = tempDir(t);
+  const conf = join(root, "apps/desktop/src-tauri/tauri.conf.json");
+  mkdirSync(dirname(conf), { recursive: true });
+  writeFileSync(conf, JSON.stringify({ version: "0.3.7" }));
+  const check = (version) => spawnSync(process.execPath, [join(ROOT, "scripts/release-prebuilt.mjs"), "check-version", "--root", root, "--version", version], { encoding: "utf8" });
+  assert.equal(check("0.3.7").status, 0);
+  const old = check("0.3.11");
+  assert.equal(old.status, 1);
+  assert.match(old.stderr, /标签版本 0\.3\.11 与该提交 tauri\.conf\.json 的版本 0\.3\.7 不一致[\s\S]*release-macos\.yml/);
+  const prepare = readRepo(".github/workflows/release.yml").split("\n  build:\n")[0];
+  assert.ok(prepare.indexOf("release-prebuilt.mjs check-version") < prepare.indexOf("release-prebuilt.mjs find"));
+});
+
 test("预打包与共用构建不读密钥、只有只读权限；签名密钥只交给标签流程的签名步骤", () => {
   const prebuild = readRepo(".github/workflows/prebuild-release.yml");
   const build = readRepo(".github/workflows/build-release.yml");
@@ -293,23 +351,26 @@ test("预打包与共用构建不读密钥、只有只读权限；签名密钥�
   assert.equal(release.match(/: write/g).length, 1, "只有发布任务能写 Release");
   assert.doesNotMatch(release, /secrets: *inherit/);
   const publish = release.split("\n  publish:\n")[1];
-  const signStep = publish.split("- name: Sign Android APK & in-app update packages\n")[1].split("\n      - name:")[0];
-  assert.equal(publish.match(/secrets\./g).length, 5);
-  assert.equal(signStep.match(/secrets\./g).length, 5);
+  const steps = publish.split("\n      - ").filter((step) => step.includes("secrets."));
+  assert.deepEqual(steps.map((step) => [step.split("\n")[0], step.match(/secrets\.\w+/g)]), [
+    ["name: Sign Android APK", ["secrets.ANDROID_KEYSTORE_BASE64", "secrets.ANDROID_KEY_ALIAS", "secrets.ANDROID_KEY_PASSWORD"]],
+    ["name: Sign & verify in-app update packages", ["secrets.TAURI_SIGNING_PRIVATE_KEY", "secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD"]],
+  ]);
+  for (const step of steps) assert.doesNotMatch(step, /sdkmanager|apt-get|uses:/, "拿到密钥的步骤不安装任何东西");
   // 准备阶段只取“是否配置”的布尔值
   assert.match(release.split("\n  build:\n")[0], /CONFIGURED: \$\{\{ secrets\.ANDROID_KEYSTORE_BASE64 != '' && secrets\.ANDROID_KEY_ALIAS != '' && secrets\.ANDROID_KEY_PASSWORD != '' \}\}/);
 });
 
-test("发布顺序固定为核验、签名、清单、发布；重复发布同一标签排队执行并覆盖资产", () => {
+test("发布顺序固定为核验产物、核对标签、签名、清单、发布；同一标签不并行发布", () => {
   const release = readRepo(".github/workflows/release.yml");
-  const order = ["release-prebuilt.mjs verify", "sign-release-assets.sh dist", "# BEGIN LATEST_JSON_GENERATOR", "sha256sum *", "gh release view"]
+  const order = ["release-prebuilt.mjs verify", "publish-release.mjs check-tag", "sign-release-assets.sh android", "sign-release-assets.sh updates",
+    "# BEGIN LATEST_JSON_GENERATOR", "sha256sum *", "publish-release.mjs publish"]
     .map((text) => release.indexOf(text));
   assert.ok(order.every((at, i) => at > (order[i - 1] ?? 0)), String(order));
   assert.match(release, /concurrency:\n {2}group: release-\$\{\{ inputs\.tag \|\| github\.ref_name \}\}\n {2}cancel-in-progress: false/);
   assert.match(release, /if: needs\.prepare\.outputs\.prebuilt_run_id == ''/);
   assert.match(release, /needs\.prepare\.result == 'success' &&\s+\(needs\.build\.result == 'success' \|\|\s+\(needs\.build\.result == 'skipped' && needs\.prepare\.outputs\.prebuilt_run_id != ''\)\)/);
   assert.equal(release.split("run-id: ${{ needs.prepare.outputs.prebuilt_run_id || github.run_id }}").length - 1, 2);
-  assert.match(release, /gh release upload "\$TAG" "\$\{ASSETS\[@\]\}" --clobber/);
 });
 
 test("纯文档推送不打包，更新记录例外，其余与 CI 的文档判断一致", () => {

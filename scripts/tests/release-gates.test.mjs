@@ -426,7 +426,8 @@ test("[#21/#22] 打包脚本、许可审计与 Android 正式签名门禁全部 
   assert.match(buildYml, /if \[\[ "\$SIDECAR_READY" == "true" \]\]; then\n[^\n]*\n\s*COPYFILE_DISABLE=1 tar -czf [^\n]*\.app\.tar\.gz"/);
   assert.equal(buildYml.match(/\.app\.tar\.gz/g).length, 1);
   assert.doesNotMatch(macosSh + sidecarPs1, /TAURI_SIGNING_PRIVATE_KEY|createUpdaterArtifacts/);
-  assert.match(releaseYml, /if \[\[ "\$SIDECAR_READY" == "true" && -f "dist\/MOSS_\$\{VERSION\}_macos_universal\.app\.tar\.gz" \]\]/);
+  // 资产取舍、标签核对与 latest 规则由 publish-release.test.mjs 执行真实脚本验证
+  assert.match(releaseYml, /publish-release\.mjs publish [^#]*--sidecar-ready "\$SIDECAR_READY"\s+--dir dist --notes release-notes\.md/);
 
   const androidAppGradle = readRepo("apps/desktop/src-tauri/gen/android/app/build.gradle.kts");
   assert.match(androidAppGradle, /MOSS_REQUIRE_ANDROID_RELEASE_SIGNING/);
@@ -736,13 +737,6 @@ test("release.yml 的发布说明生成器对超长 CHANGELOG 自动按行截断
   assert.match(
     archivedHugeRes.stdout,
     /完整更新记录见 \[docs\/changelog\/0\.3\.md\]\(https:\/\/github\.com\/yjdaaa\/moss\/blob\/v0\.3\.12\/docs\/changelog\/0\.3\.md\)/,
-  );
-
-  // 已存在 Release 重跑覆盖上传资产时，必须同步更新正文 release-notes.md（含最新 SHA-256 校验表）
-  assert.match(
-    releaseYml,
-    /if gh release view "\$TAG" >\/dev\/null 2>&1; then\s+gh release upload "\$TAG" "\$\{ASSETS\[@\]\}" --clobber\s+gh release edit "\$TAG" --notes-file release-notes\.md/,
-    "重跑覆盖已有 Release 资产后须同步更新发布说明正文",
   );
 });
 

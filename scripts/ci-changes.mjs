@@ -18,7 +18,7 @@ const RUST_TEST_MODULE_RE = /^crates\/(?:laser-api|laser-mcp|moss-home|moss-lan-
 const FRONTEND_UNIT_RE = /^frontend\/tests\/[^/]+\.test\.mjs$/;
 const RUST_RE = /^(?:crates\/|apps\/|scripts\/test_e2e\.mjs$)/;
 const ANDROID_EXCLUDE_RE = /^apps\/moss-voice-local\//;
-const SCRIPTS_UNIT_ONLY_RE = /^scripts\/(?:check-[^/]+\.mjs$|tests\/|verify\.mjs$|find-code|file-size-|frontend-layers-allowlist\.json$|archive-changelog\.mjs$|release-tag\.ps1$|release-prebuilt\.mjs$|sign-release-assets\.sh$|bump-version\.mjs$|build-macos-installer\.sh$|build-windows-installer\.ps1$|quick-update-desktop\.|clean-build-cache\.|worktree-setup\.mjs$|voice-helper\/)/;
+const SCRIPTS_UNIT_ONLY_RE = /^scripts\/(?:check-[^/]+\.mjs$|tests\/|verify\.mjs$|find-code|file-size-|frontend-layers-allowlist\.json$|archive-changelog\.mjs$|release-tag\.ps1$|release-prebuilt\.mjs$|publish-release\.mjs$|sign-release-assets\.sh$|bump-version\.mjs$|build-macos-installer\.sh$|build-windows-installer\.ps1$|quick-update-desktop\.|clean-build-cache\.|worktree-setup\.mjs$|voice-helper\/)/;
 
 const ALL_TRUE = Object.freeze({
   browser: true,

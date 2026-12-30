@@ -19,6 +19,7 @@ on:
 permissions:
   contents: read
 
+# 同一标签不并行发布。等待中的那次会被后来的触发替换，结果相同。
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
@@ -84,6 +85,11 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts
 
+      - name: Require the tagged source to carry the tag version
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: node release-tools/scripts/release-prebuilt.mjs check-version --root . --version "$VERSION"
+
       - name: Evaluate native-license release gate for voice sidecar
         id: license_gate
         run: |
@@ -143,6 +149,7 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       COMMIT: ${{ needs.prepare.outputs.commit }}
       SIDECAR_READY: ${{ needs.prepare.outputs.sidecar_release_ready }}
+      ANDROID_RELEASE_BUILD_TOOLS: '36.0.0'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -186,20 +193,32 @@ jobs:
         with:
           tool: tauri-cli
 
-      - name: Sign Android APK & in-app update packages
-        env:
-          ANDROID_RELEASE_BUILD_TOOLS: '36.0.0'
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          # 应用内更新签名私钥，未配置时不生成更新签名，只发普通安装包
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Install Android build tools & minisign
         run: |
           SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMGR" --licenses > /dev/null || true
           "$SDKMGR" --install "build-tools;$ANDROID_RELEASE_BUILD_TOOLS"
-          bash release-tools/scripts/sign-release-assets.sh dist "$VERSION" "$SIDECAR_READY"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq minisign
+
+      - name: Check the remote tag before signing
+        run: node release-tools/scripts/publish-release.mjs check-tag --tag "$TAG" --commit "$COMMIT"
+
+      - name: Sign Android APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: bash release-tools/scripts/sign-release-assets.sh android dist "$VERSION"
+
+      - name: Sign & verify in-app update packages
+        env:
+          # 应用内更新签名私钥，未配置时不生成更新签名，只发普通安装包
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: >-
+          bash release-tools/scripts/sign-release-assets.sh updates dist "$VERSION" "$SIDECAR_READY"
+          apps/desktop/src-tauri/updater-pubkey.txt
 
       - name: Generate in-app update manifest (latest.json)
         run: |
@@ -343,44 +362,7 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          if [[ "$SIDECAR_READY" == "true" ]]; then
-            MAC_LABEL="macOS 通用版安装包 (Apple Silicon + Intel，含离线语音)"
-          else
-            MAC_LABEL="macOS 通用版安装包 (Apple Silicon + Intel，不含离线语音)"
-          fi
-          ASSETS=(
-            "dist/MOSS_${VERSION}_x64-lite-setup.exe#Windows 轻量版安装包"
-            "dist/MOSS_${VERSION}_windows_x64_portable.exe#Windows 单文件免安装便携版 (x64)"
-            "dist/MOSS_${VERSION}_macos_universal.dmg#${MAC_LABEL}"
-            "dist/MOSS_${VERSION}_android_aarch64.apk#Android 手机端安装包 (arm64)"
-            "dist/SHA256SUMS.txt#SHA-256 校验清单"
-          )
-          if [[ "$SIDECAR_READY" == "true" ]]; then
-            ASSETS+=(
-              "dist/MOSS_${VERSION}_x64-offline-voice-setup.exe#Windows 完整版安装包（含离线语音辅助程序）"
-              "dist/moss-voice-local-${VERSION}-gpl-source.zip#离线语音辅助程序对应源码与许可清单 (GPLv3)"
-            )
-          fi
-          if [[ "$SIDECAR_READY" == "true" && -f "dist/MOSS_${VERSION}_macos_universal.app.tar.gz" ]]; then
-            ASSETS+=(
-              "dist/MOSS_${VERSION}_macos_universal.app.tar.gz#macOS 应用内更新包（由 MOSS 自动下载，无需手动安装）"
-            )
-          fi
-          if [[ -f dist/latest.json ]]; then
-            ASSETS+=(
-              "dist/latest.json#应用内更新清单"
-            )
-          fi
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${ASSETS[@]}" --clobber
-            gh release edit "$TAG" --notes-file release-notes.md
-          else
-            gh release create "$TAG" "${ASSETS[@]}" \
-              --verify-tag \
-              --title "MOSS $TAG" \
-              --notes-file release-notes.md \
-              --latest
-          fi
+        run: >-
+          node release-tools/scripts/publish-release.mjs publish --repo "$GITHUB_REPOSITORY"
+          --tag "$TAG" --version "$VERSION" --commit "$COMMIT" --sidecar-ready "$SIDECAR_READY"
+          --dir dist --notes release-notes.md

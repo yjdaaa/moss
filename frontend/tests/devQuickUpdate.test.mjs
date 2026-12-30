@@ -161,7 +161,8 @@ test("Magpie-style cloud parallel release workflow and slimmed sidecar script st
   assert.match(releaseYml, /desktop_packages\["darwin-aarch64"\]/);
   assert.match(buildYml, /-Dorg\.gradle\.daemon=false/);
   assert.match(buildYml, /MOSS_RELEASE_VERSION:/);
-  assert.match(releaseYml, /MOSS_\$\{VERSION\}_windows_x64_portable\.exe/);
+  assert.match(buildYml, /MOSS_\$\{env:VERSION\}_windows_x64_portable\.exe/);
+  assert.match(readRepoText("scripts/publish-release.mjs"), /MOSS_\$\{version\}_windows_x64_portable\.exe/);
   assert.doesNotMatch(releaseYml, /keytool -genkeypair/, "release.yml must require fixed Android signing keystore");
 
   const androidGradle = readRepoText("apps/desktop/src-tauri/gen/android/build.gradle.kts");

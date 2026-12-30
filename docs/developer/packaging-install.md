@@ -237,13 +237,16 @@
 ```mermaid
 flowchart LR
   A[推送 main] --> B[prebuild-release.yml<br/>未签名包 + SHA-256 清单]
-  T[推送 v* 标签] --> F{同一提交、同一版本的<br/>预打包已成功且未过期？}
+  T[推送 v* 标签] --> P{源码版本等于标签版本？}
+  P -->|否| X[报错停止]
+  P -->|是| F{同一提交、同一版本的<br/>预打包已成功且未过期？}
   B -.保留 14 天.-> F
   F -->|是| V[核对清单与 SHA-256]
   F -->|否| C[从源码完整编译]
   C --> V
-  V -->|一致| S[签名并发布]
-  V -->|不符| X[报错停止]
+  V -->|一致| S[核对远端标签<br/>签名并验签]
+  V -->|不符| X
+  S --> R[再次核对标签<br/>同步 Release 资产]
 ```
 
 1. **发版步骤（`scripts/release-tag.ps1`）**：版本号编进程序，预打包后不能改名，因此版本以 `tauri.conf.json` 为准，标签必须与它一致。
@@ -251,9 +254,17 @@ flowchart LR
    2. 运行 `powershell -File scripts/release-tag.ps1`。它推送分支并检查该提交的预打包，未就绪时说明原因并停下，不打标签。等预打包完成后再运行一次即可。急着发版可加 `-AllowSourceBuild`，由标签流程从源码编译（约 30 分钟）。`-DryRun` 只查看状态。
    3. 发布完成后立刻运行 `powershell -File scripts/release-tag.ps1 -BumpNext`（默认补丁号加 1，可加 `-Version X.Y.0`），检查后提交并推送到 main。它调用 `scripts/bump-version.mjs` 更新版本文件和两份 `Cargo.lock`。漏做这一步时，下次打标签会因标签已存在而报错。
    - **预打包（`prebuild-release.yml`）**：每次推送 main 触发。正在跑的不取消，排队的只保留最新一个，被顶掉的提交没有产物，需要时可在 Actions 里重跑那次记录。纯文档改动不触发，`CHANGELOG.md` 与 `docs/changelog/` 例外，因为发版前最后一个提交常常只改它们。不读取任何 secrets，权限只有 `contents: read`。
-   - **复用条件（`scripts/release-prebuilt.mjs find`）**：同仓库、指定工作流、main 的 push 事件、结论 success、提交等于标签提交、版本等于标签、所需产物齐全且未过期。任一项不满足就调用同一份 `build-release.yml` 从源码编译。查询接口报错时停止，重跑发布任务即可。
+   - **复用条件（`scripts/release-prebuilt.mjs find`）**：同仓库、指定工作流、main 的 push 事件、结论 success、提交等于标签提交、预打包版本等于标签、所需产物齐全且未过期。任一项不满足就调用同一份 `build-release.yml` 从源码编译。查询接口报错时停止，重跑发布任务即可。
    - **核验（`release-prebuilt.mjs verify`）**：两条路径都核对提交、版本、许可门禁结论、文件集合与 SHA-256，不符就停止，不会自动改为重新编译。查明原因后，在 Actions 里删除异常的那次预打包，再重跑发布流程的全部任务，就会从源码编译。
-   - 重复发布同一标签会排队执行，覆盖已有 Release 的资产与说明。手动重发旧标签时，发布工具取自当前 main，源码取自标签。
+   - **标签与提交绑定（`scripts/publish-release.mjs check-tag`）**：签名前、改动 Release 前和公开新 Release 前，都用 `git ls-remote` 读远端标签并解到提交，与正在发布的提交不同就停止。
+   - **更新签名验证（`scripts/sign-release-assets.sh updates`）**：签完立刻用 `minisign` 和该提交内置的 `updater-pubkey.txt` 验证每个更新包，并核对签名里绑定的版本，规则与客户端 `app_update.rs` 相同。用错私钥时停止发布，不会发出客户端拒收的更新。Android 签名与更新签名分两个步骤，各自只拿到自己的密钥。
+   - **同步 Release（`publish-release.mjs publish`）**：
+     - 新 Release 先建草稿，资产齐全并核对后才公开。中途失败留下的草稿，重跑时接着用。
+     - 重发时，远端资产会变得与本次清单完全相同，不再产出的离线语音包、源码包、更新包和 `latest.json` 会删除。遇到本流程不认识的文件名，报错且不改动任何东西，由人处理。
+     - `latest.json` 最先删、最后传。重发期间或中途失败时，客户端暂时查不到更新清单，不会拿到对不上的文件，重跑即可恢复。
+     - 只有版本高于当前 latest 才标为 latest，重发已有 Release 不改变它的 latest 状态。GitHub 明确回答 404 才当作不存在，其他错误停止。
+   - **重发旧标签**：发布工具取自当前 main，源码取自标签。标签与 `tauri.conf.json` 版本不一致时停止，`v0.3.1`～`v0.3.11` 都属于这种情况。它们的 macOS DMG 可用 `release-macos.yml` 补打，该流程会改写并核对内部版本。Windows 与 Android 没有手动入口。
+   - 同一标签不会并行发布。连续触发时，等待中的那次会被后一次替换，结果相同。
 2. **云端单次前端构建 + 并行编译（`.github/workflows/build-release.yml`，预打包与标签回退共用）**：
    - 主分支每次推送独立排队，避免待执行的增量检查被替换。PR 按累计差异检查，允许取消旧运行。CI 的 `frontend-build` 产出共享资源，`frontend-checks` 将静态检查、lint 与脚本单测放在一组，前端单测另分两组并行，三组均须成功。全量运行共 25 项，含 8 个浏览器分片。分片使用自带 Chromium、字体和系统库的 Playwright 官方镜像。升级 Playwright 时同步更新 `ci.yml` 的镜像版本，与 `frontend/package-lock.json` 一致。
    - Android Debug 与 Release 冒烟构建在独立运行器上并行，两个任务都必须成功。仅上传 Debug APK，Release 仍检查无签名配置及非空未签名 APK。两者分开缓存 Rust 依赖，Release 与正式发布共用 `android-aarch64`。Gradle 缓存键只取 Gradle 脚本、配置和 wrapper，Rust 版本变化不再重复保存 Gradle 缓存。

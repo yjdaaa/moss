@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 预打包产物的查找、清单与核验（发布流程见 docs/developer/packaging-install.md §7）。
 //   version                                   从 tauri.conf.json 读取预打包版本
+//   check-version --root --version            标签源码的版本必须等于标签版本
 //   find     --repo --commit --version [--sidecar-ready]        查找可直接发布的预打包
 //   manifest --dir --out --commit --version [--sidecar-ready]   为未签名产物写清单
 //   verify   --dir --manifest --commit --version [--sidecar-ready]
@@ -140,6 +141,15 @@ export async function verifyManifest({ dir, manifest, commit, version, sidecarRe
   }
 }
 
+export function assertTagVersion(root, version) {
+  const actual = readProjectVersion(root);
+  if (actual === version) return;
+  throw new Error(
+    `标签版本 ${version} 与该提交 tauri.conf.json 的版本 ${actual} 不一致，继续构建会得到内部版本错误的安装包，已停止。` +
+    "旧标签补 macOS DMG 请用手动工作流 release-macos.yml（它会改写并核对内部版本）；Windows 与 Android 没有对应的手动入口。",
+  );
+}
+
 export function readProjectVersion(root = REPO_ROOT) {
   const { version } = JSON.parse(readFileSync(join(root, "apps/desktop/src-tauri/tauri.conf.json"), "utf8"));
   if (!VERSION_RE.test(version)) throw new Error(`tauri.conf.json 的版本号无效：${version}`);
@@ -156,11 +166,15 @@ async function main() {
     allowPositionals: true,
     options: {
       repo: { type: "string" }, commit: { type: "string" }, version: { type: "string" },
-      dir: { type: "string" }, out: { type: "string" }, manifest: { type: "string" },
+      dir: { type: "string" }, root: { type: "string" }, out: { type: "string" }, manifest: { type: "string" },
       "sidecar-ready": { type: "string", default: "false" },
     },
   });
   if (command === "version") return output("version", readProjectVersion());
+  if (command === "check-version") {
+    if (!values.root || !values.version) throw new Error("缺少参数 --root 或 --version");
+    return assertTagVersion(values.root, values.version);
+  }
 
   const need = { find: ["repo"], manifest: ["dir", "out"], verify: ["dir", "manifest"] }[command];
   if (!need) throw new Error(`未知命令：${command ?? "（空）"}`);

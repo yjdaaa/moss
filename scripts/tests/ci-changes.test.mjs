@@ -89,7 +89,7 @@ test("后端与桌面 Rust 改动触发三端 Rust/E2E/Android，纯辅助程序
 test("仅改静态检查或打包脚本时只跑始终执行的前端构建和检查", () => {
   assert.deepEqual(
     classifyChangedFiles(["scripts/check-file-size.mjs", "scripts/tests/release-gates.test.mjs", "scripts/build-macos-installer.sh",
-      "scripts/release-prebuilt.mjs", "scripts/sign-release-assets.sh", "scripts/bump-version.mjs"]),
+      "scripts/release-prebuilt.mjs", "scripts/publish-release.mjs", "scripts/sign-release-assets.sh", "scripts/bump-version.mjs"]),
     { browser: false, rust: false, windows_e2e: false, android: false, docs_only: false },
   );
 });
