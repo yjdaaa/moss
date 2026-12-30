@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 清理没有任何调用的 Rust 与前端代码
+
+- **现象**：多个 crate 留有 41 项只有定义、没有调用的公开函数和常量，前端另有 3 处，编译器和 lint 都不提示。
+- **根因与修复**：`pub` 项不报 `dead_code`。逐项核对引用和历史后删除，并清掉连带失去用途的函数、导入与测试断言；文件大小基线同步收紧。默认值、契约、安全门禁与运行行为不变。
+- **验证**：改动 crate 2450 个测试与 clippy 通过，前端 967 项单测和全部浏览器测试通过；Windows / Android 分支待 CI。
+- **关联**：`laser-*`、`moss-ai-protocol`、`moss-voice*`、`moss-xiaozhi-*`、`materialPayloads.js`、`scripts/file-size-baseline.json`。
+
 ### 后台打包改为等全量 CI 通过后再开始
 
 - **现象**：推送后打包与全量 CI 同时占用 macOS 机器，测试分片要排队；CI 变红的提交也照样打包。
