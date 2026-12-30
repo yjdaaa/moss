@@ -2664,7 +2664,7 @@ fn emergency_stop_prefers_raw_abort_recovers_poisoned_lock_and_bounds_lock_wait(
             ready.send(()).unwrap();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
             while !probe_bg.is_cancelled() && std::time::Instant::now() < deadline {
-                std::thread::yield_now();
+                std::hint::spin_loop();
             }
             // 刻意保留：确保主线程首次 try_lock 撞锁后再放锁，真实命中重试分支（远低于 50ms 预算）
             std::thread::sleep(std::time::Duration::from_millis(5));

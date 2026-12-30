@@ -139,6 +139,29 @@ fn sync_probe_started(device: &mut Device) {
     }
 }
 
+/// 思考中发送一段真实续说（人声 + 尾静音）：先发人声并等判停线程确认切回拾音态，再发尾静音收尾，
+/// 避免 0ms 内把人声与尾静音一次性灌入套接字、在判停线程回报前触发 `track_quiet` 提前消费一次 `FakeAsr`。
+fn send_thinking_follow_up(
+    server: &VoiceServer,
+    device: &mut Device,
+    version: u32,
+    voice_ms: u32,
+    silence_ms: u32,
+) {
+    send_audio(device, version, &uplink(&tone(UP, 300.0, voice_ms, 8000.0)));
+    wait_until(
+        "判停模型确认思考中人声并切回拾音态",
+        || {
+            server
+                .status()
+                .sessions
+                .first()
+                .is_some_and(|s| s.state == "listening")
+        },
+    );
+    send_audio(device, version, &uplink(&silence(UP, silence_ms)));
+}
+
 /// 思考中传来一阵敲击声：能量检测会当成“接着说”，判停模型不认——照常回答，不放弃、不重新识别。
 #[test]
 fn a_bang_while_thinking_does_not_throw_away_the_answer_when_the_model_vad_hears_no_speech() {
@@ -190,9 +213,7 @@ fn speaking_on_while_thinking_still_merges_when_the_model_vad_confirms_speech() 
     first.extend(silence(UP, 700));
     send_audio(&mut device, 1, &uplink(&first));
     assert_eq!(read_json(&mut device)["text"], "帮我把功率");
-    let mut second = tone(UP, 300.0, 600, 8000.0);
-    second.extend(silence(UP, 700));
-    send_audio(&mut device, 1, &uplink(&second));
+    send_thinking_follow_up(&server, &mut device, 1, 600, 700);
     assert_eq!(
         texts(&collect_items(&mut device)),
         vec![
@@ -832,13 +853,20 @@ fn n230_follow_up_caps_after_three_merges_even_with_barge_in_enabled() {
     let mut seg = tone(UP, 300.0, 600, 8000.0);
     seg.extend(silence(UP, 700));
     // 初始 1 段 + 连续 3 次思考中接着说合并（共 4 段语音）
-    for expected in [
+    for (idx, expected) in [
         "第一段",
         "第一段第二段",
         "第一段第二段第三段",
         "第一段第二段第三段第四段",
-    ] {
-        send_audio(&mut device, 1, &uplink(&seg));
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if idx == 0 {
+            send_audio(&mut device, 1, &uplink(&seg));
+        } else {
+            send_thinking_follow_up(&server, &mut device, 1, 600, 700);
+        }
         assert_eq!(read_json(&mut device)["text"], expected);
     }
     // 已合并 3 次封顶：此时思考中再传来人声不得再作废第 4 轮（仅走 stop_watch 检查是不是“停”）
@@ -862,7 +890,7 @@ fn n230_follow_up_caps_after_three_merges_even_with_barge_in_enabled() {
     );
     send_audio(&mut device, 1, &uplink(&seg));
     assert_eq!(read_json(&mut device)["text"], "下一轮第一段");
-    send_audio(&mut device, 1, &uplink(&seg));
+    send_thinking_follow_up(&server, &mut device, 1, 600, 700);
     assert_eq!(read_json(&mut device)["text"], "下一轮第一段加第二段");
     assert_eq!(
         texts(&collect_items(&mut device)),
@@ -1035,7 +1063,7 @@ fn n230_follow_up_cap_restores_barge_in_when_speaking_and_resets_next_turn() {
     );
     send_audio(&mut device, 1, &uplink(&seg));
     assert_eq!(next_json(&mut device)["text"], "第三轮前半句");
-    send_audio(&mut device, 1, &uplink(&seg));
+    send_thinking_follow_up(&server, &mut device, 1, 600, 700);
     assert_eq!(next_json(&mut device)["text"], "第三轮前半句加上后半句");
     assert_eq!(
         texts(&collect_items(&mut device)),
