@@ -1,6 +1,7 @@
 name: Prebuild release packages
 
-# main 每次推送后提前编好三端未签名安装包。打 v* 标签时，release.yml 只复用提交与版本都相同的结果。
+# main 每次推送后，等同一提交的全量 CI 通过，再提前编好三端未签名安装包：不与 CI 抢 macOS 机器，也不给没通过的代码打包。
+# 打 v* 标签时，release.yml 只复用提交与版本都相同的结果。
 # 不读取任何 secrets，不签名，不发布。
 on:
   push:
@@ -21,17 +22,16 @@ on:
 permissions:
   contents: read
 
-# 正在跑的不取消，排队的只留最新一个，否则推送频繁时永远打不完包。
-concurrency:
-  group: prebuild-release
-  cancel-in-progress: false
-
 jobs:
   version:
-    name: 0. Resolve Version
+    name: 0. Wait for CI & Resolve Version
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      passed: ${{ steps.ci.outputs.passed }}
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
@@ -39,9 +39,20 @@ jobs:
           persist-credentials: false
       - id: version
         run: node scripts/release-prebuilt.mjs version
+      - id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-prebuilt.mjs wait-ci --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA"
+      - if: steps.ci.outputs.passed != 'true'
+        run: echo "::notice::全量 CI 没有通过，本次不打包。CI 重跑通过后，请重跑本工作流的全部任务。"
 
   build:
     needs: version
+    if: needs.version.outputs.passed == 'true'
+    # 正在打包的不取消，排队的只留最新一个，否则推送频繁时永远打不完包。
+    concurrency:
+      group: prebuild-release
+      cancel-in-progress: false
     uses: ./.github/workflows/build-release.yml
     with:
       commit: ${{ github.sha }}

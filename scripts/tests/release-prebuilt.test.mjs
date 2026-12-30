@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { isNextVersion, planBump } from "../bump-version.mjs";
 import { classifyChangedFiles } from "../ci-changes.mjs";
 import {
-  ciProblems, createManifest, expectedFiles, findPrebuilt, manifestArtifactName, readProjectVersion, verifyManifest,
+  ciProblems, createManifest, expectedFiles, findPrebuilt, manifestArtifactName, readProjectVersion, verifyManifest, waitForCi,
 } from "../release-prebuilt.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -127,6 +127,22 @@ test("发版门禁：同一提交在 main 上的全量 CI 成功才放行，接�
   const gate = prepare.split("\n      - ").find((step) => step.includes("release-prebuilt.mjs check-ci"));
   assert.match(gate, /if: github\.event_name == 'push'\n/);
   assert.doesNotMatch(gate, /continue-on-error|\|\|/);
+});
+
+test("预打包先等全量 CI：通过才打包，失败不打，没记录或接口故障继续等，始终无结论则报错", async () => {
+  const wait = (answers) => {
+    let at = 0;
+    return waitForCi({ repo: REPO, commit: COMMIT }, async () => {
+      const answer = answers[at++];
+      if (answer instanceof Error) throw answer;
+      return { workflow_runs: answer };
+    }, { attempts: answers.length, pause: async () => {} });
+  };
+  const pending = [ciRun({ status: "in_progress", conclusion: null })];
+  assert.equal(await wait([[], pending, new Error("HTTP 502"), [ciRun()]]), true);
+  assert.equal(await wait([pending, [ciRun({ conclusion: "failure" })]]), false);
+  assert.equal(await wait([[ciRun({ conclusion: "cancelled" })]]), false);
+  await assert.rejects(wait([[], pending]), /等不到全量 CI 的结论：仍在运行/);
 });
 
 test("版本不符、产物过期、缺少某个平台的包都回退到从源码编译", async () => {
@@ -367,14 +383,20 @@ test("预打包与共用构建不读密钥、只有只读权限；签名密钥�
   const build = readRepo(".github/workflows/build-release.yml");
   const release = readRepo(".github/workflows/release.yml");
   for (const yaml of [prebuild, build]) {
-    assert.doesNotMatch(yaml, /secrets\.|secrets: *inherit|github\.token|: write|SIGNING|gh release|self-hosted|inc-v1-/);
+    assert.doesNotMatch(yaml, /secrets\.|secrets: *inherit|: write|SIGNING|gh release|self-hosted|inc-v1-/);
     assert.match(yaml, /\npermissions:\n {2}contents: read\n\n/);
   }
+  // 只读令牌仅供等待 CI 的任务查询运行记录，编译任务拿不到
+  assert.doesNotMatch(build, /github\.token/);
+  const [waiting, packaging] = prebuild.split("\n  build:\n");
+  assert.match(waiting, /permissions:\n {6}contents: read\n {6}actions: read\n/);
+  assert.doesNotMatch(packaging, /github\.token|permissions:/);
+  assert.match(packaging, /needs: version\n {4}if: needs\.version\.outputs\.passed == 'true'\n/);
   assert.match(build, /\non:\n {2}workflow_call:\n/);
   assert.doesNotMatch(build, /\n {2}(push|pull_request|workflow_dispatch):/);
   assert.match(prebuild, /\non:\n {2}push:\n {4}branches: \[main\]\n/);
   assert.doesNotMatch(prebuild, /pull_request|workflow_dispatch/);
-  assert.match(prebuild, /concurrency:\n {2}group: prebuild-release\n {2}cancel-in-progress: false\n/);
+  assert.match(packaging, /concurrency:\n {6}group: prebuild-release\n {6}cancel-in-progress: false\n/);
   for (const yaml of [prebuild, release]) assert.match(yaml, /uses: \.\/\.github\/workflows\/build-release\.yml\n/);
 
   assert.match(release, /\npermissions:\n {2}contents: read\n\n/);

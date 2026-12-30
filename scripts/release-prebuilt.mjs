@@ -3,6 +3,7 @@
 //   version                                   从 tauri.conf.json 读取预打包版本
 //   check-version --root --version            标签源码的版本必须等于标签版本
 //   check-ci --repo --commit                  该提交在 main 上的全量 CI 必须已通过（没通过退出码 3）
+//   wait-ci  --repo --commit                  等该提交的全量 CI 跑完，输出 passed=true|false（预打包开工前用）
 //   find     --repo --commit --version [--sidecar-ready]        查找可直接发布的预打包
 //   manifest --dir --out --commit --version [--sidecar-ready]   为未签名产物写清单
 //   verify   --dir --manifest --commit --version [--sidecar-ready]
@@ -12,6 +13,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, createReadStream, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -82,6 +84,27 @@ export async function ciProblems({ repo, commit }, getJson) {
   if (runs.length === 0) return ["该提交在 main 上没有全量 CI 记录"];
   const reasons = runs.map((run) => [run.id, rejectRun(run, { repo, commit, workflow: CI_WORKFLOW })]);
   return reasons.some(([, reason]) => !reason) ? [] : reasons.map(([id, reason]) => `运行 ${id}：${reason}`);
+}
+
+/**
+ * 等到同一提交的全量 CI 有结论，返回是否通过。CI 记录可能比预打包晚出现，所以没有记录也继续等。
+ * 要连续查询十几分钟，单次接口故障（超时、5xx）只记下来，下一次再查；一直没有结论则抛错。
+ */
+export async function waitForCi(target, getJson, { attempts = 100, pause = () => sleep(30_000) } = {}) {
+  let last = "";
+  for (let i = 0; i < attempts; i += 1) {
+    if (i > 0) await pause();
+    try {
+      const runs = await mainPushRuns(target, CI_WORKFLOW, getJson);
+      if (runs.some((run) => !rejectRun(run, { ...target, workflow: CI_WORKFLOW }))) return true;
+      if (runs.length > 0 && runs.every((run) => run.status === "completed")) return false;
+      last = runs.length > 0 ? "仍在运行" : "还没有记录";
+    } catch (error) {
+      last = error.message;
+      console.log(`[ci] ${last}`);
+    }
+  }
+  throw new Error(`等不到全量 CI 的结论：${last}`);
 }
 
 /** 查找可用的预打包；getJson(path) 由调用方提供，接口错误直接向外抛。 */
@@ -190,8 +213,9 @@ async function main() {
     return assertTagVersion(values.root, values.version);
   }
 
-  if (command === "check-ci") {
+  if (command === "check-ci" || command === "wait-ci") {
     if (!values.repo || !/^[0-9a-f]{40}$/.test(values.commit ?? "")) throw new Error("缺少参数 --repo 或有效的 --commit");
+    if (command === "wait-ci") return output("passed", await waitForCi(values, githubJson));
     const problems = await ciProblems(values, githubJson);
     for (const problem of problems) console.log(`[ci] ${problem}`);
     if (problems.length > 0) {
