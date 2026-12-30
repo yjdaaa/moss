@@ -372,12 +372,12 @@ mod tests {
         service.submit("d", "s", &vec![200; 32000], 16000);
         service.cancel().unwrap();
         assert!(service.begin("d", "s", "乙", permit.clone(), true).is_err());
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        wait_finished(&service).await;
         assert_eq!(service.status().collected, 0);
         service.begin("d", "s", "乙", permit.clone(), true).unwrap();
         service.submit("d", "s", &vec![200; 32000], 16000);
         permit.store(false, Ordering::Release);
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        wait_finished(&service).await;
         assert!(!service.status().active);
         assert_eq!(*backend.saved.lock().unwrap(), 0);
     }
