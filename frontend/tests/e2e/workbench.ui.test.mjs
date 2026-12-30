@@ -250,7 +250,7 @@ test("[UI-04] 首页写字: 实心扫描填充真实生效 + 先走边框二次�
       await page.locator('[data-testid="make-preview"][data-preview-state="updating"]').waitFor({ timeout: 5000 });
     };
     await page.getByTestId("make-row-more").click();
-    await page.getByText("走刀与填充细项", { exact: true }).click();
+    await page.getByRole("button", { name: /^走刀与填充细项/, expanded: false }).click();
     const cross = page.getByRole("switch", { name: "交叉排线" });
     const updated = page.waitForResponse((r) => r.url().endsWith("/api/text-task/generate"));
     await cross.click();
