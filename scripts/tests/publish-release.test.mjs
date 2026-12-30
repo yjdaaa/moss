@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { assertLocalAssets, compareVersions, knownAssets } from "../publish-release.mjs";
+import { assertLocalAssets, knownAssets, shouldBeLatest } from "../publish-release.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const SCRIPT = join(ROOT, "scripts/publish-release.mjs");
@@ -30,7 +30,12 @@ const file = process.env.FAKE_GH_STATE;
 const state = JSON.parse(fs.readFileSync(file, "utf8"));
 const args = process.argv.slice(2);
 const line = args.join(" ");
-const save = () => fs.writeFileSync(file, JSON.stringify(state));
+const save = () => {
+  // 记下公开过的内容，用来断言错误的包从未对外可见
+  for (const r of state.releases) if (!r.draft) for (const asset of r.assets) if (!state.publicSeen.includes(asset.content)) state.publicSeen.push(asset.content);
+  fs.writeFileSync(file, JSON.stringify(state));
+};
+const fallbackLatest = () => { state.latest = state.releases.filter((r) => !r.draft).at(-1)?.id ?? null; };
 const die = (message) => { save(); process.stderr.write("gh: " + message + "\n"); process.exit(1); };
 const reply = (value) => { save(); process.stdout.write(JSON.stringify(value)); process.exit(0); };
 state.log.push(line);
@@ -47,6 +52,7 @@ if (args[0] === "release" && args[1] === "upload") {
     release.assets.push({ id: ++state.nextId, name: path.basename(from), size: Buffer.byteLength(content), label, content });
   }
   if (state.moveTag) require("node:child_process").execFileSync("git", ["-C", state.moveTag.dir, "update-ref", state.moveTag.ref, state.moveTag.to]);
+  if (state.publishDuringUpload) { state.releases.push(state.publishDuringUpload); state.latest = state.publishDuringUpload.id; }
   reply(null);
 }
 if (args[0] !== "api") die("unsupported " + line);
@@ -64,9 +70,9 @@ if (method === "DELETE") {
 }
 if (method === "PATCH" && byId) {
   byId.draft = flag("draft") === "true";
-  byId.body = fs.readFileSync(flag("body").slice(1), "utf8");
+  if (flag("body")) byId.body = fs.readFileSync(flag("body").slice(1), "utf8");
   if (flag("make_latest") === "true") state.latest = byId.id;
-  else if (state.latest === byId.id) state.latest = null;
+  else if (state.latest === byId.id) fallbackLatest();
   reply(view(byId));
 }
 if (url.startsWith("?")) reply([state.releases.map(view)]);
@@ -76,15 +82,11 @@ if (!found) die("Not Found (HTTP 404)");
 reply(view(found));
 `;
 
-/** 替身清单记录每个文件的内容，用来判断远端清单是否与远端文件对得上。 */
-const manifestOf = (names, content) => JSON.stringify(Object.fromEntries(names.filter((name) => name !== "SHA256SUMS.txt").map((name) => [name, content(name)])));
-
 function release(id, tag, names, over = {}) {
-  const old = (name) => `old ${name}`;
   return {
     id, tag_name: tag, draft: false, body: "old notes", ...over,
     assets: names.map((name, i) => {
-      const content = name === "latest.json" ? manifestOf(names.filter((n) => n !== "latest.json"), old) : old(name);
+      const content = `old ${name}`;
       return { id: id * 100 + i, name, size: Buffer.byteLength(content), content };
     }),
   };
@@ -118,22 +120,22 @@ function setup(t, { files = [...BASE, "latest.json"], annotated = true, ...state
   git("push", "-q", "origin", "main", TAG);
 
   writeFileSync(join(root, "bin/gh"), FAKE_GH, { mode: 0o755 });
-  const fresh = (name) => `new ${name}`;
-  for (const name of files) {
-    writeFileSync(join(work, "dist", name), name === "latest.json" ? manifestOf(files.filter((n) => n !== "latest.json"), fresh) : fresh(name));
-  }
+  for (const name of files) writeFileSync(join(work, "dist", name), `new ${name}`);
   writeFileSync(join(work, "notes.md"), "new notes");
-  writeFileSync(env.FAKE_GH_STATE, JSON.stringify({ releases: [], latest: null, nextId: 9000, writes: 0, log: [], ...state }));
-  return { root, work, origin, commit, other, env, git, files, read: () => JSON.parse(readFileSync(env.FAKE_GH_STATE, "utf8")) };
+  writeFileSync(env.FAKE_GH_STATE, JSON.stringify({ releases: [], latest: null, nextId: 9000, writes: 0, log: [], publicSeen: [], ...state }));
+  const read = () => JSON.parse(readFileSync(env.FAKE_GH_STATE, "utf8"));
+  const patch = (over) => writeFileSync(env.FAKE_GH_STATE, JSON.stringify({ ...read(), ...over }));
+  return { root, work, origin, commit, other, env, git, files, read, patch };
 }
 
-function runPublish(ctx, { sidecar = false } = {}) {
-  return spawnSync(process.execPath, [SCRIPT, "publish", "--repo", REPO, "--tag", TAG, "--version", VERSION, "--commit", ctx.commit,
+function runPublish(ctx, { sidecar = false, version = VERSION } = {}) {
+  return spawnSync(process.execPath, [SCRIPT, "publish", "--repo", REPO, "--tag", `v${version}`, "--version", version, "--commit", ctx.commit,
     "--sidecar-ready", String(sidecar), "--dir", "dist", "--notes", "notes.md"], { cwd: ctx.work, env: ctx.env, encoding: "utf8" });
 }
 
 const current = (state) => state.releases.find((r) => r.tag_name === TAG);
 const names = (r) => r.assets.map((asset) => asset.name).sort();
+const newInPublic = (state) => state.publicSeen.filter((content) => content.startsWith("new "));
 const isWrite = (line) => /^release |-X /.test(line);
 
 test("新标签：附注标签解到提交后发布，资产齐全才公开，并成为 latest", POSIX_ONLY, (t) => {
@@ -170,15 +172,16 @@ test("远端标签被移动、删除或读不到时，签名前核对与发布�
   }
 });
 
-test("上传期间标签被移动：新 Release 停在草稿，不公开", POSIX_ONLY, (t) => {
-  const ctx = setup(t);
-  const state = ctx.read();
-  state.moveTag = { dir: ctx.origin, ref: `refs/tags/${TAG}`, to: ctx.other };
-  writeFileSync(ctx.env.FAKE_GH_STATE, JSON.stringify(state));
-  const stopped = runPublish(ctx);
-  assert.equal(stopped.status, 1);
-  assert.match(stopped.stderr, /正在发布的是/);
-  assert.equal(current(ctx.read()).draft, true);
+test("上传期间标签被移动：新建和重发都停在草稿，本次的包从未公开过", POSIX_ONLY, (t) => {
+  for (const state of [{}, { releases: [release(5, TAG, [...BASE, "latest.json"])], latest: 5 }]) {
+    const ctx = setup(t, state);
+    ctx.patch({ moveTag: { dir: ctx.origin, ref: `refs/tags/${TAG}`, to: ctx.other } });
+    const stopped = runPublish(ctx);
+    assert.equal(stopped.status, 1);
+    assert.match(stopped.stderr, /正在发布的是/);
+    assert.equal(current(ctx.read()).draft, true);
+    assert.deepEqual(newInPublic(ctx.read()), []);
+  }
 });
 
 test("重发：离线语音、对应源码、更新包和更新清单的旧资产按本次结果清掉", POSIX_ONLY, (t) => {
@@ -210,24 +213,30 @@ test("重发时远端有不认识的资产：报错点名，不删除也不改�
   assert.deepEqual(current(ctx.read()), before);
 });
 
-test("重发在任一写操作中断：公开的更新清单要么没有，要么与远端文件完全对应；重跑可收敛", POSIX_ONLY, (t) => {
+test("重发在任一步失败：转草稿前远端原样不动，之后停在草稿；重跑恢复公开与 latest", POSIX_ONLY, (t) => {
   const full = [...BASE, ...SIDECAR, "latest.json"];
-  let interrupted = 0;
-  for (let failAt = 1; ; failAt += 1) {
-    const ctx = setup(t, { releases: [release(5, TAG, full)], latest: 5, failAt });
+  const before = release(5, TAG, full);
+  const attempt = (failure) => {
+    const ctx = setup(t, { releases: [before], latest: 5, ...failure });
     const first = runPublish(ctx);
-    const remote = current(ctx.read());
-    const content = new Map(remote.assets.map((asset) => [asset.name, asset.content]));
-    for (const [name, expected] of Object.entries(JSON.parse(content.get("latest.json") ?? "{}"))) {
-      assert.equal(content.get(name), expected, `第 ${failAt} 个写操作失败后，清单指向的 ${name} 对不上`);
-    }
-    if (first.status === 0) break;
-    interrupted += 1;
-    assert.match(first.stderr, /HTTP 502/);
-    assert.equal(runPublish(ctx).status, 0);
-    assert.deepEqual(names(current(ctx.read())), [...ctx.files].sort());
+    if (first.status === 0) return { done: true };
+    const failed = ctx.read();
+    assert.deepEqual(newInPublic(failed), []);
+    ctx.patch({ fail: null, failAt: null });
+    const second = runPublish(ctx);
+    assert.equal(second.status, 0, second.stderr);
+    const state = ctx.read();
+    assert.equal(state.releases.length, 1);
+    assert.deepEqual([current(state).draft, state.latest, names(current(state))], [false, 5, [...ctx.files].sort()]);
+    return { release: current(failed) };
+  };
+  // 写操作依次是：转草稿、删除 3 个旧资产、上传、公开
+  assert.deepEqual(attempt({ failAt: 1 }).release, before);
+  for (let failAt = 2; failAt <= 6; failAt += 1) assert.equal(attempt({ failAt }).release.draft, true, `第 ${failAt} 个写操作`);
+  assert.equal(attempt({ failAt: 7 }).done, true);
+  for (const match of ["releases/5$", "releases/latest"]) {
+    assert.equal(attempt({ fail: { match, message: "Bad Gateway (HTTP 502)" } }).release.draft, true, match);
   }
-  assert.ok(interrupted >= 6, `应覆盖删除、上传与更新各步，实际 ${interrupted}`);
 });
 
 test("新发布中断后留下的草稿会接着用，不会再建一个；多个草稿交给人处理", POSIX_ONLY, (t) => {
@@ -246,7 +255,7 @@ test("新发布中断后留下的草稿会接着用，不会再建一个；多�
 
 test("查询 Release 只有 404 才新建，鉴权、限流、服务端和网络错误都停止", POSIX_ONLY, (t) => {
   for (const message of ["Bad credentials (HTTP 401)", "API rate limit exceeded (HTTP 403)", "Bad Gateway (HTTP 502)", "error connecting to api.github.com"]) {
-    for (const match of ["releases/tags/", "releases\\?per_page", "releases/latest"]) {
+    for (const match of ["releases/tags/", "releases\\?per_page"]) {
       const ctx = setup(t, { fail: { match, message } });
       const stopped = runPublish(ctx);
       assert.equal(stopped.status, 1, `${match} ${message}`);
@@ -256,12 +265,12 @@ test("查询 Release 只有 404 才新建，鉴权、限流、服务端和网络
   }
 });
 
-test("latest：补发旧版本不抢占，更新已有 Release 不改变原状态", POSIX_ONLY, (t) => {
+test("latest：补发或重发旧版本不抢占，重发最新版仍是 latest", POSIX_ONLY, (t) => {
   const cases = [
     ["补发比 latest 旧的版本", { releases: [release(1, "v1.10.0", ["a"])], latest: 1 }, 1],
     ["重发较旧的已有 Release", { releases: [release(1, "v1.10.0", ["a"]), release(5, TAG, BASE)], latest: 1 }, 1],
-    ["重发正是 latest 的 Release", { releases: [release(5, TAG, BASE)], latest: 5 }, 5],
-    ["人工把 latest 指向更旧版本后重发", { releases: [release(1, "v1.2.2", ["a"]), release(5, TAG, BASE)], latest: 1 }, 1],
+    ["重发当前最新版", { releases: [release(1, "v1.2.2", ["a"]), release(5, TAG, BASE)], latest: 5 }, 5],
+    ["重发唯一的版本", { releases: [release(5, TAG, BASE)], latest: 5 }, 5],
   ];
   for (const [label, state, latest] of cases) {
     const ctx = setup(t, state);
@@ -272,14 +281,43 @@ test("latest：补发旧版本不抢占，更新已有 Release 不改变原状�
   }
 });
 
-test("版本比较与本地待发布目录核对", () => {
-  const ordered = ["0.9.9", "1.0.0-rc.2", "1.0.0-rc.10", "1.0.0", "1.0.10", "1.2.0"];
-  for (let i = 1; i < ordered.length; i += 1) {
-    assert.ok(compareVersions(ordered[i], ordered[i - 1]) > 0, ordered[i]);
-    assert.ok(compareVersions(ordered[i - 1], ordered[i]) < 0, ordered[i]);
+test("latest：上传期间更新的版本先发布，后完成的旧版本不会抢回去", POSIX_ONLY, (t) => {
+  for (const state of [{ releases: [release(1, "v1.2.2", ["a"])], latest: 1 }, { releases: [release(5, TAG, BASE)], latest: 5 }]) {
+    const ctx = setup(t, { ...state, publishDuringUpload: release(8, "v1.3.0", ["b"]) });
+    const done = runPublish(ctx);
+    assert.equal(done.status, 0, done.stderr);
+    assert.equal(ctx.read().latest, 8);
+    assert.equal(current(ctx.read()).draft, false);
   }
-  assert.equal(compareVersions("1.0.0", "1.0.0"), 0);
-  assert.throws(() => compareVersions("1.0.0", "nightly"), /无法比较/);
+});
+
+test("latest 的标签名不是 vX.Y.Z 时报错并停在草稿", POSIX_ONLY, (t) => {
+  const ctx = setup(t, { releases: [release(1, "nightly", ["a"])], latest: 1 });
+  const stopped = runPublish(ctx);
+  assert.equal(stopped.status, 1);
+  assert.match(stopped.stderr, /当前 latest 的标签 nightly 不是 vX\.Y\.Z/);
+  assert.deepEqual([current(ctx.read()).draft, ctx.read().latest], [true, 1]);
+});
+
+test("预发布版本能发布，但不标为 latest", POSIX_ONLY, (t) => {
+  for (const state of [{}, { releases: [release(1, "v1.2.2", ["a"])], latest: 1 }]) {
+    const version = "1.3.0-rc.1";
+    const ctx = setup(t, { files: BASE.map((name) => name.replace(VERSION, version)), ...state });
+    ctx.git("push", "-q", "origin", `${ctx.commit}:refs/tags/v${version}`);
+    const done = runPublish(ctx, { version });
+    assert.equal(done.status, 0, done.stderr);
+    assert.equal(ctx.read().latest, state.latest ?? null);
+    assert.equal(ctx.read().releases.at(-1).draft, false);
+  }
+});
+
+test("版本比较与本地待发布目录核对", () => {
+  for (const [version, latest, expected] of [
+    ["1.2.3", undefined, true], ["1.2.3", "v1.2.2", true], ["1.10.0", "v1.9.9", true], ["2.0.0", "v1.99.99", true],
+    ["1.2.3", "v1.2.3", false], ["1.9.9", "v1.10.0", false], ["1.2.3", "v2.0.0", false],
+    ["2.0.0-rc.1", "v1.0.0", false], ["2.0.0-rc.1", undefined, false], ["2.0.0.1", "v1.0.0", false],
+  ]) assert.equal(shouldBeLatest(version, latest), expected, `${version} ${latest}`);
+  assert.throws(() => shouldBeLatest("1.0.0", "v1.0.0-rc.1"), /不是 vX\.Y\.Z/);
 
   assert.equal(knownAssets(VERSION, true).size, 9);
   assertLocalAssets(BASE, VERSION, false);

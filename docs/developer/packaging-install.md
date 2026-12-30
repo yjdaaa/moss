@@ -256,13 +256,12 @@ flowchart LR
    - **预打包（`prebuild-release.yml`）**：每次推送 main 触发。正在跑的不取消，排队的只保留最新一个，被顶掉的提交没有产物，需要时可在 Actions 里重跑那次记录。纯文档改动不触发，`CHANGELOG.md` 与 `docs/changelog/` 例外，因为发版前最后一个提交常常只改它们。不读取任何 secrets，权限只有 `contents: read`。
    - **复用条件（`scripts/release-prebuilt.mjs find`）**：同仓库、指定工作流、main 的 push 事件、结论 success、提交等于标签提交、预打包版本等于标签、所需产物齐全且未过期。任一项不满足就调用同一份 `build-release.yml` 从源码编译。查询接口报错时停止，重跑发布任务即可。
    - **核验（`release-prebuilt.mjs verify`）**：两条路径都核对提交、版本、许可门禁结论、文件集合与 SHA-256，不符就停止，不会自动改为重新编译。查明原因后，在 Actions 里删除异常的那次预打包，再重跑发布流程的全部任务，就会从源码编译。
-   - **标签与提交绑定（`scripts/publish-release.mjs check-tag`）**：签名前、改动 Release 前和公开新 Release 前，都用 `git ls-remote` 读远端标签并解到提交，与正在发布的提交不同就停止。
+   - **标签与提交绑定（`scripts/publish-release.mjs check-tag`）**：签名前、改动 Release 前和公开前，都用 `git ls-remote` 读远端标签并解到提交，与正在发布的提交不同就停止。
    - **更新签名验证（`scripts/sign-release-assets.sh updates`）**：签完立刻用 `minisign` 和该提交内置的 `updater-pubkey.txt` 验证每个更新包，并核对签名里绑定的版本，规则与客户端 `app_update.rs` 相同。用错私钥时停止发布，不会发出客户端拒收的更新。Android 签名与更新签名分两个步骤，各自只拿到自己的密钥。
    - **同步 Release（`publish-release.mjs publish`）**：
-     - 新 Release 先建草稿，资产齐全并核对后才公开。中途失败留下的草稿，重跑时接着用。
+     - 资产只在草稿状态下改动，齐全并核对后才公开。新 Release 先建草稿，已公开的先转回草稿。因此**重发已公开的版本时，它会暂时隐藏、不能下载，应用内也查不到这个版本的更新**。中途失败会一直保持隐藏，直到重跑成功，重跑时接着用同一个草稿。
      - 重发时，远端资产会变得与本次清单完全相同，不再产出的离线语音包、源码包、更新包和 `latest.json` 会删除。遇到本流程不认识的文件名，报错且不改动任何东西，由人处理。
-     - `latest.json` 最先删、最后传。重发期间或中途失败时，客户端暂时查不到更新清单，不会拿到对不上的文件，重跑即可恢复。
-     - 只有版本高于当前 latest 才标为 latest，重发已有 Release 不改变它的 latest 状态。GitHub 明确回答 404 才当作不存在，其他错误停止。
+     - 公开前才读取当前 latest，只有 `X.Y.Z` 正式版且严格高于它才标为 latest，新建与重发规则相同，预发布版一律不标。当前 latest 的标签不是 `vX.Y.Z` 时报错，Release 停在草稿。GitHub 明确回答 404 才当作不存在，其他错误停止。
    - **重发旧标签**：发布工具取自当前 main，源码取自标签。标签与 `tauri.conf.json` 版本不一致时停止，`v0.3.1`～`v0.3.11` 都属于这种情况。它们的 macOS DMG 可用 `release-macos.yml` 补打，该流程会改写并核对内部版本。Windows 与 Android 没有手动入口。
    - 同一标签不会并行发布。连续触发时，等待中的那次会被后一次替换，结果相同。
 2. **云端单次前端构建 + 并行编译（`.github/workflows/build-release.yml`，预打包与标签回退共用）**：

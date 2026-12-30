@@ -38,17 +38,16 @@ export function assertLocalAssets(names, version, sidecarReady) {
   }
 }
 
-/** a 比 b 新时为正。预发布版低于同号正式版。 */
-export function compareVersions(a, b) {
-  const parse = (version) => {
-    const match = /^(\d+)\.(\d+)\.(\d+)(?:[.-](.+))?$/.exec(version);
-    if (!match) throw new Error(`无法比较版本号：${version}`);
-    return { core: match.slice(1, 4).map(Number), pre: match[4] };
-  };
-  const [x, y] = [parse(a), parse(b)];
-  for (let i = 0; i < 3; i += 1) if (x.core[i] !== y.core[i]) return x.core[i] - y.core[i];
-  if (!x.pre || !y.pre) return Number(!x.pre) - Number(!y.pre);
-  return x.pre.localeCompare(y.pre, "en", { numeric: true });
+/** 只有 X.Y.Z 正式版且严格高于当前 latest（或还没有 latest）才标为 latest。 */
+export function shouldBeLatest(version, latestTag) {
+  const parse = (text) => /^(\d+)\.(\d+)\.(\d+)$/.exec(text)?.slice(1).map(Number);
+  const mine = parse(version);
+  if (!mine) return false;
+  if (latestTag === undefined) return true;
+  const theirs = parse(latestTag.replace(/^v/, ""));
+  if (!theirs) throw new Error(`当前 latest 的标签 ${latestTag} 不是 vX.Y.Z，无法判断新旧，请人工处理后重跑`);
+  const i = mine.findIndex((part, index) => part !== theirs[index]);
+  return i >= 0 && mine[i] > theirs[i];
 }
 
 function run(command, args) {
@@ -97,34 +96,29 @@ export function publish({ repo, tag, version, commit, sidecarReady, dir, notes }
   if (unknown.length) {
     throw new Error(`Release ${tag} 上有本流程不认识的资产：${unknown.join("、")}。未做任何改动，请人工处理后重跑`);
   }
-  const latest = api(`repos/${repo}/releases/latest`, [], { missingOk: true });
-  // 新版本只有高于当前 latest 才标记；已发布过的保持原状
-  const makeLatest = !found || found.draft
-    ? !latest || compareVersions(version, latest.tag_name.replace(/^v/, "")) > 0
-    : latest?.id === found.id;
 
-  // 新 Release 先建草稿，资产齐全后才公开
-  const release = found ?? api(`repos/${repo}/releases`, [
+  // 资产只在草稿状态下改动：新 Release 先建草稿，已公开的先转回草稿。中途失败就停在草稿，重跑接着用
+  const releases = `repos/${repo}/releases`;
+  const release = found ?? api(releases, [
     "-X", "POST", "-f", `tag_name=${tag}`, "-f", `target_commitish=${commit}`, "-f", `name=MOSS ${tag}`, "-F", "draft=true",
   ]);
-  const upload = (names) => {
-    const result = run("gh", ["release", "upload", tag, "--repo", repo, "--clobber", ...names.map((name) => `${join(dir, name)}#${labels.get(name)}`)]);
-    if (result.status !== 0) throw new Error(`上传资产失败：${result.stderr.trim()}`);
-  };
-  // 更新清单最先删、最后传：中途失败时客户端只会查不到更新，不会拿到指向旧文件或已删文件的清单
-  const stale = release.assets.filter((asset) => asset.name === LATEST_JSON || !files.includes(asset.name))
-    .sort((a, b) => Number(b.name === LATEST_JSON) - Number(a.name === LATEST_JSON));
-  for (const asset of stale) api(`repos/${repo}/releases/assets/${asset.id}`, ["-X", "DELETE"]);
-  upload(files.filter((name) => name !== LATEST_JSON));
-  if (files.includes(LATEST_JSON)) upload([LATEST_JSON]);
+  if (!release.draft) api(`${releases}/${release.id}`, ["-X", "PATCH", "-F", "draft=true"]);
+
+  for (const asset of release.assets.filter(({ name }) => !files.includes(name))) {
+    api(`${releases}/assets/${asset.id}`, ["-X", "DELETE"]);
+  }
+  const upload = run("gh", ["release", "upload", tag, "--repo", repo, "--clobber", ...files.map((name) => `${join(dir, name)}#${labels.get(name)}`)]);
+  if (upload.status !== 0) throw new Error(`上传资产失败：${upload.stderr.trim()}`);
 
   const summary = (list) => JSON.stringify(list.map(({ name, size }) => `${name} (${size})`).sort());
-  const actual = summary(api(`repos/${repo}/releases/${release.id}`).assets);
+  const actual = summary(api(`${releases}/${release.id}`).assets);
   const expected = summary(files.map((name) => ({ name, size: statSync(join(dir, name)).size })));
   if (actual !== expected) throw new Error(`Release 资产与本次清单不符：应为 ${expected}，实际 ${actual}`);
 
   assertRemoteTag(tag, commit);
-  api(`repos/${repo}/releases/${release.id}`, [
+  // 公开前才读 latest：上传期间可能有更新的版本先发布
+  const makeLatest = shouldBeLatest(version, api(`${releases}/latest`, [], { missingOk: true })?.tag_name);
+  api(`${releases}/${release.id}`, [
     "-X", "PATCH", "-f", `name=MOSS ${tag}`, "-F", `body=@${notes}`, "-F", "draft=false", "-f", `make_latest=${makeLatest}`,
   ]);
   console.log(`[release] ${tag} 已发布，latest=${makeLatest}`);
