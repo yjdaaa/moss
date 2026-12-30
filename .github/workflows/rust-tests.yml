@@ -1,0 +1,95 @@
+name: Rust workspace tests
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        required: true
+        type: string
+      shards:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    runs-on: ${{ inputs.platform }}-latest
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Set Windows linker
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '"CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld.exe" >> $env:GITHUB_ENV'
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - uses: dtolnay/rust-toolchain@stable
+        id: toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust
+          shared-key: ${{ inputs.platform }}-test
+          save-if: 'false'
+          workspaces: |
+            . -> target
+            apps/moss-voice-local -> target
+      - name: Cache workspace incremental data
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+        uses: actions/cache@v4
+        with:
+          path: target/debug/incremental
+          key: inc-v1-${{ runner.os }}-${{ runner.arch }}-debug-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**', 'apps/**/src/**', 'apps/**/Cargo.toml', 'frontend/dist/**') }}
+          restore-keys: |
+            inc-v1-${{ runner.os }}-${{ runner.arch }}-debug-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}-
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - name: Build workspace test archive
+        env:
+          CARGO_INCREMENTAL: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && '1' || '0' }}
+        run: cargo nextest archive --workspace --archive-file tests.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nextest-${{ inputs.platform }}
+          path: tests.tar.zst
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  test:
+    needs: archive
+    runs-on: ${{ inputs.platform }}-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: ${{ runner.os == 'macOS' && 'nextest,tauri-cli' || 'nextest' }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: nextest-${{ inputs.platform }}
+          path: ${{ runner.temp }}
+      - name: Run archived workspace tests
+        run: >-
+          node scripts/github-annotations.mjs --rust cargo nextest run
+          --archive-file "${{ runner.temp }}/tests.tar.zst"
+          --workspace-remap "${{ github.workspace }}"
+          --partition hash:${{ matrix.shard }}/${{ strategy.job-total }}
+          --no-fail-fast --status-level=fail --final-status-level=slow

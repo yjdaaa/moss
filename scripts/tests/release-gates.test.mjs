@@ -558,26 +558,55 @@ test("CI 完整分片，前端检查与生产构建并行，标签发布只读 R
   assert.ok(checks.includes('if [[ "$SUITE" != scripts ]]; then'));
   assert.ok(checks.includes('node --test --test-shard="$SUITE" "${report[@]}" tests/*.test.mjs'));
   assert.match(checks, /else\s+node --test .*\.\.\/scripts\/tests\/\*\.test\.mjs/);
-  for (const [job, end, count] of [
-    ["rust-lint", "windows-test", 3],
-    ["windows-test", "windows-release-e2e", 2],
-  ]) {
-    const block = extractBetweenMarkers(ci, `  ${job}:`, `  ${end}:`);
-    const shards = JSON.parse(block.match(/shard: (\[.*\])/)[1]);
-    assert.deepEqual(shards, Array.from({ length: count + 1 }, (_, i) => i));
-    assert.match(block, /fail-fast: false/);
-    assert.match(block, /if: matrix.shard != 0\s+run: .*cargo nextest run --workspace/);
-    assert.ok(block.includes("--partition hash:${{ matrix.shard }}/" + count + " "));
-    assert.ok(block.includes("--no-fail-fast"));
-    assert.ok(block.includes("save-if: ${{ matrix.shard == 0 }}"));
-    assert.match(block, /if: matrix.shard == 0\s+run: [^]*cargo test --doc --workspace/);
+  for (const [platform, count] of [["macos", 3], ["windows", 2]]) {
+    const call = ci.split(`  ${platform}-workspace:\n`)[1].split("\n\n")[0];
+    assert.match(call, /needs: \[changes, frontend-build\]/);
+    assert.match(call, /uses: \.\/\.github\/workflows\/rust-tests\.yml/);
+    assert.ok(call.includes("platform: " + platform));
+    const shards = JSON.parse(call.match(/shards: '(\[.*\])'/)[1]);
+    assert.deepEqual(shards, Array.from({ length: count }, (_, i) => i + 1));
   }
+  assert.equal(ci.match(/cargo test --doc --workspace/g)?.length, 2);
+  assert.doesNotMatch(ci, /cargo nextest run/);
   const release = readRepo(".github/workflows/release.yml");
   for (const workflow of [ci, release]) {
     assert.match(workflow, /fetch-depth: 0\s+filter: blob:none/);
   }
   assert.equal(release.split("save-if: ${{ github.ref_type != 'tag' }}").length - 1, 4);
   assert.match(release, /Cache Gradle wrapper and dependencies\s+uses: actions\/cache\/restore@v4/);
+});
+
+test("每个平台只归档一次，分片从同轮工件运行，增量数据与依赖及正式发布隔离", () => {
+  const ci = readRepo(".github/workflows/ci.yml");
+  const workflow = readRepo(".github/workflows/rust-tests.yml");
+  const archive = extractBetweenMarkers(workflow, "  archive:", "  test:");
+  const testJob = workflow.split("  test:")[1];
+  assert.doesNotMatch(archive, /matrix:|moss-voice-local\.exe/);
+  assert.match(archive, /cargo nextest archive --workspace --archive-file tests\.tar\.zst/);
+  assert.match(archive, /upload-artifact@v4[\s\S]*path: tests\.tar\.zst[\s\S]*if-no-files-found: error/);
+  for (const job of [archive, testJob]) {
+    assert.ok(job.includes("name: nextest-${{ inputs.platform }}"));
+    assert.ok(job.includes("runs-on: ${{ inputs.platform }}-latest"));
+    assert.match(job, /name: frontend-dist/);
+  }
+  assert.match(testJob, /needs: archive[\s\S]*fail-fast: false/);
+  assert.ok(testJob.includes("shard: ${{ fromJSON(inputs.shards) }}"));
+  assert.ok(testJob.includes("nextest,tauri-cli"));
+  assert.match(testJob, /cargo nextest run\s+--archive-file [^\n]*tests\.tar\.zst/);
+  assert.ok(testJob.includes("--partition hash:${{ matrix.shard }}/${{ strategy.job-total }}"));
+  assert.ok(testJob.includes("--no-fail-fast"));
+  assert.doesNotMatch(testJob, /cargo (build|test|nextest archive)|rust-cache|continue-on-error/);
+
+  const win = extractBetweenMarkers(ci, "  windows-release-e2e:", "  android-build:");
+  for (const [block, profile] of [[archive, "debug"], [win, "release"]]) {
+    assert.ok(block.includes(`path: target/${profile}/incremental`));
+    const prefix = "inc-v1-${{ runner.os }}-${{ runner.arch }}-" + profile +
+      "-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}-";
+    assert.ok(block.includes("key: " + prefix + "${{ hashFiles("));
+    assert.ok(block.includes("restore-keys: |\n            " + prefix));
+    assert.match(block, /CARGO_INCREMENTAL: .*refs\/heads\/main.*&& '1' \|\| '0'/);
+  }
+  assert.doesNotMatch(readRepo(".github/workflows/release.yml"), /inc-v1-|tests\.tar\.zst/);
 });
 
 test("[#26/#21] release-macos.yml 先解析绑定目标标签与版本再 checkout，且默认禁用未闭环 sidecar", () => {

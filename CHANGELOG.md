@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### CI 按平台共享 Rust 测试归档，桌面构建跨次复用增量数据
+
+- **现象**：Windows 和 macOS 的 5 个测试分片分别编译工作区，命中第三方依赖缓存后仍重复编译项目代码。
+- **根因与修复**：每个平台各编译一份 nextest 归档，分片按原哈希规则运行；主分支桌面测试与 Windows CI Release 独立缓存编译器增量数据。正式发布仍独立构建，保留全部测试和失败报告。
+- **验证**：更新分片契约并新增 1 项归档与缓存隔离测试。冷暖耗时和平台覆盖以 GitHub Actions 记录为准，未触发正式发布。
+- **关联**：`.github/workflows/ci.yml`、`.github/workflows/rust-tests.yml`、`scripts/tests/release-gates.test.mjs`。
+
 ### 为 CI 的 nextest 分片启用 `--no-fail-fast` 并解耦慢首帧抓拍测试的上游抖动
 
 - **现象**：CI 桌面分片沿用 `nextest` 默认 `fail-fast`，单测偶发失败后会取消该分片剩余数百项测试；`snapshot.rs` 两处 `<300ms` 慢首帧测试把上游 `sleep(260ms)` 调度抖动一并计入返回时限，在 macOS 云机报 `425.98ms >= 420ms`。
