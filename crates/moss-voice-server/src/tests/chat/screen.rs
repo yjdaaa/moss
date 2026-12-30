@@ -961,19 +961,22 @@ fn auto_listen_transient_noise_ignored_preserves_and_restores_color_preview_hold
     assert!(!follow_refresh.is_empty(), "恢复后周期续期继续生效");
 }
 
-/// 识别结果延迟返回，给“本轮进行中推来新预览”留出时间窗。
-struct SlowEmptyAsr {
-    delay: Duration,
+/// 识别压着不返回，直到测试在本轮进行中推完新预览再放行。
+struct HeldEmptyAsr {
+    started: std::sync::atomic::AtomicBool,
+    release: tokio::sync::Semaphore,
 }
 
-impl Asr for SlowEmptyAsr {
+impl Asr for HeldEmptyAsr {
     fn transcribe<'a>(
         &'a self,
         _pcm: &'a [i16],
         _sample_rate: u32,
     ) -> BoxFuture<'a, Result<String, ProviderError>> {
         Box::pin(async move {
-            tokio::time::sleep(self.delay).await;
+            self.started
+                .store(true, std::sync::atomic::Ordering::Release);
+            self.release.acquire().await.unwrap().forget();
             Ok(String::new())
         })
     }
@@ -1073,9 +1076,11 @@ fn shows_image(messages: &[Value], url: &str) -> bool {
 
 #[test]
 fn preview_superseded_during_ignored_turn_is_not_restored() {
-    let rig = preview_rig(Arc::new(SlowEmptyAsr {
-        delay: Duration::from_millis(600),
-    }));
+    let asr = Arc::new(HeldEmptyAsr {
+        started: false.into(),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let rig = preview_rig(asr.clone());
     let mut device = color_device(&rig);
     rig.server
         .push_preview_adaptive_with_ruler(Some(&png_bytes()), "旧预览 A", None, Some(DEVICE))
@@ -1089,7 +1094,7 @@ fn preview_superseded_during_ignored_turn_is_not_restored() {
             .unwrap()
             .to_owned();
 
-    // 自动拾音听到一段杂音：起音暂停续期，判停后预览 A 暂存进本轮（识别要 600 ms 才返回）
+    // 自动拾音听到一段杂音：起音暂停续期，判停后预览 A 暂存进本轮（识别压着不返回）
     send_json(
         &mut device,
         r#"{"type":"listen","state":"start","mode":"auto"}"#,
@@ -1100,11 +1105,19 @@ fn preview_superseded_during_ignored_turn_is_not_restored() {
         1,
         &uplink(&vec![0i16; (UP * 360 / 1000) as usize]),
     );
-    std::thread::sleep(Duration::from_millis(250));
-    // 本轮进行中桌面推来不带图的新预览 B：A 已被取代
+    wait_until("判停后本轮进入识别", || {
+        asr.started.load(std::sync::atomic::Ordering::Acquire)
+    });
+    // 本轮进行中桌面推来不带图的新预览 B：A 已被取代；会话记下 B 之后识别才返回
     rig.server
         .push_preview_adaptive_with_ruler(None, "新预览 B", None, Some(DEVICE))
         .unwrap();
+    // 本轮没结束时 B 不会上屏：走两个来回，会话在第一个 pong 之后就会取走排在队列里的 B
+    for _ in 0..2 {
+        send_json(&mut device, r#"{"type":"ping"}"#);
+        read_until(&mut device, |v| v["type"] == "pong");
+    }
+    asr.release.add_permits(1);
 
     // 判为杂音（Ignored）后不得把 A 的图弹回来
     let after = read_for(&mut device, Duration::from_millis(1500));

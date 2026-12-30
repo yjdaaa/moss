@@ -7,6 +7,7 @@ use moss_voice_providers::{
     ToolCall, ToolSpec, Tts,
 };
 
+use super::clocked::{ClockedDevice, tts_state};
 use super::*;
 use crate::conversation::{
     Conversation, ConversationSettings, ToolContext, ToolExecutor, ToolOutcome,
@@ -71,7 +72,26 @@ enum Round {
         calls: Vec<ToolCall>,
         delay_ms: u64,
     },
+    /// 先压着不回答，等测试确认前置事件都已发生再放行；每个许可（`add_permits`）放出一段
+    Held {
+        deltas: Vec<&'static str>,
+        release: Arc<tokio::sync::Semaphore>,
+    },
     Fail(&'static str),
+}
+
+/// 永远不会自己回答的一轮：只能被续说、插话或“停”取代。
+fn never_answers(reply: &'static str) -> Round {
+    held(&[reply]).0
+}
+
+fn held(deltas: &[&'static str]) -> (Round, Arc<tokio::sync::Semaphore>) {
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let round = Round::Held {
+        deltas: deltas.to_vec(),
+        release: release.clone(),
+    };
+    (round, release)
 }
 
 fn say(deltas: &[&'static str]) -> Round {
@@ -119,6 +139,22 @@ impl Llm for FakeLlm {
                 .unwrap_or_else(|| say(&["好的。"]));
             match round {
                 Round::Fail(message) => Err(ProviderError::new(message)),
+                Round::Held {
+                    deltas: parts,
+                    release,
+                } => {
+                    let mut text = String::new();
+                    for part in parts {
+                        release.acquire().await.unwrap().forget();
+                        text.push_str(part);
+                        let _ = deltas.send(part.to_owned());
+                    }
+                    Ok(LlmReply {
+                        text,
+                        tool_calls: Vec::new(),
+                        usage: None,
+                    })
+                }
                 Round::Reply {
                     deltas: parts,
                     calls,

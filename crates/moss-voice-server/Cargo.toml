@@ -54,6 +54,9 @@ moss-voice-local-proto = { path = "../moss-voice-local-proto" }
 moss-voice = { path = "../moss-voice" }
 tempfile.workspace = true
 tungstenite = { workspace = true, features = ["handshake"] }
+# 播放节奏类测试用受控时钟：`test-util` 提供可暂停的时钟，异步 WebSocket 客户端与服务端同处一个运行时（test only）
+tokio = { workspace = true, features = ["test-util"] }
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
 
 [lints]
 workspace = true

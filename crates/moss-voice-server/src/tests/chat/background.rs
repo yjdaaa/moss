@@ -1,10 +1,11 @@
 //! n100：前台陪聊、后台干活——只读慢查询超过 1 秒转到后台，用户可以接着聊，查好了小智主动播报。
 use super::*;
 
-/// 联网搜索与两个第三方工具都要 1.5 秒；其他工具立即返回。
+/// 联网搜索与 `notes__search` 一直查到测试放行（`release`）才返回；`notes__write` 要 1.5 秒；其他工具立即返回。
 /// `notes__search` 是用户设为“允许”（可信只读）的第三方工具，`notes__write` 不是。
 struct SlowSearch {
     calls: Mutex<Vec<String>>,
+    release: tokio::sync::Semaphore,
 }
 
 impl ToolExecutor for SlowSearch {
@@ -32,7 +33,11 @@ impl ToolExecutor for SlowSearch {
         Box::pin(async move {
             self.calls.lock().unwrap().push(name.to_owned());
             if matches!(name, "web_search" | "notes__search" | "notes__write") {
-                tokio::time::sleep(Duration::from_millis(1500)).await;
+                if name == "notes__write" {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                } else {
+                    self.release.acquire().await.unwrap().forget();
+                }
                 return ToolOutcome::Reply(if name == "web_search" {
                     "晴，25度".into()
                 } else {
@@ -63,6 +68,7 @@ fn start_background(
     });
     let tools = Arc::new(SlowSearch {
         calls: Mutex::default(),
+        release: tokio::sync::Semaphore::new(0),
     });
     let conversation = Conversation::new(
         asr,
@@ -121,6 +127,7 @@ fn a_slow_search_runs_in_the_background_while_the_user_keeps_chatting() {
         texts(&collect_items(&mut device)),
         vec!["听:讲个笑话", "tts:start", "句:好的笑话。", "tts:stop"]
     );
+    tools.release.add_permits(1);
     // 查好了：小智主动开口播报（不需要用户再说话；n170 屏幕字幕按显示句合并下发一次，音频仍完整播出）
     let report_items = collect_items(&mut device);
     assert_eq!(
@@ -169,16 +176,12 @@ fn a_slow_search_runs_in_the_background_while_the_user_keeps_chatting() {
 /// 审查修正：播报正在请求大模型（还没开口）时用户开口说话——这句话不能丢，播报让路，之后重新播报。
 #[test]
 fn a_report_talked_over_before_it_speaks_yields_and_is_delivered_later() {
-    let (server, registry, llm, _) = start_background(
+    let (server, registry, llm, tools) = start_background(
         &["帮我查一下今天天气", "讲个笑话"],
         vec![
             call("web_search"),
             // 第一次播报：大模型慢，用户在它开口前就说话了（这一轮被放弃）
-            Round::Reply {
-                deltas: vec!["刚才查的天气有结果了。"],
-                calls: Vec::new(),
-                delay_ms: 1500,
-            },
+            never_answers("刚才查的天气有结果了。"),
             say(&["好的笑话。"]),
             say(&["晴，25度。"]),
         ],
@@ -190,8 +193,9 @@ fn a_report_talked_over_before_it_speaks_yields_and_is_delivered_later() {
     send_json(&mut device, listen);
     send_audio(&mut device, 1, &uplink(&speech));
     collect_items(&mut device);
-    // 固件播完重新拾音；等播报开始请求大模型
+    // 固件播完重新拾音，这时才查好；等播报开始请求大模型
     send_json(&mut device, listen);
+    tools.release.add_permits(1);
     wait_until(
         "后台查询结果播报轮已进入思考并请求大模型",
         || {

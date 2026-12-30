@@ -1169,6 +1169,72 @@ mod tests {
         (url, ranges)
     }
 
+    /// 一直慢到对方放弃的镜像源：第一次连接先发 `fast_prefix` 字节，之后每 20 ms 只挤 64 字节，直到客户端切走；
+    /// 再次连接时全速发完。慢速段不会自己结束，所以客户端线程被系统停住多久，醒来后都仍会量到低速，
+    /// 不会因为“睡过头、整段内容都已到齐”而漏掉切源。
+    fn serve_slow_until_dropped(
+        body: Vec<u8>,
+        fast_prefix: usize,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://127.0.0.1:{}/f.bin",
+            listener.local_addr().unwrap().port()
+        );
+        let ranges = Arc::new(Mutex::new(Vec::new()));
+        let seen = ranges.clone();
+        std::thread::spawn(move || {
+            for (index, stream) in listener.incoming().enumerate() {
+                let Ok(mut stream) = stream else { break };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut range = None;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                        range = Some(value.trim().to_owned());
+                    }
+                }
+                seen.lock().unwrap().push(format!("{range:?}"));
+                let start = range
+                    .as_deref()
+                    .and_then(|value| value.split('-').next()?.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let payload = &body[start..];
+                let status = if range.is_some() {
+                    format!(
+                        "206 Partial Content\r\nContent-Range: bytes {start}-{}/{}",
+                        body.len() - 1,
+                        body.len()
+                    )
+                } else {
+                    "200 OK".to_owned()
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                if stream.write_all(head.as_bytes()).is_err() {
+                    continue;
+                }
+                if index > 0 {
+                    let _ = stream.write_all(payload);
+                    continue;
+                }
+                let _ = stream.write_all(&payload[..fast_prefix]);
+                for chunk in payload[fast_prefix..].chunks(64) {
+                    std::thread::sleep(Duration::from_millis(20));
+                    if stream.write_all(chunk).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        (url, ranges)
+    }
+
     fn serve_throttled(
         body: Vec<u8>,
         fast_prefix: usize,
@@ -1239,7 +1305,7 @@ mod tests {
     #[test]
     fn slow_primary_mirror_switches_to_fast_fallback_and_resumes_part() {
         let body: Vec<u8> = (0..100_000u32).map(|i| (i % 239) as u8).collect();
-        let slow = serve_throttled(body.clone(), 24_000, Duration::from_millis(90), 512);
+        let (slow, _) = serve_slow_until_dropped(body.clone(), 24_000);
         let (fast, fast_ranges) = serve(body.clone(), true, None);
         let temp = tempfile::tempdir().unwrap();
         let dest = temp.path().join("v5.pth");
@@ -1280,7 +1346,7 @@ mod tests {
         // 若慢源写入的前半截字节有误，快源续传后由 SHA-256 检出并自动清零重下通过
         let mut corrupted = body.clone();
         corrupted[..24_000].fill(0xAA);
-        let bad_slow = serve_throttled(corrupted, 24_000, Duration::from_millis(90), 512);
+        let (bad_slow, _) = serve_slow_until_dropped(corrupted, 24_000);
         let (fast2, fast_ranges2) = serve(body.clone(), true, None);
         let dest2 = temp.path().join("v5_recover.pth");
         fetch_resumable_ranked(
@@ -1309,7 +1375,7 @@ mod tests {
         assert_eq!(ranges2[1], "None");
 
         // 两个都慢的源（主体 24 KiB 远大于 2 KiB 尾部宽限，每块 2 KiB / 20 ms 约 100 KiB/s << 200 KiB/s，
-        // 跨越至少 3 个 80 ms 统计窗口；候选探针 15 KB/s 远低于当前均速，避免 CI 调度抖动使单窗口均速跌破候选值的一半而误切源）：
+        // 跨越至少 3 个 80 ms 统计窗口；候选探针 1 KB/s 远低于当前均速：线程要被系统停住 4 秒以上，单窗口均速才会跌破候选值的一半而误切源）：
         // 无论测速均慢不切源，还是探针快中途双双降速切源，最终都完整下完。
         let slow_body = body[..24_576].to_vec();
         let (both_slow_a, ranges_a) =
@@ -1325,7 +1391,7 @@ mod tests {
                 },
                 RankedUrl {
                     url: both_slow_b,
-                    probe_bps: Some(15_000),
+                    probe_bps: Some(1_000),
                 },
             ],
             &digest(&slow_body),
@@ -1344,8 +1410,7 @@ mod tests {
         );
         assert!(ranges_b.lock().unwrap().is_empty());
 
-        let (drop_slow_a, drop_ranges_a) =
-            serve_throttled_recorded(slow_body.clone(), 3_072, Duration::from_millis(45), 3_072);
+        let (drop_slow_a, drop_ranges_a) = serve_slow_until_dropped(slow_body.clone(), 3_072);
         let (drop_slow_b, drop_ranges_b) =
             serve_throttled_recorded(slow_body.clone(), 0, Duration::from_millis(45), 3_072);
         let dest4 = temp.path().join("both_slow_midstream.pth");
@@ -1397,8 +1462,7 @@ mod tests {
 
         // 1. 慢源切走后遇到回 200 的源（不截断 .part 直接跳过）与末尾连不上的源（不因此失败），
         // 最终兜底重跑慢源并关闭低速熔断，接着原 .part 完整下完。
-        let (slow_a, slow_a_ranges) =
-            serve_throttled_recorded(body.clone(), 6_144, Duration::from_millis(45), 3_072);
+        let (slow_a, slow_a_ranges) = serve_slow_until_dropped(body.clone(), 6_144);
         let (no_range_200, ranges_200) = serve(vec![0xCCu8; body.len()], false, None);
         let dest = temp.path().join("weak_recover.pth");
         fetch_resumable_ranked(

@@ -1,11 +1,18 @@
 //! NV8b：仅回环假设备与假模型，无真实麦克风、云端或激光设备。
 use super::*;
 
+/// 合成成 6 秒语音的首句：插话要落在它播完之前，留足几秒余量。
+const LONG_FIRST_SENTENCE: &str = "第一句话很长很长要慢慢地讲给你听才行。";
+
 struct LongTts;
 impl Tts for LongTts {
     fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
         Box::pin(async move {
-            let ms = if text == "好。" { 240 } else { 1200 };
+            let ms = match text {
+                "好。" => 240,
+                LONG_FIRST_SENTENCE => 6000,
+                _ => 1200,
+            };
             Ok(Pcm {
                 samples: tone(UP, 300.0, ms, 6000.0),
                 sample_rate: UP,
@@ -96,7 +103,7 @@ fn first_frame(device: &mut Device) {
 }
 
 /// 等待服务端真正发出指定数量的下行音频帧，同时保留期间的全部文本消息避免漏检异常句首。
-fn wait_frames(device: &mut Device, count: usize) -> Vec<Item> {
+pub(super) fn wait_frames(device: &mut Device, count: usize) -> Vec<Item> {
     let mut items = Vec::new();
     let mut frames = 0;
     while frames < count {
@@ -135,13 +142,13 @@ fn realtime_barge_replays_head_immediately_and_keeps_only_started_sentences() {
             true,
             stream.then(|| capture.clone()),
             "讲故事",
-            say(&["第一句。", "未播出的第二句。"]),
+            say(&[LONG_FIRST_SENTENCE, "未播出的第二句。"]),
         );
         let mut device = chat_device(&server, &registry, 1);
         begin(&mut device, "realtime");
-        // 首句 1200ms = 20 帧（开头突发 5 帧 + 每 60ms 一帧）；等实际发出 12 帧（已过 420ms > 300ms 开播保护，
-        // 4*12/20 = 2 字稳保 heard 以“第一”开头，且距第 20 帧第二句仍有 480ms 余量），消除 CI 调度抖动。
-        let mut before = wait_frames(&mut device, 12);
+        // 首句 6000ms = 100 帧（开头突发 5 帧 + 每 60ms 一帧）；等实际发出 15 帧（已过 600ms > 300ms 开播保护，
+        // 19*15/100 = 2 字稳保 heard 以“第一”开头，且距第 100 帧第二句仍有约 5 秒余量），不受调度快慢影响。
+        let mut before = wait_frames(&mut device, 15);
         // 听到插话先暂停；说完识别出“换话题”才确认打断（此时才发 tts stop）
         send_audio(&mut device, 1, &barge);
         before.extend(collect_items(&mut device));
@@ -191,7 +198,7 @@ fn realtime_barge_replays_head_immediately_and_keeps_only_started_sentences() {
         let seen = llm.seen.lock().unwrap();
         let history = &seen[1].0;
         assert_eq!(history[1].content.as_deref(), Some("讲故事"));
-        // 只记实际播出来的部分：这句 1.2 秒，插话时只播了一半；已合成但没播的第二句标为没说出口（n100）
+        // 只记实际播出来的部分：这句 6 秒，插话时只播了开头；已合成但没播的第二句标为没说出口（n100）
         let reply = history[2].content.as_deref().unwrap();
         let (heard, unsaid) = reply.split_once("【被打断，没说出口的：").expect(reply);
         assert!(heard.starts_with("第一"), "{reply}");
@@ -286,12 +293,7 @@ fn greetings_and_exit_goodbyes_are_protected() {
 
 #[test]
 fn realtime_can_interrupt_thinking_before_any_audio() {
-    let slow = Round::Reply {
-        deltas: vec!["原回答。"],
-        calls: vec![],
-        delay_ms: 1500,
-    };
-    let (server, registry, _, llm) = start_barge(true, None, "讲故事", slow);
+    let (server, registry, _, llm) = start_barge(true, None, "讲故事", never_answers("原回答。"));
     let mut device = chat_device(&server, &registry, 1);
     begin(&mut device, "realtime");
     assert_eq!(read_json(&mut device)["type"], "stt");

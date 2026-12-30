@@ -2646,38 +2646,32 @@ fn emergency_stop_prefers_raw_abort_recovers_poisoned_lock_and_bounds_lock_wait(
     }
 
     // 3. 另一线程短暂持锁时，重试能拿到作业并写出 0x18。
-    // 利用 abort_all_active_jobs_nonblocking 入口处先取消 launching_workflows.active 的确定性信号，
-    // 确保主线程已进入非阻塞急停后再立即放锁，避免固定 sleep 在高负载下超 50ms 预算或提前放锁。
-    let probe_token = laser_device::CancellationToken::default();
-    service
-        .launching_workflows
-        .lock()
-        .unwrap()
-        .active
-        .insert("probe-panic-retry".into(), probe_token.clone());
+    // 首次取锁撞上占用、准备重试的那一刻才放锁：必定命中重试分支，也不会因放锁线程没抢到 CPU 而耗光 50ms 预算。
     std::thread::scope(|scope| {
         let (ready, held) = std::sync::mpsc::sync_channel(0);
+        let (retrying, may_release) = std::sync::mpsc::sync_channel::<()>(0);
+        let (unlocked, released) = std::sync::mpsc::sync_channel(0);
         let api = &service;
-        let probe_bg = probe_token.clone();
         scope.spawn(move || {
-            let _guard = api.active_jobs.lock().unwrap();
+            let guard = api.active_jobs.lock().unwrap();
             ready.send(()).unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-            while !probe_bg.is_cancelled() && std::time::Instant::now() < deadline {
-                std::hint::spin_loop();
+            // 急停没有重试时发送端随钩子一起释放，这里返回错误，照样放锁退出
+            let retried = may_release.recv().is_ok();
+            drop(guard);
+            if retried {
+                unlocked.send(()).unwrap();
             }
-            // 刻意保留：确保主线程首次 try_lock 撞锁后再放锁，真实命中重试分支（远低于 50ms 预算）
-            std::thread::sleep(std::time::Duration::from_millis(5));
         });
         held.recv().unwrap();
-        service.abort_all_active_jobs_nonblocking().unwrap();
+        crate::jobs::ON_PANIC_LOCK_BUSY.set(Some(Box::new(move || {
+            retrying.send(()).unwrap();
+            released.recv().unwrap();
+        })));
+        let outcome = service.abort_all_active_jobs_nonblocking();
+        let unused = crate::jobs::ON_PANIC_LOCK_BUSY.take();
+        assert!(unused.is_none(), "必须先撞上占用再重试");
+        outcome.unwrap();
     });
-    service
-        .launching_workflows
-        .lock()
-        .unwrap()
-        .active
-        .remove("probe-panic-retry");
     assert_eq!(fake.realtime(), vec![0x18; 2]);
 
     // 4. 等不到活动作业表时要明确失败，仍向可读取的待确认目标写出 0x18。

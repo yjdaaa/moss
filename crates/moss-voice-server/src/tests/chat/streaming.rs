@@ -71,7 +71,7 @@ impl Tts for ChunkedTts {
                     sample_rate: 24_000,
                 });
             }
-            *self.finished_at.lock().unwrap() = Some(Instant::now());
+            *self.finished_at.lock().unwrap() = Some(tokio::time::Instant::now().into_std());
             Ok(())
         })
     }
@@ -201,22 +201,17 @@ fn streamed_synthesis_starts_playing_before_the_sentence_is_finished() {
     });
     let (server, registry, _asr) =
         start_streaming_chat(FakeStreamingAsr::new(Ok("你好")), tts.clone(), 300);
-    let mut device = chat_device(&server, &registry, 1);
-    speak_manual(&mut device, 1, 600);
+    let mut device = ClockedDevice::connect(&server, &registry, 1);
+    device.speak_manual(600);
     let mut first_frame = None;
     let mut items = Vec::new();
-    loop {
-        match device.read().unwrap() {
+    for (at, message) in device.collect_reply() {
+        match message {
             Message::Text(text) => {
-                let value: Value = serde_json::from_str(text.as_str()).unwrap();
-                let stop = value["type"] == "tts" && value["state"] == "stop";
-                items.push(Item::Text(value));
-                if stop {
-                    break;
-                }
+                items.push(Item::Text(serde_json::from_str(text.as_str()).unwrap()));
             }
             Message::Binary(_) => {
-                first_frame.get_or_insert_with(Instant::now);
+                first_frame.get_or_insert(at);
                 items.push(Item::Frame);
             }
             _ => {}

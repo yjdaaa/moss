@@ -4,6 +4,7 @@
 use super::*;
 use crate::audio::{Vad, VadConfig, VadEvent, VadFactory};
 use crate::conversation::{STOP_ERR_SPEECH, STOP_OK_SPEECH};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// 像 Silero 那样只认“有声调的语音”：以 20 ms 为一格，响度够且过零率低（浊音）才算人声；
 /// 连续 160 ms 人声判开口，开口后连续 400 ms 非人声判说完。宽带噪声冲击过零率高，永远不算。
@@ -52,11 +53,53 @@ impl Vad for VoicedOnlyVad {
     }
 }
 
-struct VoicedOnlyFactory;
+#[derive(Default)]
+struct VoicedOnlyFactory {
+    /// 判停线程已经处理过的样本数
+    judged: Arc<AtomicUsize>,
+}
+
+struct CountedVad {
+    inner: VoicedOnlyVad,
+    judged: Arc<AtomicUsize>,
+}
+
+impl Vad for CountedVad {
+    fn accept(&mut self, pcm: &[i16]) -> Vec<VadEvent> {
+        let events = self.inner.accept(pcm);
+        self.judged.fetch_add(pcm.len(), Ordering::AcqRel);
+        events
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn in_speech(&self) -> bool {
+        self.inner.in_speech()
+    }
+}
 
 impl VadFactory for VoicedOnlyFactory {
     fn create(&self, _rate: u32, _config: &VadConfig) -> Option<Box<dyn Vad>> {
-        Some(Box::new(VoicedOnlyVad::default()))
+        Some(Box::new(CountedVad {
+            inner: VoicedOnlyVad::default(),
+            judged: self.judged.clone(),
+        }))
+    }
+}
+
+/// 上传一段很长的人声：每批等判停线程处理完再发下一批。真机每 60 ms 才发一帧；一口气灌进几百帧时，
+/// 判停线程稍慢一点就超过 64 帧的积压上限，服务端按设计断开连接，测到的就不是续说逻辑了。
+fn send_long_speech(device: &mut Device, judged: &AtomicUsize, ms: u32) {
+    const BATCH: usize = 16;
+    let mut expected = judged.load(Ordering::Acquire);
+    for batch in uplink(&tone(UP, 300.0, ms, 8000.0)).chunks(BATCH) {
+        send_audio(device, 1, batch);
+        expected += batch.len() * UP as usize * 60 / 1000;
+        wait_until("判停线程处理完这一批长语音", || {
+            judged.load(Ordering::Acquire) >= expected
+        });
     }
 }
 
@@ -85,6 +128,23 @@ fn start_with_model_vad_config(
     asr: &[&str],
     barge_in: bool,
 ) -> (VoiceServer, Arc<FakeRegistry>, Arc<FakeAsr>) {
+    let (server, registry, asr, _) = start_with_counted_vad(llm, asr, barge_in);
+    (server, registry, asr)
+}
+
+/// 同 [`start_with_model_vad_config`]，另返回判停线程已处理的样本数。
+fn start_with_counted_vad(
+    llm: FakeLlm,
+    asr: &[&str],
+    barge_in: bool,
+) -> (
+    VoiceServer,
+    Arc<FakeRegistry>,
+    Arc<FakeAsr>,
+    Arc<AtomicUsize>,
+) {
+    let factory = Arc::new(VoicedOnlyFactory::default());
+    let judged = factory.judged.clone();
     let asr = Arc::new(FakeAsr {
         replies: Mutex::new(asr.iter().map(|text| Ok((*text).to_owned())).collect()),
         heard: Mutex::default(),
@@ -104,7 +164,7 @@ fn start_with_model_vad_config(
             http_port: 0,
             mode: ServerMode::Chat,
             conversation: Some(Arc::new(conversation)),
-            vad_factory: Some(Arc::new(VoicedOnlyFactory)),
+            vad_factory: Some(factory),
             barge_in,
             barge_in_ms: 400,
             ..ServerConfig::default()
@@ -112,19 +172,20 @@ fn start_with_model_vad_config(
         registry.clone(),
     )
     .unwrap();
-    (server, registry, asr)
+    (server, registry, asr, judged)
 }
 
+/// 第一轮一直在想、等着被续说或“停”取代；第二轮立即回答。
 fn thinking_llm() -> FakeLlm {
+    scripted(vec![
+        never_answers("第一轮的回答。"),
+        say(&["合并后的回答。"]),
+    ])
+}
+
+fn scripted(rounds: Vec<Round>) -> FakeLlm {
     FakeLlm {
-        rounds: Mutex::new(VecDeque::from([
-            Round::Reply {
-                deltas: vec!["第一轮的回答。"],
-                calls: Vec::new(),
-                delay_ms: 1500,
-            },
-            say(&["合并后的回答。"]),
-        ])),
+        rounds: Mutex::new(rounds.into()),
         ..FakeLlm::default()
     }
 }
@@ -165,8 +226,11 @@ fn send_thinking_follow_up(
 /// 思考中传来一阵敲击声：能量检测会当成“接着说”，判停模型不认——照常回答，不放弃、不重新识别。
 #[test]
 fn a_bang_while_thinking_does_not_throw_away_the_answer_when_the_model_vad_hears_no_speech() {
-    let (server, registry, asr) =
-        start_with_model_vad(thinking_llm(), &["帮我看看状态", "不该识别"]);
+    let (thinking, answer) = held(&["第一轮的回答。"]);
+    let (server, registry, asr) = start_with_model_vad(
+        scripted(vec![thinking, say(&["合并后的回答。"])]),
+        &["帮我看看状态", "不该识别"],
+    );
     let mut device = chat_device(&server, &registry, 1);
     send_json(
         &mut device,
@@ -181,6 +245,11 @@ fn a_bang_while_thinking_does_not_throw_away_the_answer_when_the_model_vad_hears
     sync_probe_started(&mut device);
     std::thread::sleep(Duration::from_millis(800));
     send_audio(&mut device, 1, &uplink(&silence(UP, 120)));
+    // 复核完才让大模型回答：否则机器一慢，回答先开口，这阵声音就不再算“思考中”
+    wait_until("那阵声音单独送去复核", || {
+        asr.heard.lock().unwrap().len() == 2
+    });
+    answer.add_permits(1);
     assert_eq!(
         texts(&collect_items(&mut device)),
         vec!["tts:start", "句:第一轮的回答。", "tts:stop"]
@@ -339,10 +408,11 @@ fn a_bang_during_playback_resumes_the_answer_when_the_model_vad_hears_no_speech(
     );
 }
 
-/// 第二次起每次识别都慢 1.2 秒（模拟云端识别）：识别回来时准备好的回答已经开口了。
+/// 第二次起的识别先压着（模拟云端识别慢），等测试看到准备好的回答已经开口再放行。
 struct SlowLaterAsr {
     inner: Arc<FakeAsr>,
-    calls: Mutex<usize>,
+    calls: AtomicUsize,
+    release: tokio::sync::Semaphore,
 }
 
 impl Asr for SlowLaterAsr {
@@ -352,13 +422,8 @@ impl Asr for SlowLaterAsr {
         sample_rate: u32,
     ) -> BoxFuture<'a, Result<String, ProviderError>> {
         Box::pin(async move {
-            let call = {
-                let mut calls = self.calls.lock().unwrap();
-                *calls += 1;
-                *calls
-            };
-            if call > 1 {
-                tokio::time::sleep(Duration::from_millis(1200)).await;
+            if self.calls.fetch_add(1, Ordering::AcqRel) > 0 {
+                self.release.acquire().await.unwrap().forget();
             }
             self.inner.transcribe(pcm, sample_rate).await
         })
@@ -373,20 +438,13 @@ fn a_late_recognized_stop_still_interrupts_an_answer_that_already_started() {
             replies: Mutex::new(VecDeque::from([Ok("讲个长故事".into()), Ok("停".into())])),
             heard: Mutex::default(),
         }),
-        calls: Mutex::default(),
+        calls: AtomicUsize::new(0),
+        release: tokio::sync::Semaphore::new(0),
     });
-    let llm = FakeLlm {
-        // 每句前等 1.1 秒：第一句在确认窗口到期（约 0.8 秒）之后、“停”识别回来（约 2 秒）之前开口
-        rounds: Mutex::new(VecDeque::from([Round::Reply {
-            deltas: vec!["第一句。", "第二句。", "第三句。", "第四句。", "第五句。"],
-            calls: Vec::new(),
-            delay_ms: 1100,
-        }])),
-        ..FakeLlm::default()
-    };
+    let (round, sentences) = held(&["第一句。", "第二句。", "第三句。", "第四句。", "第五句。"]);
     let conversation = Conversation::new(
-        asr,
-        Arc::new(llm),
+        asr.clone(),
+        Arc::new(scripted(vec![round])),
         Arc::new(FakeTts::default()),
         Arc::new(FakeTools::default()),
         ConversationSettings::default(),
@@ -399,7 +457,7 @@ fn a_late_recognized_stop_still_interrupts_an_answer_that_already_started() {
             http_port: 0,
             mode: ServerMode::Chat,
             conversation: Some(Arc::new(conversation)),
-            vad_factory: Some(Arc::new(VoicedOnlyFactory)),
+            vad_factory: Some(Arc::new(VoicedOnlyFactory::default())),
             ..ServerConfig::default()
         },
         registry.clone(),
@@ -414,12 +472,19 @@ fn a_late_recognized_stop_still_interrupts_an_answer_that_already_started() {
     first.extend(silence(UP, 700));
     send_audio(&mut device, 1, &uplink(&first));
     assert_eq!(read_json(&mut device)["text"], "讲个长故事");
-    // 思考中一声判停模型不认的短促声音；确认窗口到期后送去识别（要 1.2 秒），期间回答开口了
+    // 思考中一声判停模型不认的短促声音；确认窗口到期后送去识别，识别没回来时回答先开口了
     send_audio(&mut device, 1, &uplink(&bang(300)));
     sync_probe_started(&mut device);
     std::thread::sleep(Duration::from_millis(800));
     send_audio(&mut device, 1, &uplink(&silence(UP, 120)));
-    let answer = texts(&collect_items(&mut device));
+    wait_until("那阵声音送去识别", || {
+        asr.calls.load(Ordering::Acquire) == 2
+    });
+    sentences.add_permits(1);
+    let mut answer = super::barge::wait_frames(&mut device, 1);
+    asr.release.add_permits(1);
+    answer.extend(collect_items(&mut device));
+    let answer = texts(&answer);
     assert!(
         answer.contains(&"tts:start".into()),
         "回答已经开口：{answer:?}"
@@ -796,43 +861,17 @@ fn a_keyword_that_arrives_after_the_utterance_ended_still_counts() {
 /// 防止持续背景人声或长连说滚雪球拖超时。
 #[test]
 fn n230_follow_up_caps_after_three_merges_even_with_barge_in_enabled() {
-    let llm = FakeLlm {
-        rounds: Mutex::new(VecDeque::from([
-            Round::Reply {
-                deltas: vec!["不该播出1。"],
-                calls: Vec::new(),
-                delay_ms: 1500,
-            },
-            Round::Reply {
-                deltas: vec!["不该播出2。"],
-                calls: Vec::new(),
-                delay_ms: 1500,
-            },
-            Round::Reply {
-                deltas: vec!["不该播出3。"],
-                calls: Vec::new(),
-                delay_ms: 1500,
-            },
-            Round::Reply {
-                deltas: vec!["合并三次后的正式回答。"],
-                calls: Vec::new(),
-                delay_ms: 900,
-            },
-            // 下一轮（3 次合并计数归零后）：前半句被续说取代，再播合并后的回答
-            Round::Reply {
-                deltas: vec!["下一轮被续说取代的旧回答。"],
-                calls: Vec::new(),
-                delay_ms: 1500,
-            },
-            Round::Reply {
-                deltas: vec!["三次封顶后下一轮计数归零合并成功。"],
-                calls: Vec::new(),
-                delay_ms: 150,
-            },
-        ])),
-        ..FakeLlm::default()
-    };
-    let (server, registry, _asr) = start_with_model_vad_config(
+    let (capped, capped_answer) = held(&["合并三次后的正式回答。"]);
+    let llm = scripted(vec![
+        never_answers("不该播出1。"),
+        never_answers("不该播出2。"),
+        never_answers("不该播出3。"),
+        capped,
+        // 下一轮（3 次合并计数归零后）：前半句被续说取代，再播合并后的回答
+        never_answers("下一轮被续说取代的旧回答。"),
+        say(&["三次封顶后下一轮计数归零合并成功。"]),
+    ]);
+    let (server, registry, asr) = start_with_model_vad_config(
         llm,
         &[
             "第一段",
@@ -871,6 +910,11 @@ fn n230_follow_up_caps_after_three_merges_even_with_barge_in_enabled() {
     }
     // 已合并 3 次封顶：此时思考中再传来人声不得再作废第 4 轮（仅走 stop_watch 检查是不是“停”）
     send_audio(&mut device, 1, &uplink(&seg));
+    wait_until(
+        "封顶后的人声只送去复核是不是“停”",
+        || asr.heard.lock().unwrap().len() == 5,
+    );
+    capped_answer.add_permits(1);
     assert_eq!(
         texts(&collect_items(&mut device)),
         vec!["tts:start", "句:合并三次后的正式回答。", "tts:stop"]
@@ -905,24 +949,18 @@ fn n230_follow_up_caps_after_three_merges_even_with_barge_in_enabled() {
 /// n230：单段累计音频达到 15 秒即封顶不再合并，但思考期间喊“停”仍通过 stop_watch 立即中止。
 #[test]
 fn n230_follow_up_caps_at_15s_utterance_and_still_honors_stop() {
-    let llm = FakeLlm {
-        rounds: Mutex::new(VecDeque::from([Round::Reply {
-            deltas: vec!["这句应该被停打断。"],
-            calls: Vec::new(),
-            delay_ms: 2500,
-        }])),
-        ..FakeLlm::default()
-    };
-    let (server, registry, _asr) =
-        start_with_model_vad_config(llm, &["这是一段很长很长的连续语音", "停"], true);
+    let (server, registry, _asr, judged) = start_with_counted_vad(
+        scripted(vec![never_answers("这句应该被停打断。")]),
+        &["这是一段很长很长的连续语音", "停"],
+        true,
+    );
     let mut device = chat_device(&server, &registry, 1);
     send_json(
         &mut device,
         r#"{"type":"listen","state":"start","mode":"realtime"}"#,
     );
-    let mut long_utt = tone(UP, 300.0, 15_200, 8000.0);
-    long_utt.extend(silence(UP, 700));
-    send_audio(&mut device, 1, &uplink(&long_utt));
+    send_long_speech(&mut device, &judged, 15_200);
+    send_audio(&mut device, 1, &uplink(&silence(UP, 700)));
     assert_eq!(read_json(&mut device)["text"], "这是一段很长很长的连续语音");
     // 已满 15 秒封顶：此时喊一声“停”，不走合并重听，而是由 stop_watch 立即触发急停
     let mut stop_utt = tone(UP, 300.0, 400, 8000.0);
@@ -952,40 +990,23 @@ fn n230_follow_up_caps_at_15s_utterance_and_still_honors_stop() {
 /// 且下一轮重新拾音后合并计数归零、可再次正常续说合并。
 #[test]
 fn n230_follow_up_cap_restores_barge_in_when_speaking_and_resets_next_turn() {
-    let llm = FakeLlm {
-        rounds: Mutex::new(VecDeque::from([
-            // 第 1 轮（已达 15 秒封顶）：输出多句，给 Speaking 阶段留出插话窗口
-            Round::Reply {
-                deltas: vec![
-                    "第一句先播出来。",
-                    "第二句应该在插话后被截断。",
-                    "第三句绝不该播出来。",
-                ],
-                calls: Vec::new(),
-                delay_ms: 900,
-            },
-            // 第 2 轮（Speaking 插话打断第 1 轮后的正常短回复）
-            Round::Reply {
-                deltas: vec!["已切到新话题。"],
-                calls: Vec::new(),
-                delay_ms: 150,
-            },
-            // 第 3 轮前半句：思考中被接着说取代
-            Round::Reply {
-                deltas: vec!["被续说取代的旧回答。"],
-                calls: Vec::new(),
-                delay_ms: 1600,
-            },
-            // 第 3 轮续说合并后的最终回答
-            Round::Reply {
-                deltas: vec!["下一轮计数归零后合并成功。"],
-                calls: Vec::new(),
-                delay_ms: 150,
-            },
-        ])),
-        ..FakeLlm::default()
-    };
-    let (server, registry, _asr) = start_with_model_vad_config(
+    // 第 1 轮（已达 15 秒封顶）：先只放出第一句，后两句等插话确认后再放，给 Speaking 阶段留出插话窗口
+    let (first_answer, sentences) = held(&[
+        "第一句先播出来。",
+        "第二句应该在插话后被截断。",
+        "第三句绝不该播出来。",
+    ]);
+    sentences.add_permits(1);
+    let llm = scripted(vec![
+        first_answer,
+        // 第 2 轮（Speaking 插话打断第 1 轮后的正常短回复）
+        say(&["已切到新话题。"]),
+        // 第 3 轮前半句：思考中被接着说取代
+        never_answers("被续说取代的旧回答。"),
+        // 第 3 轮续说合并后的最终回答
+        say(&["下一轮计数归零后合并成功。"]),
+    ]);
+    let (server, registry, _asr, judged) = start_with_counted_vad(
         llm,
         &[
             "这是一段超过十五秒直接封顶的长问题",
@@ -1002,9 +1023,8 @@ fn n230_follow_up_cap_restores_barge_in_when_speaking_and_resets_next_turn() {
     );
 
     // 1) 发一段 > 15s 的长语音直接进入封顶思考态
-    let mut long_utt = tone(UP, 300.0, 15_200, 8000.0);
-    long_utt.extend(silence(UP, 700));
-    send_audio(&mut device, 1, &uplink(&long_utt));
+    send_long_speech(&mut device, &judged, 15_200);
+    send_audio(&mut device, 1, &uplink(&silence(UP, 700)));
     assert_eq!(
         read_json(&mut device)["text"],
         "这是一段超过十五秒直接封顶的长问题"
@@ -1039,6 +1059,10 @@ fn n230_follow_up_cap_restores_barge_in_when_speaking_and_resets_next_turn() {
     let mut saw_turn2_reply = false;
     loop {
         let msg = next_json(&mut device);
+        if msg["type"] == "stt" {
+            // 插话已确认：旧回答剩下的两句这时才生成，没被作废就会播出来
+            sentences.add_permits(2);
+        }
         if msg["type"] == "tts" && msg["state"] == "sentence_start" {
             if msg["text"] == "第三句绝不该播出来。" {
                 saw_third = true;
