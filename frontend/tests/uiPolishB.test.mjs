@@ -420,9 +420,6 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const newMatHtml = renderToStaticMarkup(React.createElement(AddMaterialSheet, { open: true }));
     assert.match(newMatHtml, /data-testid="add-material-thickness"/);
     assert.match(paramsHtml, /mm\/min/);
-    const { formatFeedRateHint } = await server.ssrLoadModule("/src/shared/materials/materialPayloads.js");
-    assert.equal(formatFeedRateHint(1500), "约 25 mm/s");
-    assert.equal(formatFeedRateHint(1000), "约 16.7 mm/s");
 
     // 2. 数字孪生：3D 摆位默认收起并注明不影响实际 G-code；任务标签展示内容摘要且不裸露 workflow_id；无 $CD 与 LINE 残留
     assert.match(twinHtml, /<details class="m-twin-fold" id="twin-scene-layout">/);

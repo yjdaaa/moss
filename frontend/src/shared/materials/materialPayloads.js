@@ -30,14 +30,6 @@ function findExistingThickness(existingThicknesses, thickNum, laserMode, engravi
   return { matchedKey, cell };
 }
 
-export function formatFeedRateHint(feedRate) {
-  const num = Number(feedRate);
-  if (feedRate === "" || feedRate === null || feedRate === undefined || !Number.isFinite(num) || num <= 0) {
-    return "约 — mm/s";
-  }
-  return `约 ${Number((num / 60).toFixed(1))} mm/s`;
-}
-
 export function buildMaterialSavePayload({
   material,
   thickList,
@@ -173,27 +165,4 @@ export function buildMaterialDeletePayload(material) {
     thickness_mm: 0,
     confirmed: true,
   };
-}
-
-/** 判断材料编辑弹窗初始数据是否对应仅含 `surface`（表面通用）条目的材料（C1-5）。 */
-export function isSurfaceOnlyModalData(initialData) {
-  if (!initialData || typeof initialData !== "object") return false;
-  const numericList = Array.isArray(initialData.thicknesses)
-    ? initialData.thicknesses.filter((t) => Number.isFinite(Number(t)) && Number(t) > 0)
-    : [];
-  if (numericList.length > 0) return false;
-  if (initialData.surface === true) return true;
-  if (String(initialData.target_thickness ?? "").trim() === "surface") return true;
-  if (
-    Array.isArray(initialData.thicknesses)
-    && initialData.thicknesses.some((t) => String(t ?? "").trim() === "surface")
-  ) {
-    return true;
-  }
-  const existing = initialData.existing_thicknesses;
-  if (existing && typeof existing === "object" && Object.prototype.hasOwnProperty.call(existing, "surface")) {
-    const hasNumericExisting = Object.keys(existing).some((k) => Number.isFinite(Number(k)) && Number(k) > 0);
-    if (!hasNumericExisting) return true;
-  }
-  return false;
 }

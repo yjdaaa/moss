@@ -467,10 +467,8 @@ test("C1-5：工作台非数字厚度（surface）规整后再请求推荐，材
   const { renderToStaticMarkup } = await import("react-dom/server");
   const {
     buildMaterialSavePayload,
-    isSurfaceOnlyModalData,
   } = await ssrLoadModule("/src/shared/materials/materialPayloads.js");
 
-    assert.equal(typeof isSurfaceOnlyModalData, "function");
     const surfaceInitial = {
       name: "阳极铝",
       thicknesses: ["surface"],
@@ -495,7 +493,6 @@ test("C1-5：工作台非数字厚度（surface）规整后再请求推荐，材
       },
       target_thickness: "surface",
     };
-    assert.equal(isSurfaceOnlyModalData(surfaceInitial), true);
 
     const payload = buildMaterialSavePayload({
       material: "阳极铝",

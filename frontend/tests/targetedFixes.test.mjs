@@ -508,7 +508,6 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
   const { loadWorkbenchPreviewUrl } = await ssrServer.ssrLoadModule("/src/shared/workbench/useWorkbenchAssets.js");
   const {
     parseThicknessList,
-    formatFeedRateHint,
     buildMaterialSavePayload,
     buildMaterialDeletePayload,
   } = await ssrServer.ssrLoadModule("/src/shared/materials/materialPayloads.js");
@@ -748,9 +747,6 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
   });
   assert.equal(exactFeedSave.feed_rate, 1000, "直接传入 mm/min 不经过 mm/s 取整漂移");
   assert.equal(exactFeedSave.thicknesses["3"].engrave.raster.feed_rate, 1000);
-  assert.equal(formatFeedRateHint(1800), "约 30 mm/s");
-  assert.equal(formatFeedRateHint(1000), "约 16.7 mm/s");
-  assert.equal(formatFeedRateHint(""), "约 — mm/s");
 });
 
 test("工作台预览：不伪造 SHA-256、不跳过 HTTP 状态检查，统一走 fetchPreviewText", async () => {
@@ -1494,10 +1490,8 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   );
 
   // 材料库过滤非数字厚度，新增材料不裁剪其他厚度。
-  const { parseThicknessList, buildMaterialSavePayload, isSurfaceOnlyModalData } =
+  const { parseThicknessList, buildMaterialSavePayload } =
     await ssrServer.ssrLoadModule("/src/shared/materials/materialPayloads.js");
-  assert.equal(isSurfaceOnlyModalData({ name: "阳极氧化铝", thicknesses: ["surface"] }), true);
-  assert.equal(isSurfaceOnlyModalData({ name: "椴木", thicknesses: ["surface", 3, 5] }), false);
   assert.deepEqual(parseThicknessList("surface, 3, 5"), [3, 5]);
   const createPayload = buildMaterialSavePayload({
     material: "新木板",

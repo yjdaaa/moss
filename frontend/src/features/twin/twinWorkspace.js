@@ -207,7 +207,6 @@ export function resolveMachineWorkspace(
 }
 
 export const MAX_XY_TRAVEL_MM = 2000;
-export const MAX_Z_TRAVEL_MM = 500;
 
 /** 数字孪生材料配置本地存储键（N6：材料内偏移控件已删除，读写时恒置 0 并清除遗留偏移键）。 */
 export const TWIN_MATERIAL_STORAGE_KEY = "moss_yisu_material_config_v1";
