@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import * as materialLabMod from "../src/features/materials/materialLabState.js";
 import { readPageSource } from "./pageSource.mjs";
 import {
-  resolveMaterialLabSelection,
   resolveCellEditorValues,
   resolveMatrixModeParams,
   matrixInputSignature,
@@ -15,7 +14,6 @@ import {
   axisOptionsForMode,
   modeOptionsForThickness,
   validateMatrixAxes,
-  cellAxisText,
   isSurfaceKey,
   thicknessChipLabel,
   matrixPollOutcome,
@@ -25,11 +23,9 @@ import {
   formatPowerScaleHint,
   DEFAULT_LASER_CLASS,
   LASER_CLASS_OPTIONS,
-  testTypeOptionsForMode,
   normalizeLaserClass,
   laserClassLabel,
   defaultLaserClassForMachine,
-  formatTestCardPreviewSummary,
   requestMaterialLabIntent,
   takeMaterialLabIntent,
 } from "../src/features/materials/materialLabState.js";
@@ -67,20 +63,6 @@ const SAMPLE_MATERIALS = {
     },
   },
 };
-
-test("resolveMaterialLabSelection 保持当前编辑的材料与厚度，不跳回第一项", () => {
-  const kept = resolveMaterialLabSelection(SAMPLE_MATERIALS, "胡桃木", "5");
-  assert.deepEqual(kept, { material: "胡桃木", thickness: "5", empty: false });
-
-  const fallbackThick = resolveMaterialLabSelection(SAMPLE_MATERIALS, "胡桃木", "8");
-  assert.deepEqual(fallbackThick, { material: "胡桃木", thickness: "2", empty: false });
-
-  const fallbackMat = resolveMaterialLabSelection(SAMPLE_MATERIALS, "不存在的材料", "3");
-  assert.deepEqual(fallbackMat, { material: "亚克力", thickness: "3", empty: false });
-
-  const empty = resolveMaterialLabSelection({}, "胡桃木", "5");
-  assert.deepEqual(empty, { material: "", thickness: "", empty: true });
-});
 
 test("resolveCellEditorValues 切到未保存模式或空库时不残留上一项脏参数", () => {
   const walnutCut = resolveCellEditorValues(SAMPLE_MATERIALS, "胡桃木", "5", "cut");
@@ -213,12 +195,6 @@ test("材料测试载荷：默认功率×速度不变，轴参数、线距测试
   const sigB = matrixInputSignature({ material: "椴木", thickness: "3", xAxis: "interval" });
   assert.equal(isMatrixStale(sigA, sigB), true);
   assert.equal(isMatrixStale(sigA, matrixInputSignature({ material: "椴木", thickness: "3" })), false);
-
-  // 单元格显示与后端刻在样板上的标注一致
-  assert.equal(cellAxisText({ x_label: "40" }, "power", "x"), "40%");
-  assert.equal(cellAxisText({ y_label: "0.10" }, "interval", "y"), "0.10");
-  assert.equal(cellAxisText({ speed: 1200 }, "speed", "x"), "F1200");
-  assert.equal(cellAxisText({ passes: 2 }, "passes", "y"), "2遍");
 
   // 开刻确认写明轴参数、加工顺序与标注参数
   const prompt = buildMatrixConfirmPrompt({
@@ -540,12 +516,7 @@ test("综合测试卡（r108 2b）：激光器类型选项与默认值、请求�
   assert.equal(defaultLaserClassForMachine(registry, "10.0.0.99:23"), "diode_low");
   assert.equal(defaultLaserClassForMachine(null, "10.0.0.12:23"), "diode_low");
 
-  // 2. 测试类型按模式过滤：综合测试卡与线距测试只用于光栅雕刻
-  assert.deepEqual(testTypeOptionsForMode("raster").map((t) => t.id), ["matrix", "interval", "card"]);
-  assert.deepEqual(testTypeOptionsForMode("outline").map((t) => t.id), ["matrix"]);
-  assert.deepEqual(testTypeOptionsForMode("cut").map((t) => t.id), ["matrix"]);
-
-  // 3. 请求体构造：带 test_type=card 与 laser_class，不带固定功率/速度区间以让后端按激光器类型自动算区间
+  // 2. 请求体构造：带 test_type=card 与 laser_class，不带固定功率/速度区间以让后端按激光器类型自动算区间
   const built = buildMatrixPreviewPayload({
     material: "椴木",
     thickness: "3",
@@ -631,13 +602,6 @@ test("综合测试卡（r108 2b）：激光器类型选项与默认值、请求�
       gray_strip: { steps: Array.from({ length: 10 }, (_, i) => ({ index: i })) },
     },
   };
-  const summary = formatTestCardPreviewSummary(cardPreview);
-  assert.match(summary, /综合测试卡/);
-  assert.match(summary, /81\.0 × 84\.0 mm/);
-  assert.match(summary, /CO2 激光管/);
-  assert.match(summary, /功率×速度格子（25 格）/);
-  assert.match(summary, /10 级抖动灰阶条/);
-  assert.match(summary, /四角定位标记/);
 
   const confirm = buildMatrixConfirmPrompt({
     preview: cardPreview,

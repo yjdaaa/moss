@@ -1202,6 +1202,11 @@ try {
   // 2026-11-23 改显示文字拼音自动跟随；手动改过不覆盖，可按文字重新生成
   const wakeText = wakeGroup.locator("#voice-wakeword-text");
   const wakeCommand = wakeGroup.locator("#voice-wakeword-command");
+  // 输入框会先于拼音词库出现。先验证能从原文字重新生成，再测试自动跟随。
+  assert.equal(await wakeCommand.inputValue(), "ni hao xiao zhi");
+  await wakeCommand.clear();
+  await wakeGroup.locator("#voice-wakeword-regenerate").click();
+  assert.equal(await wakeCommand.inputValue(), "ni hao xiao zhi");
   await wakeText.fill("你好小乐");
   await page.waitForFunction(() => document.querySelector("#voice-wakeword-command")?.value === "ni hao xiao le");
   assert.equal(await wakeGroup.locator("#voice-wakeword-regenerate").count(), 0, "自动生成时不显示重新生成");

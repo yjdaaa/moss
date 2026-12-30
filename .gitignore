@@ -10,7 +10,6 @@ dist/
 # Test temporary directories, caches, and spike fixtures
 .tmp-*
 .runtime/
-crates/laser-api/fixture/payload.bin
 *.bin
 !/crates/moss-xiaozhi-display/assets/xiaozhi-fonts/*.bin
 

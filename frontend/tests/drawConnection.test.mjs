@@ -15,7 +15,6 @@ import {
   drawTargetReady,
   formatFramingStatus,
   framingConfirmText,
-  isDrawConnectionOk,
   isDrawPreviewStale,
   normalizeDrawImageStrategy,
   parseImportedSceneJson,
@@ -138,17 +137,6 @@ test("走边框确认文案与载荷：统一附带 relative_to_head 与正式�
   assert.deepEqual(buildDrawFramingPayload(form, 80, 50, outline).outline, outline);
   assert.equal(buildDrawFramingPayload(form, 80, 50, null).outline, undefined);
   assert.match(framingConfirmText(form, 80, 50, 3), /图形外轮廓（3 个点/);
-
-  const serialForm = { connection_mode: "serial", port: "COM5", baudrate: "115200" };
-  assert.equal(
-    isDrawConnectionOk(serialForm, { success: true, result: { serial_connected: true, network_connected: false } }),
-    true,
-    "串口握手成功必须判为连通",
-  );
-  assert.equal(
-    isDrawConnectionOk(form, { success: true, result: { serial_connected: true, network_connected: false } }),
-    false,
-  );
 });
 
 test("画板预览过期检测与场景 JSON 导入校验", () => {

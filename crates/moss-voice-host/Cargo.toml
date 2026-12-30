@@ -27,15 +27,12 @@ base64.workspace = true
 reqwest = { workspace = true, features = ["blocking", "rustls"] }
 image = { workspace = true, features = ["png", "jpeg"] }
 getrandom.workspace = true
-sha2.workspace = true
 axum.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
 
 [dev-dependencies]
 laser-runtime = { path = "../laser-runtime", features = ["test-memory-secret-store", "test-sql-access"] }
 tempfile.workspace = true
-flate2.workspace = true
-tar.workspace = true
 
 [lints]
 workspace = true

@@ -5,7 +5,6 @@ import {
   JOB_POLL_MS,
   acknowledgeStopPayload,
   cancelPayload,
-  dockPillText,
   estopPayload,
   formatDuration,
   jobGcodeUrl,
@@ -105,11 +104,6 @@ test("激光任务浮层：接口载荷转视图，坏数据不炸也不编造",
   const views = jobsView({ jobs: [liveJob, { job_id: "job-1", state: "unknown" }, { nothing: true }] });
   assert.equal(views.length, 2, "没有 job_id / workflow_id 的条目被忽略");
   assert.deepEqual(views.map((item) => item.jobId), ["job-1", "job-9"], "按任务标识稳定排序");
-
-  assert.equal(dockPillText(views), "2 个任务");
-  assert.equal(dockPillText(jobsView({ jobs: [liveJob] })), "37%");
-  assert.equal(dockPillText(jobsView({ jobs: [{ job_id: "j", state: "unknown" }] })), "进行中");
-  assert.equal(dockPillText([]), "");
 });
 
 test("走边框作业：暂停 / 继续 / 停止，没有温和取消与 G-code", async () => {

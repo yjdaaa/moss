@@ -176,36 +176,6 @@ export function midtoneLabel(raw, { midtoneTouched = false, machineMidtoneGamma 
   return state.source === "machine" ? `${base} · 这台机器实测` : base;
 }
 
-/** 图片“高级设置”折叠时的一行摘要：转换方式、行间距倍数与打开的开关。 */
-export function imageAdvancedSummary(imageMode, extras = {}, { midtoneTouched = false, machineMidtoneGamma = null } = {}) {
-  const label = IMAGE_MODE_OPTIONS.find((opt) => opt.value === normalizeImageMode(imageMode))?.label || "自动识别";
-  const parts = [label.replace(/（.*）$/, "")];
-  const scale = intervalScaleValue(extras.intervalScale);
-  if (extras.passThrough) parts.push("直通");
-  else parts.push(`行间距 ×${Number.isFinite(scale) ? scale : "?"}`);
-  if (extras.negative) parts.push("反相");
-  if (String(extras.dotWidthMm ?? "").trim() && Number(extras.dotWidthMm) > 0) parts.push(`点宽 ${extras.dotWidthMm} mm`);
-  const midtone = resolveImageMidtone({
-    midtoneGamma: extras.midtoneGamma,
-    midtoneTouched: Boolean(midtoneTouched || extras.midtoneTouched),
-    machineMidtoneGamma,
-  });
-  if (midtone.source === "machine" && Number.isFinite(midtone.displayValue)) {
-    parts.push(
-      midtone.displayValue === 1
-        ? "中间调 1.00（这台机器实测）"
-        : `中间调${midtone.displayValue > 1 ? "更深" : "更浅"} ${midtone.displayValue.toFixed(2)}（这台机器实测）`,
-    );
-  } else if (midtone.source === "user" && Number.isFinite(midtone.displayValue)) {
-    parts.push(
-      midtone.displayValue === 1
-        ? "中间调 1.00（不调整）"
-        : `中间调${midtone.displayValue > 1 ? "更深" : "更浅"} ${midtone.displayValue.toFixed(2)}`,
-    );
-  }
-  return parts.join(" · ");
-}
-
 /** 当前转换方式需要显示哪些专属输入。 */
 export function imageModeFields(imageMode) {
   return {
@@ -639,18 +609,6 @@ export function checkDerivedWorkbenchAdoption({
     };
   }
   return { ok: true, inheritedSignature: previewSignature };
-}
-
-/** 加工监视舱进度栏右侧的大白话状态文案（替代原先裸露的英文大写）。 */
-export function workbenchStatusLabel(overlayStatus, phase, hasWorkflow = false, canResume = true) {
-  if (overlayStatus === "preparing") return "握手与安全预检中…";
-  if (overlayStatus === "running" || overlayStatus === "sending") {
-    return phase === "awaiting_completion" ? "等待机器执行完成" : "正在雕刻下发";
-  }
-  if (overlayStatus === "completed") return "雕刻已完成";
-  if (overlayStatus === "failed") return "下发未完成";
-  if (overlayStatus === "cancelled") return canResume ? "已暂停取消（可续雕）" : "已取消（不可续雕）";
-  return hasWorkflow ? "就绪 · 等待开刻" : "等待计算轨迹";
 }
 
 function normalizeWarningList(items) {

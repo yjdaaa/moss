@@ -102,7 +102,14 @@ test("仅 Rust 源码改动覆盖反向依赖、跨平台依赖和设备安全�
   }
   assert.ok(!filter.includes("laser-core"));
   assert.equal(rustTestFilter([desktop]), "package(=laser-device) | package(=moss-desktop)");
-  assert.ok(rustTestFilter([voice, "crates/laser-core/src/font.rs"]).includes("package(=laser-tools)"));
+  const mixed = rustTestFilter([voice, "crates/laser-core/src/font.rs"]);
+  for (const name of ["moss-voice-server", "laser-core", "laser-api", "laser-mcp", "laser-device"]) {
+    assert.ok(mixed.includes(`package(=${name})`), mixed);
+  }
+  // 保底执行设备测试不等于设备源码改动。只有后者才沿依赖选中 laser-tools。
+  assert.ok(!mixed.includes("package(=laser-tools)"), mixed);
+  const device = rustTestFilter([voice, "crates/laser-device/src/lib.rs"]);
+  assert.ok(device.includes("package(=laser-tools)"), device);
 });
 
 test("手动、未知包、独立工作区、清单或混合改动保持全量", () => {

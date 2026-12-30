@@ -172,13 +172,6 @@ export function drawTargetMissingText(form) {
   return isSerial(form) ? "请先选择串口" : "请先填写设备 host/IP";
 }
 
-/** 判断 `/api/connection/check` 响应在当前所选连接方式（串口或网络）下是否真正握手连通。 */
-export function isDrawConnectionOk(form, result) {
-  if (!result?.success) return false;
-  const payload = result.result && typeof result.result === "object" ? result.result : {};
-  return isSerial(form) ? Boolean(payload.serial_connected) : Boolean(payload.network_connected);
-}
-
 /**
  * 橡皮筋走边框外轮廓相对预览外接框 `frame_mm` 允许的最大双向扫描偏移余量（mm）。
  * 与服务端 `crates/laser-api/src/safe_action.rs::HULL_SCAN_OFFSET_SLACK_MM`（2.1 mm = 2.0 mm + 0.1 mm 浮点容差）严格对齐。

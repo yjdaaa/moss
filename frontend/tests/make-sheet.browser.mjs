@@ -218,7 +218,7 @@ async function mountMakeShell(env, {
       const { AppDialogHost } = await import("/src/ui/AppDialog.jsx");
       const { DialogEstop } = await import("/src/app/DialogEstop.jsx");
       const { pressEstop } = await import("/src/shared/job/usePageEstop.js");
-      const { useEngraveSession } = await import("/src/engrave/index.js");
+      const { useEngraveSession } = await import("/src/engrave/useEngraveSession.js");
       const { MakeSheet } = await import("/src/features/make/MakeSheet.jsx");
 
       installPhoneLayout();

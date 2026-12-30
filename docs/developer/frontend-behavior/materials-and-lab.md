@@ -14,9 +14,7 @@
   - 增删厚度规格通过 `materialPayloads.js` 与 `MaterialDetailPage` 保留各厚度既有精细参数并同步清理移除的厚度；试刻入口复用统一的 `DeviceConnectionModal`，挂载不自行枚举覆写全局已存串口，弹窗串口下拉提供 `__custom__` 手动输入项与唯一共享常量 `SERIAL_BAUDRATES`，刷新串口仅在尚未保存串口时填首项、绝不覆盖已存非空串口。
 - **精细校准（原首次标定向导）**（r40，2026-11-16 用户决定；r58，2026-11-23；已迁入 `features/materials/FineCalibrationPage.jsx` / `FineCalibrationSheet.jsx`，状态函数在 `calibrationWizard.js`）：
   - 切换材料或厚度（`materialKey` 变化）时自动清空当前步骤未提交的测量与过扫描草稿、且过扫描保存区要求 `pattern && overscanAnswer === "dark"` 同时满足以防跨材料串台写入；
-  - 头部 `.lab-wizard-head` 为并排双按钮结构（左侧展开按钮 `#lab-wizard-toggle` + 右侧独立按钮 `#lab-wizard-defer`，不嵌套交互元素），还有没处理的步骤且未主动收起时默认展开，六步全部完成/跳过或用户点击右上「稍后」`#lab-wizard-defer` 后默认收成一行摘要（`首次标定向导 · 材料 · 厚度 · 已完成 x / 6 · 继续`），整体收起偏好记在 `localStorage` 的 `moss_ui_fold_lab-wizard`（`resolveWizardExpanded` / `readWizardFold` / `writeWizardFold`，读写 `try/catch`；6/6 全部完成时展开按钮文案为「收起」且收起不写全局 `closed`，切换到未标定新材料仍自动展开）；
-  - 每步只保留一句操作说明，且设置/完成与「跳过这一步 / 重做这一步」合并排在同一 `.lab-wizard-actions` 行内（窄屏自然换行）。
-  - 每一步的标题 `.lab-wizard-step-head` 都能单独展开 / 收起（r54，2026-11-22；`resolveOpenWizardStep` / `toggleWizardStep`）：六步标题并成一行，只写步骤名与完成状态（当前 / 待做 / 已完成 / 已跳过，窄屏自然换行），点开的那一步内容整行排在下面（2026-12-24 r136）；默认跟随当前该做的一步，点已展开的那步就全部收起、不会回落重新展开，点别的步骤换成那一步，一次只展开一步；完成或跳过一步后回到跟随下一步；标题带 `aria-expanded`。六步依次为
+  - 精细校准页与弹层按六步列出各项（`FineCalibrationPage.jsx` / `FineCalibrationSheet.jsx`），完成或跳过状态通过 `calibrationWizard.js` 持久化。六步依次为
   - ① 线距测试
   - ② 功率 × 速度矩阵（两步只把右侧校准矩阵设好——光栅、线距测试 / 功率 × 速度轴——由用户照常生成、【发送测试】确认、点选格子；光栅选格写回成功即标记完成）
   - ③ 双向扫描偏移（向导生成 `test_type=scan_offset` 方块，可填测试速度；刻完逐个速度填错位，“存进扫描偏移表”并进本机填充设置的速度表，同速度替换）
@@ -30,13 +28,13 @@
   - 导出由后端当场重读、只读不写，仍可点；标定向导与矩阵选格写回的是实测值，后端写入前也会重读材料库、读不到就拒绝，不受影响。
   - 浏览器测试 `tests/desktop-clarity.browser.mjs`。
 - 材料测试与材料库对齐 LightBurn（2026-11-16，技术书 r37；2026-11-23 r59 布局与功率百分比统一；2026-12-13 r108 第 2 步新增综合测试卡）：
-  - ① 校准矩阵在 `.lab-grid-2`（功率区间、速度区间、行列，6 个输入框顺序不变）下方新增 `.lab-test-axes`：测试类型（参数网格 / 线距测试 / 综合测试卡（功率×速度 + 灰阶条 + 定位标记），其中线距测试与综合测试卡只在光栅模式出现，由 `testTypeOptionsForMode` 过滤）、列参数与行参数（功率 / 速度 / 线距 / 遍数，线距只在光栅模式可选，默认列 = 功率、行 = 速度）、按需出现的线距区间与遍数区间、“刻行列标注”勾选（默认开），各轴 `<label>` 与 `<select>`/`<input>` 互为兄弟节点包裹在 `.lab-axis-field` 内以免被标签省略规则截断；
+  - ① 校准矩阵在 `.lab-grid-2`（功率区间、速度区间、行列，6 个输入框顺序不变）下方新增 `.lab-test-axes`：测试类型（参数网格 / 线距测试 / 综合测试卡（功率×速度 + 灰阶条 + 定位标记），其中线距测试与综合测试卡只在光栅模式出现）、列参数与行参数（功率 / 速度 / 线距 / 遍数，线距只在光栅模式可选，默认列 = 功率、行 = 速度）、按需出现的线距区间与遍数区间、“刻行列标注”勾选（默认开），各轴 `<label>` 与 `<select>`/`<input>` 互为兄弟节点包裹在 `.lab-axis-field` 内以免被标签省略规则截断；
   - 线距测试显示起止线距与方块数（默认 0.08 ~ 0.16 mm、9 块）；
   - 综合测试卡显示「激光器类型」下拉 `#lab-laser-class`（`二极管 5–10W` / `二极管 20W 以上` / `CO2 激光管`，默认读 `GET /api/machines` 并经 `linkCheckTarget` / `findRegisteredMachine` 匹配当前连接机器的 `laser_class`，未登记或未设置时回落 `diode_low`；修改后同步发 `POST /api/machines {action:"set_laser_class", target, laser_class}` 写入名册，机器未登记或局域网只读时仅用于本次请求、不报错打扰）与行列输入（默认 5×5），请求体带 `test_type:"card"` 与 `laser_class`（不传手填功率/速度上下限，由后端按激光器类型、当前材料推荐与机器最大速度自动计算）。
   - 离开光栅模式时自动把线距测试 / 综合测试卡 / 线距轴换回默认。
   - ② **材料与试刻功率统一为 `0–100%` 显示与输入**（`MaterialRecipeSheet.jsx` / `TestBurnSheet.jsx` + `materialLabState.js` 的 `powerScaleToPercent` / `percentToPowerScale` / `formatPowerScaleHint`）：前端以 `0–100%`（最多保留一位小数，`×10 / ÷10` 往返无漂移；越界输入不静默钳成 `100%`，由校验报错拦截）展示激光功率与校准矩阵功率区间，输入框旁小字标注对应 S 值（如 `对应 S420 / 1000`、`对应 S100~S600`），**后端存储与 API 契约（`0–1000`）完全不变**；
   - 请求体由 `materialLabState.js::buildMatrixPreviewPayload` 构造（默认请求只比旧版多 `x_axis`/`y_axis`/`labels`），两轴相同、线距或综合测试卡用于非光栅、功率越界等在前端先拦下；`matrixInputSignature` 纳入新字段（含综合测试卡的 `laserClass`），改任一项旧矩阵即过期。
-  - ③ 试刻预览面板（`TestBurnBoard.jsx`）按实物方向排列每格序号与列 / 行参数值（与刻在样板上的 `x_label`/`y_label` 一致），悬停显示百分比与 S 值、线距及“第 N 个加工”，综合测试卡用 `formatTestCardPreviewSummary` 写清卡上三部分（功率×速度格子、10 级抖动灰阶条、四角定位标记）与外框尺寸，生成成功提示区分“综合测试卡”，发送状态由 `matrixPollOutcome` 归一化显示中文（不宣称硬件已停止）；
+  - ③ 试刻预览面板（`TestBurnBoard.jsx`）按实物方向排列每格序号与列 / 行参数值（与刻在样板上的 `x_label`/`y_label` 一致），悬停显示百分比与 S 值、线距及“第 N 个加工”，综合测试卡展示外框尺寸、激光器类型与卡上三部分内容，生成成功提示区分“综合测试卡”，发送状态由 `matrixPollOutcome` 归一化显示中文（不宣称硬件已停止）；
   - 开刻确认（`buildMatrixConfirmPrompt`）写明功率百分比与 S 值、轴参数或线距区间（综合测试卡标题与正文均注明“综合测试卡”与三部分内容）、加工顺序与标注功率速度；发送、轮询与选格写回完全复用现有矩阵流程，不新增发送路径。
   - ④ 跨页一次性跳转意图（`materialLabState.js::requestMaterialLabIntent` / `takeMaterialLabIntent`，`sessionStorage` 键 `moss_material_lab_intent` + 事件 `moss:material-lab-intent`）：从 AI 中心等处跳到材料实验室时自动选中综合测试卡并带入所选激光器类型，挂载读取一次后立即清除，绝不自动生成或自动发送。
   - ⑤ 参数编辑器“材料别名”跨两列（`.lab-box-3`），新增“条目标题（可选）”、点距字段改名“线距 / 点距 (mm)”，雕刻模式下多一个“存为表面通用”按钮；厚度标签对表面条目显示“表面通用”（`thicknessChipLabel`），删除表面条目发送 `surface:true`，不会误删整材料。选格写回线距与遍数，表面条目矩阵写回表面条目。

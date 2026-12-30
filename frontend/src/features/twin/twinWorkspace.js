@@ -209,37 +209,8 @@ export function resolveMachineWorkspace(
 export const MAX_XY_TRAVEL_MM = 2000;
 export const MAX_Z_TRAVEL_MM = 500;
 
-export function normalizeWorkspaceLimits(patch = {}, base = null) {
-  const fallback = base || {
-    x_travel_mm: YISU_V1_PROFILE.xTravelMm,
-    y_travel_mm: YISU_V1_PROFILE.yTravelMm,
-    z_travel_mm: YISU_V1_PROFILE.zTravelMm,
-    from_hardware: false,
-  };
-  return {
-    ...fallback,
-    ...patch,
-    x_travel_mm: clamp(
-      Number(patch?.x_travel_mm ?? fallback.x_travel_mm) || YISU_V1_PROFILE.xTravelMm,
-      20,
-      MAX_XY_TRAVEL_MM,
-    ),
-    y_travel_mm: clamp(
-      Number(patch?.y_travel_mm ?? fallback.y_travel_mm) || YISU_V1_PROFILE.yTravelMm,
-      20,
-      MAX_XY_TRAVEL_MM,
-    ),
-    z_travel_mm: clamp(
-      Number(patch?.z_travel_mm ?? fallback.z_travel_mm) || YISU_V1_PROFILE.zTravelMm,
-      5,
-      MAX_Z_TRAVEL_MM,
-    ),
-  };
-}
-
 /** 数字孪生材料配置本地存储键（N6：材料内偏移控件已删除，读写时恒置 0 并清除遗留偏移键）。 */
 export const TWIN_MATERIAL_STORAGE_KEY = "moss_yisu_material_config_v1";
-const LEGACY_TWIN_OFFSET_KEYS = ["textOffsetX", "textOffsetY", "contentOffsetX", "contentOffsetY"];
 
 function sanitizeTwinMaterialBase(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -250,43 +221,6 @@ function sanitizeTwinMaterialBase(raw) {
     thicknessMm: Number(src.thicknessMm) > 0 ? Number(src.thicknessMm) : 3,
     offsetX: Number.isFinite(Number(src.offsetX)) ? Number(src.offsetX) : 0,
     offsetY: Number.isFinite(Number(src.offsetY)) ? Number(src.offsetY) : 0,
-  };
-}
-
-/**
- * 读取数字孪生材料配置：恒令 `textOffsetX = 0`、`textOffsetY = 0`，
- * 若本地存储中残留旧偏移字段则当场清理写回，确保 3D 预览与真实刀路一致。
- */
-export function loadTwinMaterialConfig(storage = globalThis.localStorage) {
-  try {
-    const raw = storage?.getItem?.(TWIN_MATERIAL_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") {
-        const cleaned = sanitizeTwinMaterialBase(parsed);
-        const hadLegacyOffset = LEGACY_TWIN_OFFSET_KEYS.some((key) => key in parsed);
-        if (hadLegacyOffset) {
-          try {
-            storage?.setItem?.(TWIN_MATERIAL_STORAGE_KEY, JSON.stringify(cleaned));
-          } catch (_writeErr) {
-            // 存储不可写时仍保证内存态偏移归零
-          }
-        }
-        return { ...cleaned, textOffsetX: 0, textOffsetY: 0 };
-      }
-    }
-  } catch (_e) {
-    // ignore
-  }
-  return {
-    autoSize: false,
-    widthMm: 80,
-    heightMm: 80,
-    thicknessMm: 3,
-    offsetX: 0,
-    offsetY: 0,
-    textOffsetX: 0,
-    textOffsetY: 0,
   };
 }
 

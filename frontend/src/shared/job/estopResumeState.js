@@ -104,10 +104,3 @@ export function formatResumeActionLabel(sendProgress) {
   const startLine = getResumeStartLine(sendProgress);
   return `从第 ${startLine} 行继续加工 (断点续雕)`;
 }
-
-export function formatResumePrompt(sendProgress) {
-  const resumable = Math.max(0, Math.trunc(Number(sendProgress?.resumable_from_line) || 0));
-  const total = Math.max(0, Math.trunc(Number(sendProgress?.total_lines ?? sendProgress?.total) || 0));
-  const startLine = resumable + 1;
-  return `当前任务已在第 ${resumable}/${total} 行安全停机。可从第 ${startLine} 行断点继续下发剩余 ${Math.max(0, total - resumable)} 行代码。`;
-}

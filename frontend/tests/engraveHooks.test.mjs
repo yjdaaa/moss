@@ -3,21 +3,19 @@ import test from "node:test";
 import { createHookHost, flushTick, withMockBrowser } from "./_hookHost.mjs";
 import { ssrLoadModule } from "./_viteSsr.mjs";
 
+const { useEngraveDraft } = await ssrLoadModule("/src/engrave/useEngraveDraft.js");
+const { useEngravePreview, shouldRetryWithoutReplaceDraft } = await ssrLoadModule("/src/engrave/useEngravePreview.js");
+const { useEngraveFraming } = await ssrLoadModule("/src/engrave/useEngraveFraming.js");
+const { useEngraveSend } = await ssrLoadModule("/src/engrave/useEngraveSend.js");
+const { useLiveOverride } = await ssrLoadModule("/src/engrave/useLiveOverride.js");
+const { useEngraveFeedback } = await ssrLoadModule("/src/engrave/useEngraveFeedback.js");
+const { useRecentWorks, filterEngravedWorks } = await ssrLoadModule("/src/engrave/useRecentWorks.js");
+const { useGcodeExport } = await ssrLoadModule("/src/engrave/useGcodeExport.js");
 const {
-  useEngraveDraft,
-  useEngravePreview,
-  shouldRetryWithoutReplaceDraft,
-  useEngraveFraming,
-  useEngraveSend,
-  useLiveOverride,
-  useEngraveFeedback,
-  useRecentWorks,
-  filterEngravedWorks,
-  useGcodeExport,
   buildMakeConfirmDialogOptions,
   buildMakeFramingDialogOptions,
   photoCenterOverscanNote,
-} = await ssrLoadModule("/src/engrave/index.js");
+} = await ssrLoadModule("/src/engrave/makeConfirmPrompt.js");
 
 const appDialog = await ssrLoadModule("/src/ui/appDialog.js");
 const estopBus = await ssrLoadModule("/src/shared/job/estopBus.js");

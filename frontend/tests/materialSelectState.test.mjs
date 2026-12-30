@@ -8,10 +8,7 @@ import {
   applyMaterialLibraryRefresh,
   applyMaterialSelectChange,
   extractUiMaterialOptions,
-  formatMaterialRecommendationSummary,
   loadUiMaterialOptions,
-  loadUiMaterialRecommendation,
-  mapDrawModeToRecommendationQuery,
   normalizeMaterialOptions,
   pickThicknessForMaterial,
   restoreMaterialSelectState,
@@ -329,98 +326,6 @@ test("successful retry after initial failure restores a known saved material", (
   assert.equal(unknown.mode, "custom");
   assert.equal(unknown.material, "手填材料");
   assert.equal(unknown.thickness_mm, "1.2");
-});
-
-test("loadUiMaterialRecommendation covers success and 8777-style failures", async () => {
-  const successFetch = async (url) => {
-    assert.match(String(url), /material-recommendation/);
-    assert.match(String(url), /engraving_mode=outline/);
-    return {
-      ok: true,
-      status: 200,
-      async json() {
-        return {
-          success: true,
-          result: {
-            material: "纸板",
-            thickness_mm: 4,
-            matched_thickness_mm: 3,
-            match: "nearest_thickness",
-            laser_mode: "engrave",
-            engraving_mode: "outline",
-            laser_max_power: 280,
-            feed_rate: 450,
-            passes: 2,
-          },
-        };
-      },
-    };
-  };
-  const success = await loadUiMaterialRecommendation(
-    { material: "纸板", thickness_mm: 4, laser_mode: "engrave", engraving_mode: "outline" },
-    successFetch,
-  );
-  assert.equal(success.ok, true);
-  assert.equal(success.recommendation.laser_max_power, 280);
-  assert.match(success.summary, /S280/);
-  assert.match(success.summary, /最接近的 3mm/);
-
-  const htmlFetch = async () => ({
-    ok: true,
-    status: 200,
-    async json() {
-      throw new SyntaxError("Unexpected token < in JSON");
-    },
-  });
-  const html = await loadUiMaterialRecommendation(
-    { material: "纸板", thickness_mm: 3, laser_mode: "engrave", engraving_mode: "raster" },
-    htmlFetch,
-  );
-  assert.equal(html.ok, false);
-  assert.equal(html.reason, "load_error");
-  assert.match(html.summary, /暂无匹配参数/);
-
-  const badEnvelope = async () => ({
-    ok: false,
-    status: 404,
-    async json() {
-      return { success: false, result: "未找到路径" };
-    },
-  });
-  const bad = await loadUiMaterialRecommendation(
-    { material: "纸板", thickness_mm: 3, laser_mode: "cut" },
-    badEnvelope,
-  );
-  assert.equal(bad.ok, false);
-  assert.equal(bad.reason, "invalid_payload");
-
-  const network = async () => {
-    throw new Error("network down");
-  };
-  const net = await loadUiMaterialRecommendation(
-    { material: "纸板", thickness_mm: 3, laser_mode: "engrave", engraving_mode: "raster" },
-    network,
-  );
-  assert.equal(net.ok, false);
-  assert.equal(net.reason, "load_error");
-
-  assert.deepEqual(mapDrawModeToRecommendationQuery("outline"), {
-    laser_mode: "engrave",
-    engraving_mode: "outline",
-  });
-  assert.deepEqual(mapDrawModeToRecommendationQuery("raster"), {
-    laser_mode: "engrave",
-    engraving_mode: "raster",
-  });
-  assert.equal(
-    formatMaterialRecommendationSummary({
-      laser_mode: "cut",
-      laser_max_power: 900,
-      feed_rate: 200,
-      passes: 3,
-    }),
-    "材料库推荐：S900 / F200 / 3次 / cut",
-  );
 });
 
 test("subscribeMaterialsUpdated filters messages, cleans up, and tolerates missing BroadcastChannel", () => {

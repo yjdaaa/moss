@@ -18,7 +18,7 @@
   - 一个全局值存在后端（`GET/POST /api/engrave-route`，`settings.json` 的 `laser_engrave_route`），前端只读写它、不存本地。
   - 创作弹层「更多设置」（`MakeMoreSheet.jsx` 里的“线条画法”，手机只读禁用）与画板「怎么刻 → 更多设置」（`DrawCraftPanel.jsx` 里的“处理方式” `#draw-engrave-route`，写作“沿线条走 / 转成图片”，并写明写字和小智也会跟着改）是同一个值的两处入口；
   - `useEngraveRoute.js` 在挂载、窗口获得焦点、页面重新可见时重读，并由 `main.jsx` 轮询 `/api/system/info` 的 `laser_engrave_route`（`syncEngraveRouteFromSystemInfo`）跨窗口联动，切换时立即生效并以 window 事件 `moss:engrave-route` 广播给另一页，保存失败回到原值并弹提示（403 时“连接电脑时只能查看雕刻路线，请在电脑上的 MOSS 里切换”）；局域网（手机）模式禁用。
-  - 纯逻辑在 `engraveRoute.js`（`normalizeEngraveRoute`、`engraveRouteSaveOutcome`、`textStyleAvailable`、`effectiveTextStyle` 等，单元测试 `tests/engraveRoute.test.mjs`）。
+  - 纯逻辑在 `engraveRoute.js`（`normalizeEngraveRoute`、`engraveRouteSaveOutcome`、`effectiveTextStyle` 等，单元测试 `tests/engraveRoute.test.mjs`）。
   - 语音 / AI 生成的文字任务在后端按同一个值生成，AI 预览窗注明“雕刻路线：转图片（文字渲染成位图逐行扫描）”与后端的 `route_note`。
 - **对刀起点**（r48，2026-11-17 用户决定；r59，2026-11-23 小图示）：
   - 工作台文字的“对刀起点” `#wb-text-origin`（木牌中心默认 / 左下角）改为读写后端全局设置 `GET/POST /api/text-origin`（`useTextOrigin.js`，纯逻辑 `textOrigin.js`），挂载、窗口获得焦点、页面重新可见时重读，并由 `main.jsx` 轮询 `/api/system/info` 的 `laser_text_origin`（`syncTextOriginFromSystemInfo`）跨窗口联动，切换后以 window 事件 `moss:text-origin` 广播，保存失败回到原值并提示；
@@ -28,7 +28,7 @@
 - **只显示当前模式能用的选项**（r46，2026-11-17 用户决定：“就像语音中心的 moss 内置服务只显示他有的功能”）：
   - 不能用的选项不列出，而不是置灰。
   - **工作台文字**：矢量时刻法四项（轮廓描边 / 实心填充 / 排线填充 / 外框切割）；
-  - 转图片时创作弹层文字样式固定为实心扫描（`engraveRoute.js::textStyleAvailable`，描边、排线填充与纯文字整件切穿均禁用；已选的其他刻法按实心发送、原选择保留，切回矢量恢复），「更多设置」下的设置只剩扫描设置（`FillFields` `scanOnly`：双向、扫描偏移与速度表、过扫描；不显示分组、角度、交叉排线、走刀、精细程度与“保存到材料库”）。
+  - 转图片时创作弹层文字样式固定为实心扫描（`engraveRoute.js::effectiveTextStyle`，描边、排线填充与纯文字整件切穿均禁用；已选的其他刻法按实心发送、原选择保留，切回矢量恢复），「更多设置」下的设置只剩扫描设置（`FillFields` `scanOnly`：双向、扫描偏移与速度表、过扫描；不显示分组、角度、交叉排线、走刀、精细程度与“保存到材料库”）。
   - 文字请求不带 `engrave_route`（始终跟开关），开关值计入预览签名；结果的 `route_note` 显示在监控卡 `#wb-route-note`。
   - **工作台照片**：图片工具下方显示同一份扫描设置 `#wb-img-fill-options`（`scanOnly`），上传图片时作为 `fill_options` 发送（`fillOptions.js::rasterScanPayload`，计入图片预览签名 `rasterScanSignature`）。
 - **画板刻法**（r45 去掉“生成策略”里的矢量，r46 统一成“刻法”并按路线只列能用的；r63 补齐位图/表面材料与光栅细项门禁）：
@@ -108,7 +108,7 @@
   - 预设只把高级字段填成固定值，不另存状态：当前字段与哪个预设一致就高亮哪个，改了预设字段就取消三档选中并在副标题标明自定义；“均衡”等于原默认值，不点预设时请求与以前完全相同。
   - ① 填充：创作弹层（矢量填实）与画板（`#draw-fill-preset`）有扫描填充时显示「精细程度」，细项收在折叠行；快速 = 自动选最快 + 双向（2026-12-25 起，原为逐块填充；本机存着旧“快速”的由 `readFillSettings` 换成自动选最快，写回时带 `fastIsAuto` 标记，之后手动选的逐块填充不再改，材料库里存的不动），均衡 = 一次填完 + 双向，精细 = 一次填完 + 单向 + 交叉排线；
   - 过扫描、角度、扫描偏移 / 偏移表、机器加速度、走刀两项与切割设置不受预设影响（2026-11-17 技术书 r43：材料库 / 标定向导给的固定过扫描点预设后保留）。只描轮廓 / 外框切割不显示预设。
-  - ② 图片：工作台 `#wb-image-preset` 在成品宽高之前，转换方式、行间距倍数（`#wb-image-interval-scale`，0.5～3，留空 = 1）、网点 / 灰度项、点宽补偿、反相、直通收进默认折叠的 `#wb-image-advanced`（摘要 `imageAdvancedSummary`）；快速 = 自动识别 + 行间距 ×1.5，均衡 = 自动识别 + ×1，精细 = Jarvis + ×0.8。
+  - ② 图片：工作台 `#wb-image-preset` 在成品宽高之前，转换方式、行间距倍数（`#wb-image-interval-scale`，0.5～3，留空 = 1）、网点 / 灰度项、点宽补偿、反相、直通收进默认折叠的 `#wb-image-advanced`；快速 = 自动识别 + 行间距 ×1.5，均衡 = 自动识别 + ×1，精细 = Jarvis + ×0.8。
   - 倍数 ≠ 1 且未开直通时提交 `line_interval_scale`，计入预览签名（留空与 1 视为相同）。
 - **按加速度估算工时**（2026-11-16，融合技术书 r35）：
   - 工作台握手（`/api/connection/check`）与画板“测试连接”成功时，`machine_limits` 里的加速度 / 最大速度 / 转角偏差经 `fillOptions.js::machineMotionFromLimits` 记到 `localStorage` 的 `moss.machineMotion.v1`；工作台文字 / 图片 / 导入 G-code 与画板预览随请求带 `machine_motion`（`machineMotionPayload`；填充设置里手填的“机器加速度”优先，两轴同值）。
@@ -189,7 +189,7 @@
 实现：`src/shared/job/repeatSendGuard.js`；测试：`tests/repeatSendGuard.test.mjs`。
 
 - 预览成功后记录响应中的 64 位十六进制 `content_fingerprint`。
-- 当前指纹与上次已接受指纹相同时，确认发送必须勾选"已移动材料/原点"确认框，否则 `canSubmitConfirmSend` 返回 false。
+- 当前指纹与上次已接受指纹相同时，`requiresMovedMaterialAcknowledgement` 返回 true，确认发送必须勾选"已移动材料/原点"确认框。
 - 上次已接受指纹保存在 `localStorage` 键 `laserLab.repeatSend.v1.lastAcceptedFingerprint`。这只是浏览器侧提醒，不替代后端 `confirmed=true`、材料冻结与 SHA 门禁。
 - 工作台开刻与通道（2026-12-11）：
   - 有上次下发记录而本次刀路 SHA 尚未冻结（`defer_gcode` 后台仍在落盘）时，确认框首行明说“无法比对是否与上次相同”，不再静默省略防重刻提醒；等落盘与等确认框期间连点开刻只跑一条流程（`runExclusive`）。

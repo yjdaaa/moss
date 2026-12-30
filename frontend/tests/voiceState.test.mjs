@@ -49,11 +49,6 @@ import {
   builtinDeviceControlsView,
   parseAsrCorrectionLine,
   parseTtsReadingLine,
-  emptyForm,
-  finalUrl,
-  isSectionBlank,
-  isLoopbackServiceUrl,
-  serviceUrlPort,
   activeManagedCloneEngine,
   managedCloneActive,
   managedCloneEngineId,
@@ -67,9 +62,6 @@ import {
   builtinSectionSourceView,
   maskLogLine,
   modeConfirmText,
-  sectionFingerprint,
-  sectionInputError,
-  sectionPayload,
   voiceCenterAvailable,
   voiceErrorText,
   builtinDeviceView,
@@ -78,8 +70,6 @@ import {
   allowDeviceConfirmText,
   removeDeviceConfirmText,
   builtinModeView,
-  DOUBAO_DEFAULTS,
-  switchKind,
   formatBytes,
   localModelGroups,
   localModelLayout,
@@ -132,33 +122,6 @@ test("语音中心只在桌面端（有 invoke、有桌面会话、非手机远�
   assert.equal(voiceCenterAvailable({ hasInvoke: false, desktopSession: true, remote: false }), false);
   assert.equal(voiceCenterAvailable({ hasInvoke: true, desktopSession: false, remote: false }), false);
   assert.equal(voiceCenterAvailable({ hasInvoke: true, desktopSession: true, remote: true }), false);
-});
-
-test("最终地址与桌面端规则一致", () => {
-  assert.equal(finalUrl("llm", " https://h/v1/ "), "https://h/v1");
-  assert.equal(finalUrl("llm", "https://h/v1/chat/completions"), "https://h/v1");
-  assert.equal(finalUrl("asr", "https://h/v1"), "https://h/v1/audio/transcriptions");
-  assert.equal(finalUrl("asr", "https://h/v1/audio/transcriptions/"), "https://h/v1/audio/transcriptions");
-  assert.equal(finalUrl("tts", "https://h/v1"), "https://h/v1/audio/speech");
-  assert.equal(finalUrl("tts", ""), "");
-});
-
-test("必填检查与留空分区", () => {
-  assert.equal(isSectionBlank(emptyForm("llm")), true);
-  assert.equal(sectionInputError("llm", { url: "", model: "m" }), "请填写地址");
-  assert.equal(sectionInputError("llm", { url: "ftp://h", model: "m" }), "地址必须以 http:// 或 https:// 开头");
-  assert.equal(sectionInputError("llm", { url: "https://<host>/v1", model: "m" }), "地址包含空白或占位符");
-  assert.equal(sectionInputError("llm", { url: "https://h/v1", model: "" }), "请填写模型名");
-  assert.equal(sectionInputError("tts", { url: "https://h", model: "tts-1", voice: "", speed: "1" }), "请填写音色");
-  assert.equal(sectionInputError("tts", { url: "https://h", model: "tts-1", voice: "alloy", speed: "9" }), "语速须在 0.25 ~ 4.0 之间");
-  assert.equal(sectionInputError("tts", { url: "https://h", model: "tts-1", voice: "alloy", speed: "1.2" }), "");
-  assert.deepEqual(sectionPayload("tts", { url: " https://h ", api_key: " k ", model: "m", voice: "v", speed: "1.5" }), {
-    url: "https://h",
-    api_key: "k",
-    model: "m",
-    voice: "v",
-    speed: 1.5,
-  });
 });
 
 test("设备状态：官方链路无法判断时显示未知，不猜（§9.4.2）", () => {
@@ -469,35 +432,6 @@ test("本地模型可选：分组、改选合成模型换默认音色、按模�
   assert.equal(ttsStep.ok, true, "Qwen3-TTS 使用独立 speech 运行时，不因缺 moss-voice-local 报错");
 });
 
-test("NV7: 豆包流式的表单、校验与指纹", () => {
-  // 切到豆包：填入默认地址与资源 ID，保留音色；地址换了来源，手填未保存的密钥清空，不发给另一家；再切回清掉豆包地址
-  const tts = { url: "https://h/v1", api_key: "k", model: "tts-1", voice: "v", speed: "1.2" };
-  const doubao = switchKind("tts", tts, "doubao");
-  assert.deepEqual(doubao, { ...tts, api_key: "", kind: "doubao", url: DOUBAO_DEFAULTS.tts.url, model: DOUBAO_DEFAULTS.tts.model });
-  // 同一来源（已是豆包 wss 地址）切换时保留密钥
-  const sameOrigin = { ...tts, url: DOUBAO_DEFAULTS.tts.url };
-  assert.equal(switchKind("tts", sameOrigin, "doubao").api_key, "k");
-  const back = switchKind("tts", doubao, "openai");
-  assert.equal(back.kind, undefined);
-  assert.equal(back.url, "");
-  assert.equal(back.model, "");
-  assert.equal(back.voice, "v");
-  // 提交内容带 kind；OpenAI 兼容不带（外部服务端向导不受影响）
-  assert.equal(sectionPayload("tts", doubao).kind, "doubao");
-  assert.equal("kind" in sectionPayload("tts", tts), false);
-  // 地址留空用默认地址；资源 ID 可留空
-  assert.equal(finalUrl("asr", "", "doubao"), DOUBAO_DEFAULTS.asr.url);
-  assert.equal(finalUrl("asr", "wss://x/y/", "doubao"), "wss://x/y");
-  assert.equal(sectionInputError("asr", { kind: "doubao", url: "", model: "", api_key: "k" }), "");
-  assert.equal(sectionInputError("asr", { kind: "doubao", url: "https://h", model: "" }), "豆包地址必须以 wss:// 开头");
-  assert.equal(sectionInputError("tts", { ...doubao, voice: "" }), "请填写豆包音色");
-  assert.equal(sectionInputError("tts", { ...doubao, speed: "3" }), "豆包语速须在 0.5 ~ 2.0 之间");
-  assert.equal(sectionInputError("llm", { kind: "doubao", url: "", model: "" }), "大模型只支持 OpenAI 兼容接口");
-  // 接口类型参与指纹：换类型后必须重新测试
-  assert.notEqual(sectionFingerprint("tts", doubao), sectionFingerprint("tts", { ...doubao, kind: undefined }));
-  // 已保存的豆包设置预填表单
-});
-
 test("NV8: 接入点状态、身份、工具开关名单与新增校验", () => {
   assert.equal(endpointLabel("primary"), "主接入点");
   assert.equal(endpointLabel("extra-3"), "附加接入点 3");
@@ -688,77 +622,6 @@ test("Agent 卡：严格模式未开时提示；CLI 不可用时给原因；运�
   assert.equal(ready.runs[1].stoppable, true);
 });
 
-test("内置云端模型：全量模型列表地址推导、自动拉取条件与下拉多词查询过滤", async () => {
-  const {
-    DOUBAO_MODEL_OPTIONS,
-    canAutoFetchModels,
-    filterModelOptions,
-    modelsListError,
-    modelsListKey,
-    modelsListUrl,
-  } = await import("../src/shared/voice/voiceState.js");
-  assert.equal(modelsListUrl(" https://api.example.test/v1/ "), "https://api.example.test/v1/models");
-  assert.equal(modelsListUrl("https://api.example.test/v1/chat/completions"), "https://api.example.test/v1/models");
-  assert.equal(modelsListUrl("https://api.example.test/v1/audio/transcriptions/"), "https://api.example.test/v1/models");
-  assert.equal(modelsListUrl("https://api.example.test/v1/audio/speech"), "https://api.example.test/v1/models");
-  assert.equal(modelsListUrl("https://api.example.test/v1/models"), "https://api.example.test/v1/models");
-
-  assert.equal(modelsListError({ url: "" }), "请先填写地址");
-  assert.equal(modelsListError({ url: "wss://x" }), "地址必须以 http:// 或 https:// 开头");
-  assert.equal(modelsListError({ kind: "doubao", url: "" }), "");
-
-  assert.equal(canAutoFetchModels({ url: "https://api.example.test/v1", api_key: "" }, { key_set: false }), false, "公有云未填密钥时不自动盲发");
-  assert.equal(canAutoFetchModels({ url: "https://api.example.test/v1", api_key: "sk-x" }, { key_set: false }), true);
-  assert.equal(canAutoFetchModels({ url: "https://api.example.test/v1", api_key: "" }, { key_set: true }), true, "本机已存密钥可直接自动拉取");
-  assert.equal(canAutoFetchModels({ url: "http://127.0.0.1:11434/v1", api_key: "" }, { key_set: false }), true, "本机回环服务免密钥可自动拉取");
-  assert.equal(canAutoFetchModels({ kind: "doubao", url: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async", api_key: "k" }, {}), false);
-  assert.notEqual(
-    modelsListKey({ url: "https://a.example.test/v1", api_key: "k1" }, {}),
-    modelsListKey({ url: "https://a.example.test/v1", api_key: "k2" }, {}),
-  );
-
-  const remote = [
-    "cline-pass/deepseek-v4.1-flash",
-    "Qwen/Qwen2.5-7B-Instruct",
-    "FunAudioLLM/SenseVoiceSmall",
-    "MOSS/CosyVoice2-0.5B",
-    "Qwen/Qwen2.5-Omni-7B",
-    "Qwen/Qwen2-Audio-7B-Instruct",
-    "BAAI/bge-m3",
-  ];
-  const all = filterModelOptions(remote, "Qwen/Qwen2.5-7B-Instruct", false);
-  assert.equal(all.length, 7, "未开启分区过滤时返回全部模型");
-  assert.equal(all[0].hint, "ClinePass 订阅");
-  assert.equal(all[0].displayHint, "ClinePass 订阅 · 大模型");
-  assert.equal(all[2].displayHint, "语音识别");
-  assert.equal(all[3].displayHint, "语音合成");
-  assert.equal(all[4].displayHint, "大模型 · 语音识别 · 语音合成", "Omni 全能模型标注三项用途");
-  assert.equal(all[5].displayHint, "大模型 · 语音识别", "Audio-Instruct 标注两项用途");
-
-  // 按分区自动筛选：多能力模型同时出现在它支持的多个分区里，向量模型不污染任何分区
-  assert.deepEqual(
-    filterModelOptions(remote, "", false, { section: "llm", onlyMatched: true }).map((item) => item.id),
-    ["cline-pass/deepseek-v4.1-flash", "Qwen/Qwen2.5-7B-Instruct", "Qwen/Qwen2.5-Omni-7B", "Qwen/Qwen2-Audio-7B-Instruct"],
-  );
-  assert.deepEqual(
-    filterModelOptions(remote, "", false, { section: "asr", onlyMatched: true }).map((item) => item.id),
-    ["FunAudioLLM/SenseVoiceSmall", "Qwen/Qwen2.5-Omni-7B", "Qwen/Qwen2-Audio-7B-Instruct"],
-  );
-  assert.deepEqual(
-    filterModelOptions(remote, "", false, { section: "tts", onlyMatched: true }).map((item) => item.id),
-    ["MOSS/CosyVoice2-0.5B", "Qwen/Qwen2.5-Omni-7B"],
-  );
-  assert.deepEqual(
-    filterModelOptions(remote, "订阅 flash", true).map((item) => item.id),
-    ["cline-pass/deepseek-v4.1-flash"],
-  );
-  assert.deepEqual(
-    filterModelOptions(remote, "sense small", true).map((item) => item.id),
-    ["FunAudioLLM/SenseVoiceSmall"],
-  );
-  assert.ok(DOUBAO_MODEL_OPTIONS.asr.length >= 2 && DOUBAO_MODEL_OPTIONS.tts.length >= 2);
-});
-
 test("内置模型自由混搭视图与一键切换云端/本地载荷（云端配置保留备用）", async () => {
   const { builtinSectionSourceView, builtinSourceSwitchPayload, recommendationState } = await import("../src/shared/voice/voiceState.js");
   const status = {
@@ -888,47 +751,6 @@ test("内置模型自由混搭视图与一键切换云端/本地载荷（云端�
     },
   };
   assert.equal(builtinSectionSourceView("jev", localLayaReadyStatus).selectValue, "local:laya_multilingual");
-});
-test("服务端 model_sections 融合与 TTS 常用音色预设", async () => {
-  const {
-    applyDefaultTtsVoice,
-    filterModelOptions,
-    finalUrl,
-    sectionInputError,
-    ttsVoiceOptionsFor,
-  } = await import("../src/shared/voice/voiceState.js");
-  assert.equal(finalUrl("asr", "https://api.cline.bot/api/v1", "openai"), "", "仅对话网关在 ASR 不拼凑虚假 /audio/transcriptions");
-  assert.match(
-    sectionInputError("asr", { url: "https://api.cline.bot/api/v1", api_key: "", model: "whisper-1" }),
-    /仅提供大模型对话接口/,
-  );
-  // 当服务商返回的全部是纯文本大模型时，ASR/TTS 的 onlyMatched 筛选返回空数组，绝不把纯文本大模型静默冒充语音模型列出
-  assert.deepEqual(
-    filterModelOptions(["cline-pass/deepseek-v4.1-flash", "Qwen/Qwen2.5-7B-Instruct"], "", false, {
-      section: "asr",
-      onlyMatched: true,
-    }),
-    [],
-  );
-  // 服务端返回原生 model_sections 时，即使模型名字不带 tts/asr 也能零误差筛出
-  const customModels = ["vendor/custom-voice-v1", "vendor/custom-embed-v1"];
-  const modelSections = {
-    "vendor/custom-voice-v1": ["tts"],
-    "vendor/custom-embed-v1": [],
-  };
-  assert.deepEqual(
-    filterModelOptions(customModels, "", false, { section: "tts", onlyMatched: true, modelSections }).map((m) => m.id),
-    ["vendor/custom-voice-v1"],
-  );
-
-  // TTS 常用音色预设与选模型自动填默认音色（CosyVoice 动态带模型名前缀）
-  const cosyForm = applyDefaultTtsVoice({ url: "https://api.siliconflow.cn/v1", model: "", voice: "", speed: "1" }, "FunAudioLLM/CosyVoice2-0.5B");
-  assert.equal(cosyForm.voice, "FunAudioLLM/CosyVoice2-0.5B:anna");
-  assert.ok(ttsVoiceOptionsFor(cosyForm).some((opt) => opt.id === "FunAudioLLM/CosyVoice2-0.5B:alex"));
-  const switchedCosy = applyDefaultTtsVoice(cosyForm, "FunAudioLLM/CosyVoice-300M");
-  assert.equal(switchedCosy.voice, "FunAudioLLM/CosyVoice-300M:anna", "切换 CosyVoice 模型时同步更新音色前缀");
-  const openaiForm = applyDefaultTtsVoice(switchedCosy, "tts-1");
-  assert.equal(openaiForm.voice, "alloy", "切回 OpenAI 合成模型时换成 alloy 默认音色");
 });
 
 test("schema 14 设备信息快照：缺字段显示破折号，AEC 只认设备上报", async () => {
@@ -1330,7 +1152,6 @@ test("OneJev 1.6 (0.8B / 4B / 9B) 与 Laya 本地决策模型共存：规范化�
     builtinSourceSwitchPayload,
     canonicalLocalJevModel,
     isLocalJevModel,
-    isLocalLayaJevModel,
     isLocalOneJevModel,
     isSpecificLocalJevInstalled,
   } = await import("../src/shared/voice/voiceState.js");
@@ -1344,11 +1165,9 @@ test("OneJev 1.6 (0.8B / 4B / 9B) 与 Laya 本地决策模型共存：规范化�
 
   for (const id of ["onejev_1_6_0_8b", "onejev_1_6_4b", "onejev_1_6_9b"]) {
     assert.equal(isLocalOneJevModel(id), true, id);
-    assert.equal(isLocalLayaJevModel(id), false, id);
     assert.equal(isLocalJevModel(id), true, id);
   }
   assert.equal(isLocalOneJevModel("laya_multilingual"), false);
-  assert.equal(isLocalLayaJevModel("laya_multilingual"), true);
   assert.equal(isLocalJevModel("laya_multilingual"), true);
 
   const catalogModels = [
@@ -2148,130 +1967,17 @@ test("voice_local_save 生效提示以后端 hot_applied 与 restarted 为准，
   assert.equal(restartEffect({ restarted: false, mode: "chat" }), "下次启动内置服务时生效（对话模式）");
 });
 
-test("千问开放平台 / 百炼 / Token Plan：折行地址自动清理、裸域名补齐、预设模型与套餐密钥混填识别", async () => {
-  const {
-    ALIBABA_TOKEN_PLAN_MODELS,
-    ARK_PLAN_MODELS,
-    classifyModelSections,
-    cleanUrlInput,
-    finalUrl,
-    modelsListError,
-    modelsListUrl,
-    presetModelOptionsFor,
-    sectionPayload,
-    tokenPlanEndpointMismatch,
-  } = await import("../src/shared/voice/voiceState.js");
+test("千问开放平台 / 百炼地址清理：折行空白清理与裸域名补齐", async () => {
+  const { cleanUrlInput } = await import("../src/shared/voice/voiceState.js");
 
-  // 1. 多行折行粘贴的地址自动清掉换行与缩进空白，占位符 `<host>` 仍拦截
+  // 1. 多行折行粘贴的地址自动清掉换行与缩进空白，占位符 `<host>` 保持原样供上层拦截
   const wrapped = "https://maas.qianwenaiapi.com/compatible-mo\n  de/v1";
   assert.equal(cleanUrlInput(wrapped), "https://maas.qianwenaiapi.com/compatible-mode/v1");
-  assert.equal(finalUrl("llm", wrapped), "https://maas.qianwenaiapi.com/compatible-mode/v1");
-  assert.equal(modelsListUrl(wrapped), "https://maas.qianwenaiapi.com/compatible-mode/v1/models");
-  assert.equal(modelsListError({ url: wrapped }, "llm"), "");
-  assert.equal(sectionPayload("llm", { url: wrapped, api_key: "k", model: "qwen3.8-flash" }).url, "https://maas.qianwenaiapi.com/compatible-mode/v1");
-  assert.equal(modelsListError({ url: "https://<host>/v1" }, "llm"), "地址包含空白或占位符");
+  assert.equal(cleanUrlInput("https://<host>/v1"), "https://<host>/v1");
 
-  // 2. 裸根域名、大写协议头、带端点后缀时幂等补齐 `/compatible-mode/v1`（前后端一致）
-  assert.equal(finalUrl("llm", "HTTPS://maas.qianwenaiapi.com"), "https://maas.qianwenaiapi.com/compatible-mode/v1");
-  assert.equal(finalUrl("llm", "https://maas.qianwenaiapi.com/chat/completions"), "https://maas.qianwenaiapi.com/compatible-mode/v1");
-  assert.equal(modelsListUrl("https://maas.qianwenaiapi.com/models"), "https://maas.qianwenaiapi.com/compatible-mode/v1/models");
-  assert.equal(modelsListUrl("https://token-plan.maas.qianwenaiapi.com/"), "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1/models");
-
-  // 3. 未拉取 `/models` 前即可直接显示千问 / Token Plan / 方舟套餐预设模型（对齐 magpie）
-  const qwenPresets = presetModelOptionsFor("llm", "https://maas.qianwenaiapi.com/compatible-mode/v1");
-  assert.ok(qwenPresets.some((m) => m.id === "qwen3.8-flash"));
-  assert.equal(presetModelOptionsFor("asr", "https://maas.qianwenaiapi.com/compatible-mode/v1").length, 0);
-  assert.deepEqual(
-    presetModelOptionsFor("llm", "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1").map((m) => m.id),
-    ALIBABA_TOKEN_PLAN_MODELS,
-  );
-  assert.deepEqual(
-    presetModelOptionsFor("llm", "https://ark.cn-beijing.volces.com/api/coding/v3").map((m) => m.id),
-    ARK_PLAN_MODELS,
-  );
-
-  // 4. sk-sp- 套餐密钥与按量地址混填时返回明确提示与一键修正地址，且绝不泄露密钥
-  const planMismatch = tokenPlanEndpointMismatch("https://maas.qianwenaiapi.com/compatible-mode/v1", "sk-sp-fake");
-  assert.equal(planMismatch?.suggestedUrl, "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1");
-  assert.ok(!JSON.stringify(planMismatch).includes("sk-sp-fake"));
-  const paygMismatch = tokenPlanEndpointMismatch("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1", "fake-payg");
-  assert.equal(paygMismatch?.suggestedUrl, "https://maas.qianwenaiapi.com/compatible-mode/v1");
-  assert.equal(tokenPlanEndpointMismatch("https://maas.qianwenaiapi.com/compatible-mode/v1", "fake-payg"), null);
-  assert.equal(tokenPlanEndpointMismatch("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1", "sk-sp-fake"), null);
-
-  // 5. 千问语音合成/识别专属模型与 System One 决策模型不再被误判进大模型列表
-  assert.deepEqual(classifyModelSections("qwen-audio-3.0-tts-plus"), ["tts"]);
-  assert.deepEqual(classifyModelSections("qwen-audio-3.0-asr-flash"), ["asr"]);
-  assert.deepEqual(classifyModelSections("decision-model-preview"), []);
-  assert.deepEqual(classifyModelSections("qwen-image-2.0"), []);
-});
-
-test("千问 / 百炼原生流式语音合成与声音克隆表单状态（n123）", async () => {
-  const {
-    alibabaOpenaiTtsMismatch,
-    applyDefaultTtsVoice,
-    dashscopeTtsUrl,
-    finalUrl,
-    ownKeyReusable,
-    sectionInputError,
-    sectionPayload,
-    switchKind,
-    ttsVoiceOptionsFor,
-  } = await import("../src/shared/voice/voiceState.js");
-
-  // 1. OpenAI 兼容模式下填千问/百炼地址时给出切换提示
-  const hint = alibabaOpenaiTtsMismatch("tts", { url: "https://maas.qianwenaiapi.com/compatible-mode/v1", voice: "alloy" });
-  assert.ok(hint?.actionLabel.includes("千问 / 百炼"));
-
-  // 2. 切到 dashscope 自动转换 compatible-mode/v1 到 /api/v1 并填入默认模型与音色
-  const switched = applyDefaultTtsVoice(
-    switchKind("tts", { url: "https://maas.qianwenaiapi.com/compatible-mode/v1", voice: "alloy", speed: "1" }, "dashscope"),
-  );
-  assert.equal(switched.kind, "dashscope");
-  assert.equal(switched.url, "https://maas.qianwenaiapi.com/api/v1");
-  assert.equal(switched.model, "qwen-audio-3.1-tts-flash");
-  assert.equal(switched.voice, "longanhuan_v3.1");
-  assert.equal(
-    finalUrl("tts", switched.url, switched.kind),
-    "https://maas.qianwenaiapi.com/api/v1/services/audio/tts/SpeechSynthesizer",
-  );
-  assert.equal(dashscopeTtsUrl("https://dashscope.aliyuncs.com"), "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer");
-  assert.ok(ttsVoiceOptionsFor(switched).some((v) => v.id === "qiaoxiaojiao_v3.1"));
-
-  // 4. 拦截 sk-sp- 套餐密钥、公网明文 HTTP、带查询参数 URL、异模型克隆音色混用与语速越界；同模型克隆音色保留，切异模型或切回 OpenAI 时自动清理
-  assert.match(sectionInputError("tts", { ...switched, api_key: "sk-sp-demo" }), /sk-sp-/);
-  assert.match(sectionInputError("tts", { ...switched, url: "http://maas.qianwenaiapi.com/api/v1" }), /https:\/\//);
-  assert.match(sectionInputError("tts", { ...switched, url: "https://maas.qianwenaiapi.com/api/v1?api_key=leak" }), /查询参数/);
-  assert.equal(sectionInputError("tts", { ...switched, url: "http://127.0.0.1:18080/api/v1" }), "");
-  assert.match(sectionInputError("tts", { ...switched, speed: "3.0" }), /0\.5 ~ 2\.0/);
-  assert.match(
-    sectionInputError("tts", {
-      ...switched,
-      model: "qwen-audio-3.1-tts-plus",
-      voice: "qwen-audio-3.1-tts-flash-moss-1234",
-    }),
-    /qwen-audio-3\.1-tts-flash/,
-  );
-  const oldSiliconEntry = { configured: true, kind: "openai", url: "https://api.siliconflow.cn/v1/audio/speech", key_set: true };
-  assert.equal(ownKeyReusable(oldSiliconEntry, switched, "tts"), false, "切换服务商后不得把旧服务商已存密钥当作当前服务商可用密钥");
-  const sameModelClone = applyDefaultTtsVoice(
-    { ...switched, voice: "qwen-audio-3.1-tts-flash-moss-1234" },
-    "qwen-audio-3.1-tts-flash",
-  );
-  assert.equal(sameModelClone.voice, "qwen-audio-3.1-tts-flash-moss-1234", "同模型专属克隆音色保留不覆盖");
-  const crossModelReset = applyDefaultTtsVoice(sameModelClone, "qwen-audio-3.1-tts-plus");
-  assert.equal(crossModelReset.voice, "longanhuan_v3.1", "切换到另一模型时自动清理绑死旧模型的克隆音色");
-  const cosyClear = applyDefaultTtsVoice(switched, "cosyvoice-v3.5-flash");
-  assert.equal(cosyClear.voice, "", "切到无 _v3.1 系统音色的 CosyVoice 时清空不兼容预设");
-  const backToOpenai = applyDefaultTtsVoice(switchKind("tts", sameModelClone, "openai"));
-  assert.equal(backToOpenai.url, "", "从千问默认地址切回 OpenAI 时清空千问地址避免空卡变脏");
-  assert.equal(backToOpenai.voice, "alloy", "切回 OpenAI 时清理千问克隆音色");
-
-  const payload = sectionPayload("tts", sameModelClone);
-  assert.equal(payload.kind, "dashscope");
-  assert.equal(payload.url, "https://maas.qianwenaiapi.com/api/v1");
-  const { dashscopeApiBaseUrl } = await import("../src/shared/voice/voiceState.js");
-  assert.equal(dashscopeApiBaseUrl("https://maas.qianwenaiapi.com/api/v1/services/audio/tts/SpeechSynthesizer"), payload.url);
+  // 2. 裸根域名、大写协议头补齐 `/compatible-mode/v1`
+  assert.equal(cleanUrlInput("HTTPS://maas.qianwenaiapi.com"), "https://maas.qianwenaiapi.com/compatible-mode/v1");
+  assert.equal(cleanUrlInput("https://token-plan.maas.qianwenaiapi.com/"), "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1");
 });
 
 test("本地合成音色下拉按语种分组，当前值不在音色表里时单独列出；Qwen3-TTS 固定语速（2026-11-25）", () => {
@@ -2387,10 +2093,8 @@ test("本地离线声音克隆模型（qwen3_tts_1_7b_clone）：运行时区分
   assert.match(okStep.detail, /moss550w\.wav/);
 });
 
-test("n132 全站语音能力门禁：千问克隆/系统音色、热词、小智屏幕与 1.7B 指令语速档位", async () => {
+test("n132 全站语音能力门禁：热词、小智屏幕与 1.7B 指令语速档位", async () => {
   const {
-    canCloneDashscopeModel,
-    ttsVoiceOptionsFor,
     isAsrHotwordsSupported,
     normalizeQwen3Tts17bSpeed,
     QWEN3_TTS_1_7B_SPEED_OPTIONS,
@@ -2399,18 +2103,7 @@ test("n132 全站语音能力门禁：千问克隆/系统音色、热词、小�
     groupedTools,
   } = await import("../src/shared/voice/voiceState.js");
 
-  // 1. 千问 / 百炼：qwen3-tts* 无克隆、给系统音色；qwen-audio-3.0 / cosyvoice 支持克隆、无 _v3.1 系统音色
-  assert.equal(canCloneDashscopeModel({ kind: "dashscope", model: "qwen-audio-3.1-tts-flash" }), true);
-  assert.equal(canCloneDashscopeModel({ kind: "dashscope", model: "cosyvoice-v3.5-plus" }), true);
-  assert.equal(canCloneDashscopeModel({ kind: "dashscope", model: "qwen3-tts-flash" }), false);
-  assert.equal(canCloneDashscopeModel({ kind: "openai", model: "gpt-4o-mini-tts" }), false);
-  assert.deepEqual(
-    ttsVoiceOptionsFor({ kind: "dashscope", model: "qwen3-tts-flash" }).map((v) => v.id),
-    ["Cherry", "Serena", "Ethan", "Chelsie"],
-  );
-  assert.deepEqual(ttsVoiceOptionsFor({ kind: "dashscope", model: "cosyvoice-v3.5-flash" }), []);
-
-  // 2. 热词门禁覆盖本地模型与云端 SenseVoice / TeleSpeech
+  // 1. 热词门禁覆盖本地模型与云端 SenseVoice / TeleSpeech
   assert.equal(isAsrHotwordsSupported({ asr: true, asr_model: "x_asr_int8" }, null), true);
   assert.equal(isAsrHotwordsSupported({ asr: true, asr_model: "sense_voice" }, null), false);
   assert.equal(
@@ -3281,48 +2974,7 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
   assert.equal(liveMicLevelView(92).tone, "high");
 });
 
-test("云端模型预设与现行模型绑定显示", async () => {
-  const {
-    ALIBABA_TOKEN_PLAN_MODELS,
-    ARK_PLAN_MODELS,
-    ARK_PRESET_MODELS,
-    DASHSCOPE_DEFAULTS,
-    DOUBAO_DEFAULTS,
-    QWEN_MAAS_PRESET_MODELS,
-    emptyForm,
-    presetModelOptionsFor,
-  } = await import("../src/shared/voice/voiceState.js");
-
-  // 1. 阿里百炼与火山方舟预设包含测速报告对应模型，原有预设与默认模型不变；未建预设的服务商不新增
-  for (const id of ["qwen3-8b", "qwen3.6-flash", "qwen-flash-2025-07-28"]) {
-    assert.ok(QWEN_MAAS_PRESET_MODELS.includes(id), `QWEN_MAAS_PRESET_MODELS 应包含 ${id}`);
-    assert.ok(ALIBABA_TOKEN_PLAN_MODELS.includes(id), `ALIBABA_TOKEN_PLAN_MODELS 应包含 ${id}`);
-  }
-  assert.ok(ARK_PRESET_MODELS.includes("doubao-seed-2-0-mini-260215"));
-  assert.ok(ARK_PLAN_MODELS.includes("doubao-seed-2-0-mini-260215"));
-  assert.ok(ARK_PLAN_MODELS.includes("doubao-seed-2.0-mini"));
-  assert.ok(ARK_PLAN_MODELS.includes("deepseek-v4-flash"));
-
-  assert.deepEqual(
-    presetModelOptionsFor("llm", "https://dashscope.aliyuncs.com/compatible-mode/v1").map((m) => m.id),
-    QWEN_MAAS_PRESET_MODELS,
-  );
-  assert.deepEqual(
-    presetModelOptionsFor("llm", "https://ark.cn-beijing.volces.com/api/v3").map((m) => m.id),
-    ARK_PRESET_MODELS,
-  );
-  for (const otherUrl of [
-    "https://api.moonshot.cn/v1",
-    "https://api.deepseek.com/v1",
-    "https://open.bigmodel.cn/api/paas/v4",
-  ]) {
-    assert.deepEqual(presetModelOptionsFor("llm", otherUrl), [], `${otherUrl} 不新增服务商预设`);
-  }
-  assert.equal(emptyForm("llm").model, "", "大模型默认表单仍为空");
-  assert.equal(DASHSCOPE_DEFAULTS.tts.model, "qwen-audio-3.1-tts-flash");
-  assert.equal(DOUBAO_DEFAULTS.asr.model, "volc.bigasr.sauc.duration");
-  assert.equal(DOUBAO_DEFAULTS.tts.model, "seed-tts-2.0");
-
+test("现行模型绑定渲染与 Edge 免密钥渲染", async () => {
   const [server, { default: React }, { renderToStaticMarkup }] = await Promise.all([
     getViteSsrServer(),
     import("react"),
@@ -3369,96 +3021,11 @@ test("云端模型预设与现行模型绑定显示", async () => {
       }),
     );
     assert.doesNotMatch(asrHtml, /model-bench-hint|小智测速报告/);
-  } finally {
-    globalThis.window = prevWindow;
-  }
-});
 
-test("n167 微软 Edge 免费合成：服务商选项文案、免密钥表单校验、隐藏密钥框与音色下拉渲染", async () => {
-  const {
-    EDGE_DEFAULTS,
-    EDGE_VOICE_PRESETS,
-    applyDefaultTtsVoice,
-    emptyForm,
-    finalUrl,
-    formDirty,
-    isEdge,
-    isSectionBlank,
-    sectionFingerprint,
-    sectionInputError,
-    sectionPayload,
-    switchKind,
-    ttsVoiceOptionsFor,
-  } = await import("../src/shared/voice/voiceState.js");
-
-  // 1. 常用中文音色列表与切换默认音色、免密钥表单校验、保存前后指纹一致
-  assert.ok(EDGE_VOICE_PRESETS.length >= 4 && EDGE_VOICE_PRESETS.length <= 6);
-  for (const required of [
-    "zh-CN-XiaoxiaoNeural",
-    "zh-CN-YunxiNeural",
-    "zh-CN-XiaoyiNeural",
-    "zh-CN-YunjianNeural",
-  ]) {
-    assert.ok(EDGE_VOICE_PRESETS.some((v) => v.id === required), `应内置 ${required}`);
-  }
-
-  const switched = applyDefaultTtsVoice(
-    switchKind("tts", { ...emptyForm("tts"), url: "https://old.test/v1", api_key: "sk-old", voice: "alloy" }, "edge"),
-  );
-  assert.equal(isEdge(switched), true);
-  assert.equal(switched.url, "");
-  assert.equal(switched.api_key, "");
-  assert.equal(switched.voice, "zh-CN-XiaoxiaoNeural");
-  assert.equal(isSectionBlank(switched), false);
-  assert.equal(sectionInputError("tts", switched), "");
-  assert.equal(sectionInputError("tts", { ...switched, speed: "2.5" }), "微软 Edge 语速须在 0.5 ~ 2.0 之间");
-  assert.equal(sectionInputError("asr", switched), "微软 Edge 免费接口仅用于语音合成");
-  assert.deepEqual(ttsVoiceOptionsFor(switched), EDGE_VOICE_PRESETS);
-
-  const payload = sectionPayload("tts", switched);
-  assert.deepEqual(payload, {
-    kind: "edge",
-    url: "",
-    api_key: "",
-    model: EDGE_DEFAULTS.tts.model,
-    voice: "zh-CN-XiaoxiaoNeural",
-    speed: 1,
-  });
-  assert.equal(finalUrl("tts", payload.url, payload.kind), EDGE_DEFAULTS.tts.url);
-
-  const restored = { ...switched, voice: "zh-CN-YunxiNeural", speed: "1.15" };
-  assert.equal(formDirty(restored, restored), false, "保存后回填不误判脏状态");
-  assert.equal(formDirty(restored, { ...restored, voice: "zh-CN-XiaoxiaoNeural" }), true, "切换音色后正确识别脏状态");
-  assert.equal(
-    sectionFingerprint("tts", restored),
-    sectionFingerprint("tts", { ...restored, url: EDGE_DEFAULTS.tts.url }),
-  );
-
-  // 切回 OpenAI 兼容时自动换回 OpenAI 默认音色
-  const backToOpenai = applyDefaultTtsVoice(switchKind("tts", restored, "openai"));
-  assert.equal(isEdge(backToOpenai), false);
-  assert.equal(backToOpenai.voice, "alloy");
-
-  // 2. BuiltinModelGroup 渲染：显示“微软 Edge（免费 · 非官方接口，可能随时失效）”，选中后隐藏密钥框/地址框/模型框，只显示音色下拉与语速
-  const [server, { default: React }, { renderToStaticMarkup }] = await Promise.all([
-    getViteSsrServer(),
-    import("react"),
-    import("react-dom/server"),
-  ]);
-  const prevWindow = globalThis.window;
-  globalThis.window = {
-    location: { origin: "http://127.0.0.1:18888" },
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  try {
-    const { BuiltinModelGroup } = await server.ssrLoadModule(
-      "/src/features/voice/builtin/BuiltinModelGroup.jsx",
-    );
     const edgeStatus = {
       running: false,
       mode: "chat",
-      registry_bindings: { voice_tts: bound("edge-tts", "edge_tts", { voice: restored.voice, has_key: false }) },
+      registry_bindings: { voice_tts: bound("edge-tts", "edge_tts", { voice: "zh-CN-YunxiNeural", has_key: false }) },
       local: { settings: { vad: false, asr: false, tts: false }, models: [] },
     };
     const html = renderToStaticMarkup(
@@ -3671,95 +3238,9 @@ test("n191 已存云端卡片默认收起（忽略历史 localStorage 展开记�
   }
 });
 
-test("n194: 自建声音克隆（gpt_sovits / indextts）局域网流式地址规范化、参考原话指纹与免密下拉显示", async () => {
-  const mod = await import("../src/shared/voice/voiceState.js");
-  // 从含未保存云端草稿密钥与公网地址切入 gpt_sovits 时清空草稿密钥、重置地址，且 gpt-sovits 不误填 default 音色
-  const fromCloudDraft = {
-    ...mod.emptyForm("tts"),
-    url: "https://api.openai.com/v1",
-    api_key: "sk-test-draft",
-    model: "gpt-4o-mini-tts",
-    voice: "alloy",
-  };
-  const switched = mod.applyDefaultTtsVoice(mod.switchKind("tts", fromCloudDraft, "gpt_sovits"), "gpt-sovits");
-  assert.equal(switched.kind, "gpt_sovits");
-  assert.equal(switched.url, "http://127.0.0.1:9880");
-  assert.equal(switched.api_key, "", "跨协议切入自建克隆必须清空未保存草稿密钥");
-  assert.equal(switched.model, "gpt-sovits");
-  assert.equal(switched.voice, "voices/xiaoxiao.wav", "gpt-sovits 默认自动填入随仓库预置的晓晓参考干声路径");
-  assert.equal(switched.prompt_text, mod.bundledSovitsPromptFor("voices/xiaoxiao.wav"), "自动联动填入对应的参考音频原话");
-  assert.equal(mod.sectionInputError("tts", switched), "");
-  assert.match(
-    mod.sectionInputError("tts", { ...switched, voice: "" }),
-    /GPT-SoVITS 需填服务端参考 \.wav 路径.*角色包/,
-  );
-  assert.match(
-    mod.sectionInputError("tts", { ...switched, voice: "default" }),
-    /GPT-SoVITS 不支持填 default/,
-  );
-
-  // 切换到 indextts 保留已选预置干声（或从空给 default）并清空内置参考原话、联动端口 9881
-  const asIndexTts = mod.applyDefaultTtsVoice({ ...switched, voice: "" }, "indextts");
-  assert.equal(asIndexTts.voice, "default");
-  assert.equal(asIndexTts.prompt_text, "");
-  assert.equal(asIndexTts.url, "http://127.0.0.1:9881");
-  assert.equal(mod.ttsVoiceOptionsFor(asIndexTts).length, 5, "IndexTTS 下拉包含 default 与 4 套随附干声");
-  assert.equal(mod.ttsVoiceOptionsFor(switched).length, 4, "GPT-SoVITS 下拉列出 4 套随附配对干声");
-  assert.equal(mod.sectionInputError("tts", asIndexTts), "");
-  assert.match(mod.sectionInputError("tts", { ...switched, voice: "" }), /参考/);
-  assert.equal(mod.sectionInputError("tts", switched), "");
-  const edgeForm = mod.applyDefaultTtsVoice(mod.switchKind("tts", switched, "edge"), "edge-tts");
-  assert.equal(mod.sectionInputError("tts", edgeForm), "");
-  assert.equal(edgeForm.voice, "zh-CN-XiaoxiaoNeural", "从自建预置路径切到 Edge 时自动换为 Edge 默认音色");
-  assert.match(
-    mod.sectionInputError("tts", { ...asIndexTts, voice: "" }),
-    /IndexTTS 需参考音频.*--ref-audio.*default/,
-  );
-  const backToSovits = mod.applyDefaultTtsVoice(asIndexTts, "gpt-sovits");
-  assert.equal(backToSovits.voice, "voices/xiaoxiao.wav");
-  assert.equal(backToSovits.prompt_text, mod.bundledSovitsPromptFor("voices/xiaoxiao.wav"));
-  assert.equal(backToSovits.url, "http://127.0.0.1:9880");
-
-  const lanForm = {
-    ...switched,
-    url: "http://192.168.0.2:9880",
-    voice: "voices/moss.wav",
-    prompt_text: "你好，我是 MOSS。",
-  };
-  assert.equal(mod.sectionInputError("tts", lanForm), "");
-  assert.equal(mod.finalUrl("tts", lanForm.url, lanForm.kind), "http://192.168.0.2:9880/tts");
-  const fpA = mod.sectionFingerprint("tts", lanForm);
-  const fpB = mod.sectionFingerprint("tts", { ...lanForm, prompt_text: "换一句参考台词" });
-  assert.notEqual(fpA, fpB, "修改参考音频原话后须触发重新测试指纹");
-
-  // 公网明文 HTTP、fc 开头域名、非 ULA IPv6 与裸 "/tts" 一律拦截；Tailscale 与 fd00::1 放行
-  assert.match(
-    mod.sectionInputError("tts", { ...lanForm, url: "http://public.example.com:9880" }),
-    /https:\/\//,
-  );
-  assert.match(
-    mod.sectionInputError("tts", { ...lanForm, url: "http://fcloud.example.com:9880" }),
-    /https:\/\//,
-  );
-  assert.match(
-    mod.sectionInputError("tts", { ...lanForm, url: "http://[fc::1]:9880" }),
-    /https:\/\//,
-  );
-  assert.match(
-    mod.sectionInputError("tts", { ...lanForm, url: "/tts" }),
-    /http:\/\/ 或 https:\/\//,
-  );
-  assert.equal(
-    mod.sectionInputError("tts", { ...lanForm, url: "http://100.64.0.2:9881", model: "indextts", voice: "default", prompt_text: "" }),
-    "",
-  );
-  assert.equal(
-    mod.sectionInputError("tts", { ...lanForm, url: "http://[fd12:3456::1]:9881", model: "indextts", voice: "default", prompt_text: "" }),
-    "",
-  );
-
+test("n194: 自建声音克隆（gpt_sovits）账本绑定在来源视图识别为已配置云端槽位", () => {
   const savedStatus = { registry_bindings: { voice_tts: bound("gpt-sovits", "gpt_sovits", { has_key: false, prompt_text: "参考原话" }) } };
-  const view = mod.builtinSectionSourceView("tts", savedStatus);
+  const view = builtinSectionSourceView("tts", savedStatus);
   assert.equal(view.cloudConfigured, true);
   assert.equal(view.selectValue, "cloud");
 });
@@ -3820,100 +3301,6 @@ test("推屏与副屏试看回执按固件能力区分设备已确认、已发�
     }),
     /已发送，固件无回执/,
   );
-});
-
-test("GPT-SoVITS 手改参考音频路径、切 default 或切换到 IndexTTS 自动清理旧预置路径与原话", async () => {
-  const {
-    GPT_SOVITS_DEFAULTS,
-    GPT_SOVITS_BUNDLED_VOICES,
-    applyDefaultTtsVoice,
-    applyTtsVoiceChange,
-    sectionPayload,
-  } = await import("../src/shared/voice/voiceState.js");
-
-  let form = {
-    kind: "gpt_sovits",
-    url: GPT_SOVITS_DEFAULTS.tts.url,
-    api_key: "",
-    model: GPT_SOVITS_DEFAULTS.tts.model,
-    voice: GPT_SOVITS_BUNDLED_VOICES[0].id,
-    prompt_text: GPT_SOVITS_BUNDLED_VOICES[0].promptText,
-    speed: "1",
-  };
-  assert.equal(sectionPayload("tts", form).prompt_text, GPT_SOVITS_BUNDLED_VOICES[0].promptText);
-
-  // 从 GPT-SoVITS 切换到 IndexTTS：预置音色路径 voices/xiaoxiao.wav 自动切回 default，预置原话清空，端口切至 9881
-  const switchedIdx = applyDefaultTtsVoice(form, "indextts");
-  assert.equal(switchedIdx.url, "http://127.0.0.1:9881");
-  assert.equal(switchedIdx.voice, "default");
-  assert.equal(switchedIdx.prompt_text, "");
-  assert.equal(sectionPayload("tts", switchedIdx).voice, "default");
-  assert.equal(sectionPayload("tts", switchedIdx).prompt_text, undefined);
-
-  // 已处于 IndexTTS 时选了 voices/yunxi.wav，再重选同一个 indextts 模型：必须保留 voices/yunxi.wav，绝不能重置回 default
-  const yunxiPreset = GPT_SOVITS_BUNDLED_VOICES.find((v) => v.id === "voices/yunxi.wav");
-  const idxWithYunxi = applyTtsVoiceChange(switchedIdx, yunxiPreset.id, yunxiPreset);
-  assert.equal(idxWithYunxi.voice, "voices/yunxi.wav");
-  assert.equal(idxWithYunxi.prompt_text, "");
-  const reselectedIdx = applyDefaultTtsVoice(idxWithYunxi, "indextts");
-  assert.equal(reselectedIdx.voice, "voices/yunxi.wav");
-  assert.equal(sectionPayload("tts", reselectedIdx).voice, "voices/yunxi.wav");
-  // 即使历史配置或组合框清空时 model 暂时为空串，只要已在 :9881 IndexTTS 端口下选了 voices/yunxi.wav，重选 indextts 仍保留
-  assert.equal(applyDefaultTtsVoice({ ...idxWithYunxi, model: "" }, "indextts").voice, "voices/yunxi.wav");
-
-  // 再从 IndexTTS 切回 GPT-SoVITS：恢复首个内置预置干声与对应原话
-  const switchedBack = applyDefaultTtsVoice(switchedIdx, "gpt-sovits");
-  assert.equal(switchedBack.url, "http://127.0.0.1:9880");
-  assert.equal(switchedBack.voice, GPT_SOVITS_BUNDLED_VOICES[0].id);
-  assert.equal(switchedBack.prompt_text, GPT_SOVITS_BUNDLED_VOICES[0].promptText);
-
-  // 手填自己的 WAV 路径（含逐字编辑）：立即清掉晓晓预置台词，且切到 IndexTTS 时保留用户自定义 WAV 路径
-  form = applyTtsVoiceChange(form, "m");
-  form = applyTtsVoiceChange(form, "my_role/ref.wav");
-  assert.equal(form.prompt_text, "");
-  assert.equal(sectionPayload("tts", form).prompt_text, undefined);
-  assert.equal(applyDefaultTtsVoice(form, "indextts").voice, "my_role/ref.wav");
-
-  // 下拉切到云希预置 -> 自动带入云希台词；再点选无台词的 default -> 自动清掉云希台词
-  const yunxi = GPT_SOVITS_BUNDLED_VOICES.find((v) => v.id === "voices/yunxi.wav");
-  form = applyTtsVoiceChange(form, yunxi.id, yunxi);
-  assert.equal(form.prompt_text, yunxi.promptText);
-  form = applyTtsVoiceChange(form, "default", { id: "default" });
-  assert.equal(form.prompt_text, "");
-
-  // 用户自己手填了专属原话后，再修改参考音频路径 -> 保留用户自填内容
-  form = { ...form, voice: "role_a/v1.wav", prompt_text: "这是我自己录制的角色台词。" };
-  form = applyTtsVoiceChange(form, "role_a/v2.wav");
-  assert.equal(form.prompt_text, "这是我自己录制的角色台词。");
-  assert.equal(sectionPayload("tts", form).prompt_text, "这是我自己录制的角色台词。");
-
-  // 即使直接将模型手改为 indextts 且表单残留内置预置台词，sectionPayload 也绝不向 indextts 发送 GPT-SoVITS 内置台词
-  const staleIdxForm = {
-    kind: "gpt_sovits",
-    url: "http://127.0.0.1:9881",
-    api_key: "",
-    model: "indextts",
-    voice: "voices/xiaoxiao.wav",
-    prompt_text: GPT_SOVITS_BUNDLED_VOICES[0].promptText,
-    speed: "1",
-  };
-  assert.equal(sectionPayload("tts", staleIdxForm).prompt_text, undefined);
-});
-
-
-
-
-test("自建流式合成地址：识别本机回环地址并取出端口", () => {
-  for (const url of ["http://127.0.0.1:9881", "https://localhost/tts", "http://127.0.0.2:9880/v1", "http://[::1]:9880", "127.0.0.1:9881", "localhost", "HTTP://LocalHost:9880/"]) {
-    assert.equal(isLoopbackServiceUrl(url), true, url);
-  }
-  for (const url of ["", "   ", "http://192.168.1.20:9880", "http://example.com:9880", "http://127.0.0.1.evil.com", "http://10.0.0.1", "ftp://127.0.0.1", "http://<device-ip>:9880", "ws://127.0.0.1:9880"]) {
-    assert.equal(isLoopbackServiceUrl(url), false, url || "(空)");
-  }
-  assert.equal(serviceUrlPort("http://127.0.0.1:9881"), "9881");
-  assert.equal(serviceUrlPort("localhost:9000/tts"), "9000");
-  assert.equal(serviceUrlPort("http://127.0.0.1"), "");
-  assert.equal(serviceUrlPort(""), "");
 });
 
 test("本机声音克隆：读取当前受管引擎，新旧后端都能认", () => {
@@ -4261,26 +3648,20 @@ test("voiceUsbPending：先打开的 USB 还差哪一步，权限问题不说成
   assert.deepEqual(view(on, [], { error: "读取失败" }), ["error", null]);
 });
 
-test("TypeSafe 官方直连 Jev：源站 URL 门禁、按源站校验模型格式、预设并列呈现与严禁误复用 OpenRouter 密钥", async () => {
+test("TypeSafe 官方直连 Jev：源站 URL 门禁、按源站校验模型格式与严禁误复用 OpenRouter 密钥", async () => {
   const {
-    DEFAULT_JEV_DECISIONS_URL,
-    DEFAULT_TYPESAFE_JEV_MODEL,
-    TYPESAFE_SYSTEMONE_URL,
     builtinSectionSourceView,
-    isOfficialCloudJevUrl,
     isOpenRouterHttpsUrl,
     isTypeSafeHttpsUrl,
     jevModelError,
-    jevPresetModelsForUrl,
-    jevUrlError,
     pipelineTestPlan,
   } = await import("../src/shared/voice/voiceState.js");
 
-  assert.equal(TYPESAFE_SYSTEMONE_URL, "https://api.typesafe.ai/v1/systemone");
-  assert.equal(DEFAULT_TYPESAFE_JEV_MODEL, "jev-latest");
+  const typesafeUrl = "https://api.typesafe.ai/v1/systemone";
+  const openrouterUrl = "https://openrouter.ai/api/alpha/decisions";
 
   // 1) URL 校验：仅允许 https://api.typesafe.ai:443，拒绝 http、自定义端口、子域/裸域/伪域名与内嵌账号密码
-  assert.equal(isTypeSafeHttpsUrl("https://api.typesafe.ai/v1/systemone"), true);
+  assert.equal(isTypeSafeHttpsUrl(typesafeUrl), true);
   assert.equal(isTypeSafeHttpsUrl("https://api.typesafe.ai:443/v1/systemone"), true);
   assert.equal(isTypeSafeHttpsUrl("https://API.TYPESAFE.AI/v1"), true);
   assert.equal(isTypeSafeHttpsUrl("http://api.typesafe.ai/v1/systemone"), false);
@@ -4290,37 +3671,24 @@ test("TypeSafe 官方直连 Jev：源站 URL 门禁、按源站校验模型格�
   assert.equal(isTypeSafeHttpsUrl("https://api.typesafe.ai.evil.test/v1/systemone"), false);
   assert.equal(isTypeSafeHttpsUrl("https://fake-typesafe.ai/v1/systemone"), false);
   assert.equal(isTypeSafeHttpsUrl("https://user:pass@api.typesafe.ai/v1/systemone"), false);
-  assert.equal(isOfficialCloudJevUrl(TYPESAFE_SYSTEMONE_URL), true);
-  assert.equal(isOfficialCloudJevUrl(DEFAULT_JEV_DECISIONS_URL), true);
-  assert.equal(isOfficialCloudJevUrl("https://jev-relay.example.test/v1/systemone"), false);
-  assert.equal(isOpenRouterHttpsUrl(TYPESAFE_SYSTEMONE_URL), false);
-
-  assert.equal(jevUrlError(TYPESAFE_SYSTEMONE_URL), "");
-  assert.match(jevUrlError("http://api.typesafe.ai/v1/systemone"), /https:\/\//);
-  assert.match(jevUrlError("https://api.typesafe.ai:8443/v1/systemone"), /443/);
-  assert.match(jevUrlError("https://typesafe.ai/v1/systemone"), /api\.typesafe\.ai/);
-  assert.match(jevUrlError("https://sub.api.typesafe.ai/v1/systemone"), /api\.typesafe\.ai/);
-  assert.match(jevUrlError("https://user:pass@api.typesafe.ai/v1/systemone"), /账号密码/);
+  assert.equal(isOpenRouterHttpsUrl(typesafeUrl), false);
+  assert.equal(isOpenRouterHttpsUrl(openrouterUrl), true);
 
   // 2) 模型校验：按源站严格匹配（api.typesafe.ai 校验 jev-*，openrouter.ai 校验 typesafe/jev-*，留空/中转兼容两类格式）
-  assert.equal(jevModelError("jev-latest", TYPESAFE_SYSTEMONE_URL), "");
-  assert.equal(jevModelError("jev-1.14", TYPESAFE_SYSTEMONE_URL), "");
-  assert.match(jevModelError("typesafe/jev-1.14", TYPESAFE_SYSTEMONE_URL), /jev-/);
-  assert.match(jevModelError("jev-../x", TYPESAFE_SYSTEMONE_URL), /jev-/);
-  assert.match(jevModelError("", TYPESAFE_SYSTEMONE_URL), /jev-latest/);
+  assert.equal(jevModelError("jev-latest", typesafeUrl), "");
+  assert.equal(jevModelError("jev-1.14", typesafeUrl), "");
+  assert.match(jevModelError("typesafe/jev-1.14", typesafeUrl), /jev-/);
+  assert.match(jevModelError("jev-../x", typesafeUrl), /jev-/);
+  assert.match(jevModelError("", typesafeUrl), /jev-latest/);
 
-  assert.equal(jevModelError("typesafe/jev-1.14", DEFAULT_JEV_DECISIONS_URL), "");
-  assert.match(jevModelError("jev-latest", DEFAULT_JEV_DECISIONS_URL), /typesafe\/jev-/);
-  assert.match(jevModelError("", DEFAULT_JEV_DECISIONS_URL), /typesafe\/jev-1\.14/);
+  assert.equal(jevModelError("typesafe/jev-1.14", openrouterUrl), "");
+  assert.match(jevModelError("jev-latest", openrouterUrl), /typesafe\/jev-/);
+  assert.match(jevModelError("", openrouterUrl), /typesafe\/jev-1\.14/);
 
   assert.equal(jevModelError("typesafe/jev-1.14", ""), "");
   assert.equal(jevModelError("jev-latest", ""), "");
   assert.equal(jevModelError("jev-latest", "https://jev-relay.example.test/v1/systemone"), "");
   assert.match(jevModelError("gpt-4o", ""), /typesafe\/jev-.*jev-/);
-
-  const typesafeIds = ["jev-latest", "jev-preview", "jev-1.16.0", "jev-1.14.0", "jev-1.13.0"];
-  assert.deepEqual(jevPresetModelsForUrl(TYPESAFE_SYSTEMONE_URL).map((m) => m.id), typesafeIds);
-  assert.deepEqual(jevPresetModelsForUrl(DEFAULT_JEV_DECISIONS_URL).map((m) => m.id), ["typesafe/jev-1.14", "typesafe/jev-1.13"]);
 
   const status = { registry_bindings: {
     voice_llm: bound("chat", "openrouter"),
