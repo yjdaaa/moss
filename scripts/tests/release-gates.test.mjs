@@ -604,7 +604,8 @@ test("每个平台只归档一次，分片从同轮工件运行，增量数据�
     assert.ok(block.includes(`path: target/${profile}/incremental`));
     const prefix = "inc-v1-${{ runner.os }}-${{ runner.arch }}-" + profile +
       "-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}-";
-    assert.ok(block.includes("key: " + prefix + "${{ hashFiles("));
+    const manifests = "${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'apps/**/Cargo.toml') }}";
+    assert.ok(block.includes("key: " + prefix + manifests + "\n"), "源码和前端产物变化不应重复写入整份增量缓存");
     assert.ok(block.includes("restore-keys: |\n            " + prefix));
     assert.match(block, /CARGO_INCREMENTAL: .*refs\/heads\/main.*&& '1' \|\| '0'/);
   }

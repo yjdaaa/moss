@@ -321,7 +321,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/release/incremental
-          key: inc-v1-${{ runner.os }}-${{ runner.arch }}-release-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**', 'apps/**/src/**', 'apps/**/Cargo.toml', 'frontend/dist/**') }}
+          key: inc-v1-${{ runner.os }}-${{ runner.arch }}-release-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'apps/**/Cargo.toml') }}
           restore-keys: |
             inc-v1-${{ runner.os }}-${{ runner.arch }}-release-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}-
       - name: Build Release moss-host and moss-desktop
