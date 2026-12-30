@@ -238,7 +238,7 @@
    - 在工作区干净时运行 `powershell -File scripts/release-tag.ps1`（自动将最新 `vX.Y.Z` 补丁号 `+1`，也可显式传 `-Version 0.4.0` 或 `-DryRun` 预览），仅耗时约 1 秒即完成分支与标签推送，无需在本机排队串行编译、无需改 18 个 `Cargo.toml` 版本号使全量缓存失效。
 2. **云端单次前端构建 + 并行编译（`.github/workflows/release.yml`）**：
    - 手动全量 CI 与推送按事件类型独立排队。CI 的 `frontend-build` 产出共享资源，`frontend-checks` 将静态检查、lint 与脚本单测放在一组，前端单测另分两组并行，三组均须成功。全量运行共 24 项，含 8 个浏览器分片。
-   - Windows、macOS 各自调用 `rust-tests.yml`。每个平台只构建一次工作区 nextest 归档，按同轮同平台工件分发给 2 个 Windows、3 个 macOS 哈希分片，工件保留 3 天。过期后需重新跑含归档的完整流程。Clippy、文档测试和独立 helper 仍与归档并行。模拟双机急停补发和摄像头复用帧预算测试在各自分片内独占 nextest 槽位，保留原时限。
+   - Windows、macOS 各自调用 `rust-tests.yml`。每个平台只构建一次工作区 nextest 归档，按同轮同平台工件分发给 2 个 Windows、3 个 macOS 哈希分片，工件保留 3 天。运行分片解压到工作区的 `target`，使 macOS 看守集成测试能按编译时记录的路径启动桌面程序。过期后需重新跑含归档的完整流程。Clippy、文档测试和独立 helper 仍与归档并行。模拟双机急停补发和摄像头复用帧预算测试在各自分片内独占 nextest 槽位，保留原时限。
    - main/master 的两端测试归档和 Windows CI Release 构建启用 Cargo 增量编译。仅单独缓存对应 `target/<profile>/incremental`，按系统、架构、构建类型、rustc、锁文件隔离，再按源文件及前端产物区分版本。输入变化可恢复兼容前缀，仍执行编译并由 rustc 判断复用。正式发布不读取该增量缓存，PR 只沿用依赖缓存。
    - 推送和 PR 按修改路径合并检查范围。仅改 `frontend/tests/*.test.mjs` 顶层单测不启动浏览器；仅改 `scripts/ci-changes.mjs` 列出的 Rust 独立测试模块仍跑双桌面测试，省去 Windows 打包回环和 Android 编译。内联测试按产品代码处理，未知路径、无法取差异和手动触发均跑全量，标签发布独立执行。
    - CI 分流与 Release 发布说明保留完整提交和标签历史，使用 `blob:none` 延迟获取旧版本文件内容。

@@ -592,6 +592,8 @@ test("每个平台只归档一次，分片从同轮工件运行，增量数据�
   assert.match(testJob, /needs: archive[\s\S]*fail-fast: false/);
   assert.ok(testJob.includes("shard: ${{ fromJSON(inputs.shards) }}"));
   assert.ok(testJob.includes("nextest,tauri-cli"));
+  assert.ok(testJob.includes('--extract-to "${{ github.workspace }}"'), "保留 macOS 看守测试的 CARGO_BIN_EXE 路径");
+  assert.doesNotMatch(testJob, /--extract-overwrite/);
   assert.match(testJob, /cargo nextest run\s+--archive-file [^\n]*tests\.tar\.zst/);
   assert.ok(testJob.includes("--partition hash:${{ matrix.shard }}/${{ strategy.job-total }}"));
   assert.ok(testJob.includes("--no-fail-fast"));
