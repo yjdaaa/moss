@@ -352,8 +352,8 @@ impl SequentialEstopLatch {
                     guard = Some(acquired);
                     break;
                 }
+                // 严禁在 3ms 急停补发自旋内调用 yield_now()：macOS XNU 的 sched_yield() 会触发 10ms 优先级降权，Windows/Linux 也可能让出整段调度片，直接拖慢下一台机器 0x18。
                 std::hint::spin_loop();
-                std::thread::yield_now();
             }
         }
         if let Some(mut w) = guard

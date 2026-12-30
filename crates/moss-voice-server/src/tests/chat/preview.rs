@@ -548,6 +548,7 @@ fn zero_flash_cards_approval_alert_terminal_badge_music_deck_style_switch_and_go
     {
         std::thread::sleep(Duration::from_millis(10));
     }
+    assert_eq!(server.status().sessions[0].screen_width, Some(320));
 
     // 1. 热切换为「可爱像素小机器人」画风（不断开当前小智会话）
     assert_eq!(server.screen_card_style(), crate::ScreenCardStyle::MossHud);
@@ -601,13 +602,31 @@ fn zero_flash_cards_approval_alert_terminal_badge_music_deck_style_switch_and_go
             "live_progress": { "lines_sent": 500, "total_lines": 1000, "elapsed_ms": 10_000 }
         }]
     });
-    let sending_mcp = read_mcp(&mut szpi);
-    assert_eq!(sending_mcp["params"]["name"], "self.screen.preview_image");
-    reply_mcp(
-        &mut szpi,
-        &sending_mcp["id"],
-        serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
-    );
+    // 等待服务端真实轮询到 sending 并开启副屏 HUD，再用有序流 ping/pong 排清上一阶段残留的待审批卡 MCP，避免未记 sending 基线就切到 completed
+    wait_until("服务端轮询到 sending 并开启副屏 HUD", || {
+        server
+            .status()
+            .events
+            .iter()
+            .any(|e| e.text.contains("向小智彩屏开启实时激光加工进度副屏 HUD"))
+    });
+    send_json(&mut szpi, r#"{"type":"ping"}"#);
+    let mut saw_sending_mcp = false;
+    loop {
+        let msg = read_json(&mut szpi);
+        if msg["type"] == "pong" {
+            break;
+        }
+        if msg["type"] == "mcp" && msg["payload"]["params"]["name"] == "self.screen.preview_image" {
+            saw_sending_mcp = true;
+            reply_mcp(
+                &mut szpi,
+                &msg["payload"]["id"],
+                serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
+            );
+        }
+    }
+    assert!(saw_sending_mcp, "sending 阶段应收到实时副屏 HUD MCP 调用");
 
     *payload.lock().unwrap() = serde_json::json!({
         "workflows": [{
@@ -616,21 +635,38 @@ fn zero_flash_cards_approval_alert_terminal_badge_music_deck_style_switch_and_go
             "send_result": { "lines_sent": 1000, "total_lines": 1000 }
         }]
     });
-    let badge_mcp = read_mcp(&mut szpi);
-    assert_eq!(badge_mcp["params"]["name"], "self.screen.preview_image");
-    let badge_url = badge_mcp["params"]["arguments"]["url"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    // 切换 completed 瞬间可能还有一帧在途的 sending HUD 刷新，因此一并收至 tts:stop，以末帧预览图校验完工徽章卡并校验播报音频
+    let mut last_badge_url: Option<String> = None;
+    let mut notice_frames = Vec::new();
+    loop {
+        match szpi.read().unwrap() {
+            tungstenite::Message::Text(raw) => {
+                let v: Value = serde_json::from_str(&raw).unwrap();
+                if v["type"] == "mcp"
+                    && v["payload"]["params"]["name"] == "self.screen.preview_image"
+                {
+                    last_badge_url = v["payload"]["params"]["arguments"]["url"]
+                        .as_str()
+                        .map(str::to_owned);
+                    reply_mcp(
+                        &mut szpi,
+                        &v["payload"]["id"],
+                        serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
+                    );
+                } else if v["type"] == "tts" && v["state"] == "stop" {
+                    break;
+                }
+            }
+            tungstenite::Message::Binary(data) => {
+                notice_frames.push(moss_xiaozhi_proto::decode_frame(1, &data).unwrap().payload);
+            }
+            _ => {}
+        }
+    }
+    let badge_url = last_badge_url.expect("completed 终态应向彩屏推送完工庆祝徽章卡");
     let badge_png = reqwest::blocking::get(&badge_url).unwrap().bytes().unwrap();
     let badge_img = image::load_from_memory(&badge_png).unwrap();
     assert_eq!((badge_img.width(), badge_img.height()), (160, 120));
-    reply_mcp(
-        &mut szpi,
-        &badge_mcp["id"],
-        serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
-    );
-    let (_, notice_frames, _) = collect_playback(&mut szpi, 1);
     assert!(!notice_frames.is_empty());
 
     // 4. 场景卡 ③：播放本地音乐 → 自动推送小机器人耳机听歌/像素唱机卡

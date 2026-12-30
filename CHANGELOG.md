@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复急停 3ms 补发自旋在 macOS 被让出降权拖慢到 10ms 及彩屏场景卡轮询竞态
+
+- **现象**：macOS CI 上 `latch_followup_spin` 40/40 次耗时 10.02～11.8 ms 超出 10 ms 时限，拖慢多机急停第 2 台 `0x18`；`zero_flash_cards_...` 在高负载下因误收残留审批卡而 5s `WouldBlock` 超时。
+- **根因与修复**：`SequentialEstopLatch::latch_and_followup` 在 3 ms 有界自旋内调用 `std::thread::yield_now()`，在 macOS XNU 会触发 `swtch_pri(0)` 10 ms 优先级降权；移除该循环内的 `yield_now()` 改为纯 `std::hint::spin_loop()`，严格守住 3 ms 预算，不改变多机急停语义与安全门禁。`preview.rs` 改为等服务端记录 `sending` HUD 事件并以 `ping`/`pong` 排清残留审批卡后再切 `completed`，并收至 `tts:stop` 校验末帧完工徽章与播报音频。
+- **验证**：两项目标单测各 10/10 连续通过、`rustfmt`、`clippy` 及 `node scripts/verify.mjs --affected`（5 项静态门禁、脚本单测、`laser-device` / `laser-tools` / `laser-api` / `moss-voice-server` 全量单测）通过（`partial`：macOS 云端分支待推送后由 GitHub Actions 复测，未连真机硬件）。
+- **关联**：`crates/laser-device/src/transport.rs`（`SequentialEstopLatch::latch_and_followup`）、`crates/moss-voice-server/src/tests/chat/preview.rs`。
+
 ### 前端单测分片并行，独立测试改动按路径触发相关检查
 
 - **现象**：前端单测与脚本单测串行执行，单改前端单测也启动浏览器，部分 Rust 独立测试改动触发三端打包。
