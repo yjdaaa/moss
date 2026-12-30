@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+### 发版改为提前打包，打标签后只核验、签名、发布
+
+- **现象**：打 `v*` 标签后才开始编译，v0.7.0 从打标签到发布用了 27.6 分钟。重发时旧资产会残留，用错更新私钥也照样发布。
+- **根因与修复**：main 推送后由 `prebuild-release.yml` 提前编好三端未签名包，取代 `warm-release.yml`。标签只复用提交与版本都相同的包，缺失时从源码编译，校验和不符时停止。更新签名用内置公钥验证，核对标签后才公开。**行为变更**：标签必须等于 `tauri.conf.json` 版本；`release-tag.ps1` 不再自动加补丁号，预打包未就绪时默认不打标签，发版后用 `-BumpNext` 提升版本；重发已公开版本时会暂时隐藏。
+- **验证**：脚本测试、静态门禁与 actionlint 通过，一次性密钥真实签名与验签通过。GitHub 预打包、正式密钥签名和发布耗时未实跑。
+- **关联**：`{prebuild-release,build-release,release}.yml`、`scripts/{release-prebuilt,publish-release,bump-version}.mjs`、`sign-release-assets.sh`、`release-tag.ps1`。
+
+### CI 失败后可只在出问题的平台快速复验，全量检查同时提速
+
+- **现象**：CI 失败后每次修复都要重跑 8～17 分钟全量才知道结果，时序类用例还会轮流失败；Actions 缓存 11.9 GB，超过 10 GB 配额。
+- **根因与修复**：新增 `scripts/ci-fix.mjs` 与 `ci-fix.yml`，读取失败用例后在本机和对应平台重复跑，固定不重试。测试归档不再等前端构建；分片由 `hash` 改为 `slice`，6 个独占长测试由 3/2/1 变为 2/2/2。Android Debug 不再缓存 Rust 依赖，`cache-prune` 只删 main 上同组旧缓存。main 的检查项不减。
+- **验证**：脚本测试与 actionlint 通过；用运行 `52739434709` 核对用例提取，本机复验 61 秒。工作流、缓存删除和分片耗时未在 GitHub 实跑。
+- **关联**：`scripts/{ci-fix,ci-fix-plan,ci-cache-prune,github-annotations}.mjs`、`.github/workflows/{ci,ci-fix,rust-archive,rust-tests}.yml`。
+
+### 根治抢不到 CPU 就失败的测试，改等明确事件与受控时钟
+
+- **现象**：macOS 3 核云机抢不到 CPU 时，播放节奏、续说、在线探测等测试轮流变红，修好一个又冒出另一个。
+- **根因与修复**：测试用真实时钟量间隔、靠固定毫秒数赌先后，部分夹具自身有竞态。改用可暂停时钟、按事件放行、长语音分批上传，并修正假激光机、下载慢源与进程回收夹具。产品行为、默认值与急停时限不变。
+- **验证**：`fast_synthesis_plays_without_a_single_gap_on_the_device` 在进程冻结压测下由 10/20 失败降为 0/20，测试总数不变。Windows 未验证，未连接真实设备。
+- **关联**：`tests/clocked.rs::ClockedDevice`、`Round::Held`、`hold_timeout_until`、`stop_accept_loop`、`serve_slow_until_dropped`。
+
 ### 清理全仓废弃文件、冗余 crate 依赖与被新架构取代的前端死代码
 
 - **现象**：仓库残留 15 个零引用旧文件与未用图标字体、7 处单 crate 冗余依赖，以及 `sections.js` 等 14 个前端模块中被新架构取代的 ~1,800 行旧代码与对应旧单测。
