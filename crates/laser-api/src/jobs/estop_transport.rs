@@ -98,6 +98,10 @@ impl laser_device::DeviceTransport for SharedRealtimeOnlyTransport {
         self.inner.is_estop_latched()
     }
 
+    fn serial_lifetime(&self) -> std::sync::Weak<()> {
+        self.inner.serial_lifetime()
+    }
+
     fn is_peer_closed(&self) -> bool {
         self.inner.is_peer_closed()
     }
@@ -160,6 +164,10 @@ impl laser_device::DeviceTransport for FallbackEstopTransport {
 
     fn is_estop_latched(&self) -> bool {
         self.inner.is_estop_latched()
+    }
+
+    fn serial_lifetime(&self) -> std::sync::Weak<()> {
+        self.inner.serial_lifetime()
     }
 
     fn is_peer_closed(&self) -> bool {

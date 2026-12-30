@@ -498,23 +498,21 @@ impl<T: DeviceTransport> DeviceTransport for DryRunTransport<T> {
     fn default_rx_buffer_size(&self) -> usize {
         self.inner.default_rx_buffer_size()
     }
-
     fn dry_run_policy(&self) -> Option<DryRunPolicy> {
         self.effective_policy()
     }
-
     fn is_dry_run_latched(&self) -> bool {
         self.latched.is_some()
     }
-
     fn is_shared_realtime_only(&self) -> bool {
         self.inner.is_shared_realtime_only()
     }
-
     fn is_estop_latched(&self) -> bool {
         self.inner.is_estop_latched()
     }
-
+    fn serial_lifetime(&self) -> std::sync::Weak<()> {
+        self.inner.serial_lifetime()
+    }
     fn is_peer_closed(&self) -> bool {
         self.inner.is_peer_closed()
     }

@@ -523,7 +523,8 @@ async function mountMakeShell(env, {
     }
     if (p === "/api/safe-action" && body.action === "emergency_stop") {
       st.estops.push(body);
-      return json({ ok: true, message: "急停 0x18 已写出" });
+      await st.estopReply;
+      return json("急停 0x18 已写出");
     }
     if (p === "/api/device/framing") return json({ ok: true, dry_run: false });
     if (p === "/preview") {
@@ -751,18 +752,22 @@ try {
       assert.doesNotMatch(itemsText, /木牌中心/);
 
       const sendsBeforeEstop = st.posts.filter((p) => p.body?.action === "confirm_send").length;
-      await page.locator("#app-dialog-estop").click();
-      await page.waitForFunction(
-        () => !document.querySelector('[data-testid="app-dialog"]')?.innerText.includes("确认开刻"),
-        null,
-        { timeout: 5_000 },
-      );
-      await page.waitForTimeout(120);
-      assert.equal(st.posts.filter((p) => p.body?.action === "confirm_send").length, sendsBeforeEstop);
-      if (await page.locator('[data-testid="app-dialog"]').count()) {
-        await page.locator('[data-testid="app-dialog"] [data-dialog-action="confirm"]').click();
-        await page.locator('[data-testid="app-dialog"]').waitFor({ state: "detached" });
+      // 先验证按下即作废，再放行回执，避免把两张弹窗之间的空档当成处理完毕。
+      let releaseReply;
+      st.estopReply = new Promise((resolve) => { releaseReply = resolve; });
+      const dialog = page.locator('[data-testid="app-dialog"]');
+      try {
+        await page.locator("#app-dialog-estop").click();
+        await dialog.filter({ hasText: "确认开刻" }).waitFor({ state: "detached", timeout: 5_000 });
+        assert.equal(st.posts.filter((p) => p.body?.action === "confirm_send").length, sendsBeforeEstop);
+      } finally {
+        releaseReply();
       }
+      const resultDialog = dialog.filter({ hasText: "已发送急停" });
+      await resultDialog.locator('[data-dialog-action="confirm"]').click();
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(st.estops, [{ action: "emergency_stop", confirmed: true }]);
+      assert.equal(st.posts.filter((p) => p.body?.action === "confirm_send").length, sendsBeforeEstop);
 
       // 重复刻同一份：强制勾选（拆成两个确定的焦点回车场景）
       st.fixedSha = "e".repeat(64);

@@ -210,7 +210,7 @@
     },
     "crates/laser-device/src/transport.rs": {
       "kind": "prod",
-      "max_lines": 1237
+      "max_lines": 1095
     },
     "crates/laser-host/src/lib.rs": {
       "kind": "prod",

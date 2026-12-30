@@ -1,19 +1,36 @@
 use super::*;
 
+/// 最后一个 Arc 会先把强引用数减到零，再执行析构。单看外层计数会在串口仍占用时重开。
+pub(crate) struct TransportRef {
+    pub(crate) link: std::sync::Weak<dyn laser_device::DeviceTransport>,
+    serial: std::sync::Weak<()>,
+}
+
+impl TransportRef {
+    pub(crate) fn capture(link: &std::sync::Arc<dyn laser_device::DeviceTransport>) -> Self {
+        Self {
+            link: std::sync::Arc::downgrade(link),
+            serial: link.serial_lifetime(),
+        }
+    }
+
+    fn released(&self) -> bool {
+        self.link.strong_count() == 0 && self.serial.strong_count() == 0
+    }
+}
+
 /// 已经断掉的设备句柄（写不出去，或写完发现对方已断开），只按句柄身份认：别人刚换上的新连接不算。
 /// 急停重连时不再借用它们，串口要等它们真正放开才能重开。
 #[derive(Default)]
-pub(crate) struct DeadLinks(
-    std::sync::Mutex<Vec<std::sync::Weak<dyn laser_device::DeviceTransport>>>,
-);
+pub(crate) struct DeadLinks(std::sync::Mutex<Vec<TransportRef>>);
 
 impl DeadLinks {
-    pub(crate) fn add(&self, link: std::sync::Weak<dyn laser_device::DeviceTransport>) {
+    pub(crate) fn add(&self, link: TransportRef) {
         let mut links = self
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        links.retain(|old| old.strong_count() > 0);
+        links.retain(|old| !old.released());
         links.push(link);
     }
 
@@ -25,7 +42,7 @@ impl DeadLinks {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
-            .any(|dead| std::ptr::addr_eq(dead.as_ptr(), std::sync::Arc::as_ptr(link)))
+            .any(|dead| std::ptr::addr_eq(dead.link.as_ptr(), std::sync::Arc::as_ptr(link)))
     }
 
     /// 等它们被所有使用者放开（发送线程收尾、另一次急停还在等复位横幅），到点如实报失败。
@@ -39,7 +56,7 @@ impl DeadLinks {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .iter()
-                .all(|dead| dead.strong_count() == 0)
+                .all(TransportRef::released)
             {
                 return Ok(());
             }
@@ -151,6 +168,10 @@ impl laser_device::DeviceTransport for UncertainBannerTrackingTransport {
         self.inner.is_estop_latched()
     }
 
+    fn serial_lifetime(&self) -> std::sync::Weak<()> {
+        self.inner.serial_lifetime()
+    }
+
     fn is_peer_closed(&self) -> bool {
         self.inner.is_peer_closed()
     }
@@ -174,7 +195,7 @@ impl UncertainJob {
         let connection_lost = job.progress.connection_lost.load(Ordering::Acquire);
         let discarded = DeadLinks::default();
         if connection_lost {
-            discarded.add(std::sync::Arc::downgrade(&job.transport));
+            discarded.add(TransportRef::capture(&job.transport));
         }
         std::sync::Arc::new(Self {
             workflow_id: job.workflow_id.clone(),
@@ -249,22 +270,17 @@ impl UncertainJob {
 
     /// 丢掉写不出去或对方已断开的句柄；期间别人换上的新句柄不动。
     pub(crate) fn discard_handle(&self, dead: &std::sync::Arc<dyn laser_device::DeviceTransport>) {
-        let removed = {
-            let mut slot = self
-                .transport
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if slot
-                .as_ref()
-                .is_some_and(|current| std::sync::Arc::ptr_eq(current, dead))
-            {
-                slot.take()
-            } else {
-                None
-            }
-        };
-        if removed.is_some() {
-            self.discarded.add(std::sync::Arc::downgrade(dead));
+        let mut slot = self
+            .transport
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot
+            .as_ref()
+            .is_some_and(|current| std::sync::Arc::ptr_eq(current, dead))
+        {
+            // 其他急停线程看到空槽之前，必须已经能等到这条旧连接释放。
+            self.discarded.add(TransportRef::capture(dead));
+            slot.take();
         }
     }
 
@@ -343,7 +359,7 @@ impl UncertainJob {
         // 在途短连接也写不出去时同样交给重连
         if send_emergency_stop_transport(in_flight.transport.as_ref()).is_err() {
             self.discarded
-                .add(std::sync::Arc::downgrade(&in_flight.transport));
+                .add(TransportRef::capture(&in_flight.transport));
             return None;
         }
         *in_flight

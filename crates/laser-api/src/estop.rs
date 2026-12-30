@@ -363,7 +363,7 @@ pub(crate) struct EstopIo {
 /// `borrowed` 记下写 `0x18` 借的是哪条已打开的连接，新开的不记。
 #[derive(Default)]
 struct EstopLease {
-    borrowed: std::sync::Mutex<Option<std::sync::Weak<dyn laser_device::DeviceTransport>>>,
+    borrowed: std::sync::Mutex<Option<TransportRef>>,
     short_io: std::sync::Mutex<Option<ShortIoGuard>>,
     idle_session: std::sync::Mutex<
         Option<(
@@ -375,11 +375,8 @@ struct EstopLease {
 
 impl EstopLease {
     fn borrow(&self, link: &std::sync::Arc<dyn laser_device::DeviceTransport>) {
-        *self
-            .borrowed
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some(std::sync::Arc::downgrade(link));
+        let mut borrowed = self.borrowed.lock().unwrap_or_else(|e| e.into_inner());
+        *borrowed = Some(TransportRef::capture(link));
     }
 }
 
@@ -440,7 +437,7 @@ impl EstopIo {
             &job.workflow_id,
         );
         job.cancel.cancel();
-        let link = std::sync::Arc::downgrade(&job.transport);
+        let link = TransportRef::capture(&job.transport);
         let lost = || {
             job.progress
                 .connection_lost
@@ -451,7 +448,7 @@ impl EstopIo {
         } else {
             match send_emergency_stop_transport(job.transport.as_ref()) {
                 Err(error) => error,
-                Ok(()) if died_after_write(&link, lost) => "原连接已被设备关闭".to_owned(),
+                Ok(()) if died_after_write(&link.link, lost) => "原连接已被设备关闭".to_owned(),
                 Ok(()) => {
                     return laser_contracts::ToolCallResult::ok(format!(
                         "{label} 已发送到任务的原设备通道（目标 {}），不代表实际停机，请确认硬件状态",
@@ -579,10 +576,7 @@ impl EstopIo {
         spec: Option<&laser_device::ConnectionSpec>,
         give_up: &laser_device::CancellationToken,
         dead: &std::sync::Arc<DeadLinks>,
-    ) -> (
-        laser_contracts::ToolCallResult,
-        Option<std::sync::Weak<dyn laser_device::DeviceTransport>>,
-    ) {
+    ) -> (laser_contracts::ToolCallResult, Option<TransportRef>) {
         let lease = std::sync::Arc::new(EstopLease::default());
         let opener: laser_tools::TransportOpener = {
             let (io, lease) = (self.clone(), lease.clone());
@@ -677,7 +671,7 @@ impl EstopIo {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
             .filter(|link| {
-                !result.success || saw_eof || (shared && died_after_write(link, || false))
+                !result.success || saw_eof || (shared && died_after_write(&link.link, || false))
             });
         (result, died)
     }
@@ -863,6 +857,9 @@ impl EstopIo {
                             }
                             fn is_estop_latched(&self) -> bool {
                                 self.0.is_estop_latched()
+                            }
+                            fn serial_lifetime(&self) -> std::sync::Weak<()> {
+                                self.0.serial_lifetime()
                             }
                             fn is_peer_closed(&self) -> bool {
                                 self.0.is_peer_closed()

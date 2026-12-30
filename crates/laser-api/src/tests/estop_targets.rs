@@ -763,6 +763,7 @@ fn borrowed_session_stays_registered_until_it_is_back_in_its_slot() {
 struct DeadLink {
     wire: laser_device::FakeGrbl,
     refuses: bool,
+    lifetime: Arc<()>,
     open: Arc<std::sync::atomic::AtomicUsize>,
     on_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -773,6 +774,7 @@ impl DeadLink {
         let link = Self {
             wire: laser_device::FakeGrbl::new(Vec::new()),
             refuses,
+            lifetime: Arc::new(()),
             open: open.clone(),
             on_write: Mutex::new(None),
         };
@@ -787,6 +789,10 @@ impl Drop for DeadLink {
 }
 
 impl laser_device::DeviceTransport for DeadLink {
+    fn serial_lifetime(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.lifetime)
+    }
+
     fn write_line(&self, _line: &str) -> Result<(), String> {
         Err("broken pipe".into())
     }
@@ -915,6 +921,29 @@ fn serial() -> laser_device::ConnectionSpec {
         port: "COM7".into(),
         baud_rate: 115_200,
     }
+}
+
+#[test]
+fn serial_release_waits_for_close_even_after_last_transport_reference() {
+    let (link, _) = DeadLink::new(false);
+    // 模拟外层已析构，裸急停句柄仍在关闭。第二轮检查时才释放，无需靠调度碰运气。
+    let closing = std::cell::Cell::new(Some(link.lifetime.clone()));
+    let boxed: Box<dyn laser_device::DeviceTransport> = Box::new(link);
+    let link: Arc<dyn laser_device::DeviceTransport> = Arc::new(
+        laser_device::DryRunTransport::wrap(boxed, Default::default()),
+    );
+    let dead = DeadLinks::default();
+    dead.add(TransportRef::capture(&link));
+    drop(link);
+    let polls = std::cell::Cell::new(0);
+    dead.wait_released(PORT, || {
+        polls.set(polls.get() + 1);
+        if polls.get() == 2 {
+            closing.take();
+        }
+    })
+    .unwrap();
+    assert_eq!(polls.get(), 2);
 }
 
 #[test]
@@ -1102,6 +1131,7 @@ fn running_serial_job_turning_uncertain_mid_redial_is_still_stopped() {
 
 /// 两次急停共用同一条已断的串口长连接：前一次等后一次也写失败、放开之后，才能重开。
 struct SharedDeadLink {
+    lifetime: Arc<()>,
     open: Arc<std::sync::atomic::AtomicUsize>,
     writes: Arc<std::sync::atomic::AtomicUsize>,
     first_gave_up: Box<dyn Fn() -> bool + Send + Sync>,
@@ -1114,6 +1144,9 @@ impl Drop for SharedDeadLink {
 }
 
 impl laser_device::DeviceTransport for SharedDeadLink {
+    fn serial_lifetime(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.lifetime)
+    }
     fn write_line(&self, _line: &str) -> Result<(), String> {
         Err("broken pipe".into())
     }
@@ -1144,6 +1177,7 @@ fn two_quick_presses_on_a_dead_idle_serial_session_still_get_through() {
         target_key: crate::machine_profiles::connection_target_key(&serial()),
         canonical_target: PORT.into(),
         raw_transport: Arc::new(SharedDeadLink {
+            lifetime: Arc::new(()),
             open,
             writes: writes.clone(),
             first_gave_up: Box::new(move || !crate::jobs::short_io_contains(&targets, PORT)),
