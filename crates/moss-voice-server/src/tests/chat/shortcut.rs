@@ -285,8 +285,10 @@ fn interim_whole_stop_executes_without_waiting_for_final_and_once() {
         send_json(&mut device, r#"{"type":"ping"}"#);
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            let message = read_json(&mut device);
-            if message["type"] == "pong" {
+            // 停止的回话可能已经开始播报：pong 之前夹着音频帧是正常的
+            if let Message::Text(text) = device.read().unwrap()
+                && serde_json::from_str::<Value>(text.as_str()).unwrap()["type"] == "pong"
+            {
                 break;
             }
             assert!(
@@ -316,7 +318,7 @@ fn interim_whole_stop_executes_without_waiting_for_final_and_once() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn prewarm_speech_cache_and_slow_tool_filler_respect_safety_boundaries() {
     use crate::conversation::{
         SLOW_CHECK_FILLER, SLOW_GENERATE_FILLER, SLOW_QUERY_FILLER, STOP_ERR_SPEECH,
@@ -614,7 +616,7 @@ async fn prewarm_speech_cache_and_slow_tool_filler_respect_safety_boundaries() {
 
 /// n113：一定要几秒的工具（生成预览、检查机器、拍照看图）放行后立刻应一声、边说边跑工具；
 /// 查询类 1 秒内返回就不说垫音。
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn known_slow_tools_answer_at_once_while_quick_queries_stay_quiet() {
     use crate::conversation::{
         SLOW_CHECK_FILLER, SLOW_GENERATE_FILLER, SLOW_GENERATE_FILLER_DELAY, SLOW_LOOK_FILLER,

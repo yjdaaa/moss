@@ -132,7 +132,7 @@ async fn assertion_a07_http_400_error_body_timeout_triggers_zero_fallback_calls(
 
 /// 断言 A08：第 1 轮执行工具后，第 2 轮主模型首字超时；
 /// `TurnFailoverLedger.tool_executed` 必须永久关闭本轮切备开关，备用模型 0 次调用、工具绝不重放。
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn assertion_a08_tool_executed_then_round2_timeout_triggers_zero_fallback_calls() {
     struct ToolThenHangLlm {
         calls: AtomicUsize,

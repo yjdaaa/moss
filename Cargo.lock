@@ -3682,6 +3682,7 @@ dependencies = [
  "symphonia",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tungstenite",
  "windows-sys 0.59.0",
 ]

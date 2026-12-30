@@ -669,11 +669,18 @@ fn slow_vad_negative_jev_and_concurrent_job_done_preserve_queued_continuation_an
     struct DelayedContinuationVad {
         inner: EnergyVad,
         slow_mode: bool,
+        jev_answered: Arc<AtomicBool>,
     }
     impl Vad for DelayedContinuationVad {
         fn accept(&mut self, pcm: &[i16]) -> Vec<VadEvent> {
-            if self.slow_mode {
-                std::thread::sleep(Duration::from_millis(12));
+            if std::mem::take(&mut self.slow_mode) {
+                // 卡在第 1 个续说帧上，直到续听判断已给出否定，再留 50 ms 让会话先处理这个否定；
+                // 1 秒上限低于判停积压的 1.5 秒时限，只防续听判断没被调用时卡死
+                let limit = Instant::now() + Duration::from_secs(1);
+                while !self.jev_answered.load(Ordering::SeqCst) && Instant::now() < limit {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                std::thread::sleep(Duration::from_millis(50));
             }
             let events = self.inner.accept(pcm);
             if events.iter().any(|e| matches!(e, VadEvent::SpeechEnd)) {
@@ -690,12 +697,13 @@ fn slow_vad_negative_jev_and_concurrent_job_done_preserve_queued_continuation_an
         }
     }
 
-    struct SlowContinuationVadFactory;
+    struct SlowContinuationVadFactory(Arc<AtomicBool>);
     impl VadFactory for SlowContinuationVadFactory {
         fn create(&self, sample_rate: u32, config: &VadConfig) -> Option<Box<dyn Vad>> {
             Some(Box::new(DelayedContinuationVad {
                 inner: EnergyVad::new(sample_rate, config.clone()),
                 slow_mode: false,
+                jev_answered: self.0.clone(),
             }))
         }
     }
@@ -732,7 +740,7 @@ fn slow_vad_negative_jev_and_concurrent_job_done_preserve_queued_continuation_an
     }
 
     // 快速返回 held=false（35ms），早于慢速 VadWorker 处理完已入队的第 2 段语音开头
-    struct FastNegativeJev;
+    struct FastNegativeJev(Arc<AtomicBool>);
     impl DecisionClient for FastNegativeJev {
         fn decide<'a>(
             &'a self,
@@ -741,6 +749,7 @@ fn slow_vad_negative_jev_and_concurrent_job_done_preserve_queued_continuation_an
         ) -> BoxFuture<'a, Result<Value, DecisionError>> {
             Box::pin(async move {
                 tokio::time::sleep(Duration::from_millis(35)).await;
+                self.0.store(true, Ordering::SeqCst);
                 Ok(serde_json::json!({
                     "answers": {
                         "unfinished": {"type": "noul", "noul": 0.05}
@@ -782,13 +791,14 @@ fn slow_vad_negative_jev_and_concurrent_job_done_preserve_queued_continuation_an
         }
     }
 
+    let jev_answered = Arc::new(AtomicBool::new(false));
     let completed = Arc::new(AtomicBool::new(false));
     let sending_polls = Arc::new(AtomicUsize::new(0));
     let heard_samples = Arc::new(AtomicUsize::new(0));
     let llm = Arc::new(FakeLlm::default());
     let tts = Arc::new(FakeTts::default());
     let filter = Arc::new(VoiceJevFilter::new(
-        Arc::new(FastNegativeJev),
+        Arc::new(FastNegativeJev(jev_answered.clone())),
         JevFilterOptions {
             enabled: true,
             fast_route: false,
@@ -826,7 +836,7 @@ fn slow_vad_negative_jev_and_concurrent_job_done_preserve_queued_continuation_an
             http_port: 0,
             mode: ServerMode::Chat,
             conversation: Some(Arc::new(conversation)),
-            vad_factory: Some(Arc::new(SlowContinuationVadFactory)),
+            vad_factory: Some(Arc::new(SlowContinuationVadFactory(jev_answered))),
             job_poll_interval: Duration::from_millis(25),
             ..Default::default()
         },
@@ -859,7 +869,7 @@ fn slow_vad_negative_jev_and_concurrent_job_done_preserve_queued_continuation_an
         "首段语音已被流式识别接收并生成中间结果",
         || heard_samples.load(Ordering::SeqCst) >= first_part_samples,
     );
-    // 第 2 段音频在 Jev 35ms 返回 false 之前已经送入慢速 VadWorker（每帧 12ms，尚未吐出 SpeechStart）
+    // 第 2 段音频在 Jev 35ms 返回 false 之前已经送入慢速 VadWorker（卡在第 1 帧，尚未吐出 SpeechStart）
     for (index, frame) in continuation_frames.iter().enumerate() {
         device
             .write(Message::binary(

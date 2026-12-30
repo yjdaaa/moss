@@ -14,6 +14,7 @@ use super::{
     run_process, run_process_with_override,
     spawn_posix::ResponsibilityApi,
     supervisor::{SUPERVISOR_PROTOCOL_TAG, TEST_SUPERVISOR_ENV},
+    tests::hold_timeout_until,
 };
 use crate::{AgentError, Provider, runners::map_unix_process_outcome};
 use std::{
@@ -221,6 +222,13 @@ fn verify_one_escape(kind: EscapeKind, exit_case: ExitCase, iter: usize) -> Resu
         _ => Duration::from_secs(30),
     };
 
+    let running = hold_timeout_until(&ready, timeout);
+    let alive = |fresh| match exit_case {
+        ExitCase::Cancel => !ready.exists(),
+        ExitCase::Timeout => running(fresh),
+        ExitCase::NormalZero | ExitCase::NonZero => true,
+    };
+
     let result = if matches!(kind, EscapeKind::NonAppleZshBackground) {
         let mut env = base_env(cwd);
         let mode = match exit_case {
@@ -240,7 +248,7 @@ fn verify_one_escape(kind: EscapeKind, exit_case: ExitCase, iter: usize) -> Resu
             cwd,
             &env,
             b"",
-            &|_| !matches!(exit_case, ExitCase::Cancel) || !ready.exists(),
+            &alive,
             &cancel,
             timeout,
             RunOptions::default(),
@@ -253,7 +261,7 @@ fn verify_one_escape(kind: EscapeKind, exit_case: ExitCase, iter: usize) -> Resu
             cwd,
             &base_env(cwd),
             b"",
-            &|_| !matches!(exit_case, ExitCase::Cancel) || !ready.exists(),
+            &alive,
             &cancel,
             timeout,
             RunOptions::default(),
@@ -416,6 +424,12 @@ fn responsibility_reaps_third_party_signed_node_background_descendants() {
         let mut env = base_env(cwd);
         env.insert("NV13_PROCESS_FIXTURE".into(), mode.into());
         env.insert("NV13_FIXTURE_MARKER".into(), node.display().to_string());
+        let timeout = if matches!(exit_case, ExitCase::Timeout) {
+            Duration::from_millis(2000)
+        } else {
+            Duration::from_secs(30)
+        };
+        let running = hold_timeout_until(&ready, timeout);
         let res = run_process(
             &self_executable(),
             &[
@@ -426,13 +440,13 @@ fn responsibility_reaps_third_party_signed_node_background_descendants() {
             cwd,
             &env,
             b"",
-            &|_| !matches!(exit_case, ExitCase::Cancel) || !ready.exists(),
-            &AtomicBool::new(false),
-            if matches!(exit_case, ExitCase::Timeout) {
-                Duration::from_millis(2000)
-            } else {
-                Duration::from_secs(30)
+            &|fresh| match exit_case {
+                ExitCase::Cancel => !ready.exists(),
+                ExitCase::Timeout => running(fresh),
+                ExitCase::NormalZero | ExitCase::NonZero => true,
             },
+            &AtomicBool::new(false),
+            timeout,
             RunOptions::default(),
         )
         .unwrap();
@@ -869,6 +883,12 @@ fn disclaimed_node_descendant_is_reaped_by_union_tracker() {
         if !node_str.is_empty() {
             env.insert("NV13_FIXTURE_MARKER".into(), node_str.clone());
         }
+        let timeout = if matches!(exit_case, ExitCase::Timeout) {
+            Duration::from_millis(900)
+        } else {
+            Duration::from_secs(10)
+        };
+        let running = hold_timeout_until(&ready, timeout);
         let res = run_process(
             &self_executable(),
             &[
@@ -879,13 +899,13 @@ fn disclaimed_node_descendant_is_reaped_by_union_tracker() {
             cwd,
             &env,
             b"",
-            &|_| !matches!(exit_case, ExitCase::Cancel) || !ready.exists(),
-            &AtomicBool::new(false),
-            if matches!(exit_case, ExitCase::Timeout) {
-                Duration::from_millis(900)
-            } else {
-                Duration::from_secs(10)
+            &|fresh| match exit_case {
+                ExitCase::Cancel => !ready.exists(),
+                ExitCase::Timeout => running(fresh),
+                ExitCase::NormalZero | ExitCase::NonZero => true,
             },
+            &AtomicBool::new(false),
+            timeout,
             RunOptions::default(),
         )
         .unwrap();

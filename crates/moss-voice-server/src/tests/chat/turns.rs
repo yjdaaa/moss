@@ -579,21 +579,19 @@ fn model_can_end_the_conversation_with_the_reserved_tool() {
 fn first_audio_frame_waits_for_the_device_to_enter_speaking() {
     let (server, registry, _fakes) =
         start_chat(FakeLlm::default(), &["你好"], Duration::from_secs(120));
-    let mut device = chat_device(&server, &registry, 1);
-    speak_manual(&mut device, 1, 600);
-    let mut started = None;
-    let gap = loop {
-        match device.read().unwrap() {
-            Message::Text(text) => {
-                let value: Value = serde_json::from_str(text.as_str()).unwrap();
-                if value["type"] == "tts" && value["state"] == "start" {
-                    started = Some(Instant::now());
-                }
-            }
-            Message::Binary(_) => break started.expect("音频帧先于 tts start").elapsed(),
-            _ => {}
-        }
+    let mut device = ClockedDevice::connect(&server, &registry, 1);
+    device.speak_manual(600);
+    let reply = device.collect_reply();
+    let position = |wanted: &dyn Fn(&Message) -> bool| {
+        reply
+            .iter()
+            .position(|(_, message)| wanted(message))
+            .unwrap()
     };
+    let started = position(&|message| tts_state(message).as_deref() == Some("start"));
+    let first_frame = position(&Message::is_binary);
+    assert!(started < first_frame, "音频帧先于 tts start");
+    let gap = reply[first_frame].0 - reply[started].0;
     assert!(
         gap >= Duration::from_millis(150),
         "首帧距 tts start 仅 {gap:?}"
@@ -1126,7 +1124,7 @@ fn ws_awake_normal_voice_exit_via_fast_exit_and_end_conversation_closes_cleanly(
     });
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn n162_llm_8s_first_token_timeout_switches_to_fallback_or_speaks_plain_notice_and_ends_failed()
  {
     use crate::conversation::{LLM_SLOW_NO_REPLY, TurnEvent, TurnInput, spawn_turn};
@@ -1728,7 +1726,7 @@ fn n162_session_plays_wait_cue_and_hot_toggles_without_polluting_spoken_or_voice
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_or_with_tool_filler_and_hot_switches()
  {
     use crate::conversation::{
@@ -2113,7 +2111,7 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
     h6.await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn n177_wait_cue_watches_visible_text_with_grace_window_and_ignores_thinking_only_deltas() {
     use crate::conversation::{
         THINKING_WAIT_CUE, THINKING_WAIT_CUE_GRACE, ToolLatch, TurnEvent, TurnGate, TurnInput,
@@ -2286,7 +2284,7 @@ async fn n177_wait_cue_watches_visible_text_with_grace_window_and_ignores_thinki
             command_hint_until: None,
             far_field_reference_peak: None,
         };
-        let t0 = std::time::Instant::now();
+        let t0 = tokio::time::Instant::now();
         let (handle, mut events) = spawn_turn_gated(
             conversation.clone(),
             ctx.clone(),
@@ -3138,7 +3136,7 @@ fn n172_fast_repeat_replays_completed_or_interrupted_answer_without_llm_or_marke
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn n172_fast_repeat_waits_for_turn_gate_release_and_never_speaks_when_abandoned() {
     use crate::conversation::{TurnEvent, TurnGate, TurnInput, spawn_turn_gated};
     let llm = Arc::new(FakeLlm::default());

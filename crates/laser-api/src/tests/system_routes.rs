@@ -220,6 +220,18 @@ fn empty_endpoints(status: &serde_json::Value) -> usize {
         .unwrap_or(usize::MAX)
 }
 
+/// 结束假设备的接入循环：循环停在阻塞的 `accept` 上，置位后再连一次把它叫醒。
+/// 不用“非阻塞 + 定时重试”接入：机器忙时重试会晚几十到几百毫秒，耗光产品 160 毫秒级的探活时限。
+fn stop_accept_loop(
+    alive: &std::sync::atomic::AtomicBool,
+    port: u16,
+    server: std::thread::JoinHandle<()>,
+) {
+    alive.store(false, std::sync::atomic::Ordering::Release);
+    drop(std::net::TcpStream::connect(("127.0.0.1", port)));
+    server.join().unwrap();
+}
+
 /// 回环假 GRBL：应答一次 `$$` 握手，`$32` 由参数决定。
 fn fake_grbl_handshake(laser_mode: u8) -> u16 {
     use std::io::{BufRead, BufReader, Write};
@@ -4905,14 +4917,12 @@ fn connection_disconnect_presence_and_single_channel_probe_guards() {
     // 2. 启动一台可控回环 GRBL 设备，连接成功后 /api/system/info 返回 laser_connected 与 target_key，未鉴权局域网脱敏
     let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
     let live_port = listener.local_addr().unwrap().port();
     let alive_srv = alive.clone();
     let srv_handle = std::thread::spawn(move || {
         while alive_srv.load(std::sync::atomic::Ordering::Acquire) {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
                     let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
                     let mut writer = stream;
@@ -4933,9 +4943,6 @@ fn connection_disconnect_presence_and_single_channel_probe_guards() {
                         }
                         line.clear();
                     }
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 Err(_) => break,
             }
@@ -5097,8 +5104,7 @@ fn connection_disconnect_presence_and_single_channel_probe_guards() {
     service.uncertain_jobs.lock().unwrap().clear();
 
     // 5. 关停设备后，网络 presence 自动检出掉线并清零 laser_connected
-    alive.store(false, std::sync::atomic::Ordering::Release);
-    let _ = srv_handle.join();
+    stop_accept_loop(&alive, live_port, srv_handle);
     let (_, pres_lost_net) = service.dispatch_json(
         "POST",
         "/api/connection/presence",
@@ -5181,7 +5187,6 @@ fn background_guardian_auto_detects_disconnects_and_tolerates_single_tcp_blip() 
 
     let grbl_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let live_port = grbl_listener.local_addr().unwrap().port();
-    grbl_listener.set_nonblocking(true).unwrap();
     let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let drop_next_conn = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let accepted_conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -5199,7 +5204,6 @@ fn background_guardian_auto_detects_disconnects_and_tolerates_single_tcp_blip() 
                         drop(stream);
                         continue;
                     }
-                    let _ = stream.set_nonblocking(false);
                     let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(250)));
                     let mut writer = match stream.try_clone() {
                         Ok(w) => w,
@@ -5223,9 +5227,6 @@ fn background_guardian_auto_detects_disconnects_and_tolerates_single_tcp_blip() 
                         }
                         line.clear();
                     }
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
                 }
                 Err(_) => break,
             }
@@ -5263,8 +5264,7 @@ fn background_guardian_auto_detects_disconnects_and_tolerates_single_tcp_blip() 
     );
 
     // 2. 关停设备（不调用前端 /api/connection/presence）：后台守护线程在识别周期自动更新为离线并填充掉线原因
-    alive.store(false, std::sync::atomic::Ordering::Release);
-    let _ = srv_handle.join();
+    stop_accept_loop(&alive, live_port, srv_handle);
 
     let net_lost_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     while service.is_laser_connected() {
@@ -5776,7 +5776,6 @@ fn presence_retry_unknown_busy_lost_and_unbound_launch_busy_semantics() {
     use std::sync::Arc;
     let grbl_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let live_port = grbl_listener.local_addr().unwrap().port();
-    grbl_listener.set_nonblocking(true).unwrap();
     let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let fail_budget = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let alive_srv = alive.clone();
@@ -5802,7 +5801,6 @@ fn presence_retry_unknown_busy_lost_and_unbound_launch_busy_semantics() {
                         // `presence_treats_telnet_slot_full_eof_as_busy_not_lost`）。
                         use std::io::Read;
                         let mut stream = stream;
-                        let _ = stream.set_nonblocking(false);
                         let _ =
                             stream.set_read_timeout(Some(std::time::Duration::from_millis(300)));
                         let mut byte = [0u8; 1];
@@ -5811,7 +5809,6 @@ fn presence_retry_unknown_busy_lost_and_unbound_launch_busy_semantics() {
                         drop(stream);
                         continue;
                     }
-                    let _ = stream.set_nonblocking(false);
                     let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(250)));
                     let Ok(mut writer) = stream.try_clone() else {
                         continue;
@@ -5832,9 +5829,6 @@ fn presence_retry_unknown_busy_lost_and_unbound_launch_busy_semantics() {
                         }
                         line.clear();
                     }
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
                 }
                 Err(_) => break,
             }
@@ -5944,8 +5938,7 @@ fn presence_retry_unknown_busy_lost_and_unbound_launch_busy_semantics() {
     assert_eq!(check_unrelated["result"]["attempts"][0]["connected"], false);
     service.launching_workflows.lock().unwrap().active.clear();
 
-    alive.store(false, std::sync::atomic::Ordering::Release);
-    let _ = srv_handle.join();
+    stop_accept_loop(&alive, live_port, srv_handle);
 }
 
 #[test]
@@ -5955,7 +5948,6 @@ fn multi_device_persistent_sessions_sync_live_status_handle_busy_join_and_connec
     use std::sync::{Arc, Mutex};
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let alive = Arc::new(AtomicBool::new(true));
     let active_clients = Arc::new(AtomicUsize::new(0));
@@ -5988,7 +5980,6 @@ fn multi_device_persistent_sessions_sync_live_status_handle_busy_join_and_connec
                     let status_conn = status_srv.clone();
                     let cmds_conn = cmds_srv.clone();
                     workers.push(std::thread::spawn(move || {
-                        let _ = stream.set_nonblocking(false);
                         let _ =
                             stream.set_read_timeout(Some(std::time::Duration::from_millis(100)));
                         let mut buf = [0u8; 256];
@@ -6061,9 +6052,6 @@ fn multi_device_persistent_sessions_sync_live_status_handle_busy_join_and_connec
                         }
                         active_conn.fetch_sub(1, Ordering::AcqRel);
                     }));
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
                 }
                 Err(_) => break,
             }
@@ -6487,8 +6475,7 @@ fn multi_device_persistent_sessions_sync_live_status_handle_busy_join_and_connec
     drop(client_c);
     drop(client_d);
     drop(client_limit);
-    alive.store(false, Ordering::Release);
-    let _ = srv_handle.join();
+    stop_accept_loop(&alive, port, srv_handle);
 }
 
 /// 复审 #2：先连 A 机、再用忙碌柔和接入（deferred）切到 B 机后，`verified_connection` 仍是 A 机的握手记录；
@@ -6572,7 +6559,6 @@ fn presence_treats_telnet_slot_full_eof_as_busy_not_lost() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let alive = Arc::new(AtomicBool::new(true));
     let alive_srv = alive.clone();
@@ -6581,13 +6567,12 @@ fn presence_treats_telnet_slot_full_eof_as_busy_not_lost() {
             match listener.accept() {
                 Ok((mut stream, _)) => {
                     // 读走客户端的 `?` 再关闭，避免未读数据触发 RST 干扰 EOF 判定
-                    let _ = stream.set_nonblocking(false);
                     let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(300)));
                     let mut byte = [0u8; 1];
                     let _ = stream.read(&mut byte);
                     drop(stream);
                 }
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Err(_) => break,
             }
         }
     });
@@ -6612,8 +6597,7 @@ fn presence_treats_telnet_slot_full_eof_as_busy_not_lost() {
             "槽位已满不得清零 laser_connected (round {round})"
         );
     }
-    alive.store(false, Ordering::Release);
-    let _ = srv.join();
+    stop_accept_loop(&alive, port, srv);
 }
 
 /// 传输层写 `?` 就失败（如串口句柄已失效），读不到任何字节。

@@ -2498,7 +2498,7 @@ mod tests {
         assert_eq!(fake.calls.load(Ordering::SeqCst), 3);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn manual_prewarm_uses_turn_timeout_while_auto_hold_keeps_hold_timeout() {
         struct TimedDecisionClient {
             calls: AtomicUsize,

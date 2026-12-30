@@ -3121,7 +3121,7 @@ fn n150_allow_offline_pre_arm_locks_new_session_from_first_turn_and_respects_use
 }
 
 /// n150 回归：`TtsPrefetchGate` 限流暂停后在冷却到期或显式 reset 时自动恢复预取。
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn n150_tts_prefetch_gate_recovers_after_cooldown_and_reset() {
     use crate::conversation::TtsPrefetchGate;
 

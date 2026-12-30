@@ -787,6 +787,9 @@ fn device_mcp_timeout_keeps_tools_unready_and_retries_on_sync_tools() {
     let first_init = device.read_mcp();
     assert_eq!(first_init["method"], "initialize");
     std::thread::sleep(Duration::from_millis(160));
+    // 应答时限（80 ms）已过；走一个来回，让会话先把超时的握手清掉再收重试请求，否则会当成“仍有一轮在途”忽略
+    device.publish(&serde_json::json!({"type": "ping"}));
+    while device.read_json()["type"] != "pong" {}
 
     let sessions = server.active_device_sessions();
     let view = sessions
@@ -1739,13 +1742,14 @@ fn powered_off_mqtt_device_fails_app_control_and_drops_stale_online_session() {
         );
     };
 
+    // 握手回包处理完才算上线：否则控制请求的 160 ms 时限会先花在等工具清单上
+    let tools_ready =
+        || matches!(server.active_device_sessions().as_slice(), [s] if s.device_tools_ready);
     // 场景 A：设备正常通电时，响应探测（即使旧固件对 ping 回 -32601）仍保持在线，桌面调音量确认回包即成功
     let (mut live_device, accepted) = MqttDevice::connect(ports.port, CLIENT, DEVICE, &token);
     assert_eq!(accepted, 0);
     complete_handshake(&mut live_device);
-    wait_until("常连设备上线", || {
-        server.active_device_sessions().len() == 1
-    });
+    wait_until("常连设备上线且工具清单就绪", tools_ready);
 
     let probe = live_device.read_mcp();
     assert_eq!(probe["method"], "ping");
@@ -1820,9 +1824,7 @@ fn powered_off_mqtt_device_fails_app_control_and_drops_stale_online_session() {
         MqttDevice::connect(ports.port, CLIENT, DEVICE, &token);
     assert_eq!(accepted2, 0);
     complete_handshake(&mut dead_reboot_device);
-    wait_until("常连设备再次上线", || {
-        server.active_device_sessions().len() == 1
-    });
+    wait_until("常连设备再次上线且工具清单就绪", tools_ready);
     let reboot_err = server
         .device_request_confirmed(DEVICE, crate::DeviceRequest::Reboot)
         .expect_err("断电无响应的设备不得假报重启成功");
@@ -1859,9 +1861,7 @@ fn powered_off_mqtt_device_fails_app_control_and_drops_stale_online_session() {
         MqttDevice::connect(ports.port, CLIENT, DEVICE, &token);
     assert_eq!(accepted4, 0);
     complete_handshake(&mut passive_dead_device);
-    wait_until("常连设备第三次上线", || {
-        server.active_device_sessions().len() == 1
-    });
+    wait_until("常连设备第三次上线且工具清单就绪", tools_ready);
 
     // 保持 TCP 连接打开但完全静默，等待一次探测周期 + 响应超时
     wait_until("静默断电设备自动探测下线", || {

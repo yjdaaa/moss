@@ -227,13 +227,14 @@ fn hello(device: &mut Device, version: u32) -> Value {
     hello_with(device, version, true)
 }
 
+fn hello_text(version: u32, mcp: bool) -> String {
+    format!(
+        r#"{{"type":"hello","version":{version},"features":{{"mcp":{mcp}}},"transport":"websocket","audio_params":{{"format":"opus","sample_rate":16000,"channels":1,"frame_duration":60}}}}"#
+    )
+}
+
 fn hello_with(device: &mut Device, version: u32, mcp: bool) -> Value {
-    send_json(
-        device,
-        &format!(
-            r#"{{"type":"hello","version":{version},"features":{{"mcp":{mcp}}},"transport":"websocket","audio_params":{{"format":"opus","sample_rate":16000,"channels":1,"frame_duration":60}}}}"#
-        ),
-    );
+    send_json(device, &hello_text(version, mcp));
     read_json(device)
 }
 
@@ -647,18 +648,30 @@ fn allowed_device_with(
 #[test]
 fn manual_mode_echo_is_decoded_resampled_and_paced() {
     let (server, registry) = start();
-    let mut device = allowed_device(&server, &registry, 1);
+    let mut device = clocked::ClockedDevice::connect(&server, &registry, 1);
     assert_eq!(server.status().sessions.len(), 1);
-    send_json(
-        &mut device,
-        r#"{"type":"listen","state":"start","mode":"manual"}"#,
-    );
     // 无法解码的帧被忽略并记录一次，不影响后续音频
-    device.send(Message::binary(vec![0xFF])).unwrap();
+    device.send_json(r#"{"type":"listen","state":"start","mode":"manual"}"#);
+    device.send(Message::binary(vec![0xFF]));
     let speech = tone(UP, 300.0, 1200, 8000.0);
-    send_audio(&mut device, 1, &uplink(&speech));
-    send_json(&mut device, r#"{"type":"listen","state":"stop"}"#);
-    let (texts, frames, elapsed) = collect_playback(&mut device, 1);
+    device.send_audio(&uplink(&speech));
+    device.send_json(r#"{"type":"listen","state":"stop"}"#);
+    let (mut texts, mut frames, mut started) = (Vec::<Value>::new(), Vec::new(), None);
+    let mut elapsed = Duration::ZERO;
+    for (at, message) in device.collect_reply() {
+        match clocked::tts_state(&message).as_deref() {
+            Some("start") => started = Some(at),
+            Some("stop") => elapsed = at - started.expect("tts start"),
+            _ => {}
+        }
+        match message {
+            Message::Text(text) => texts.push(serde_json::from_str(text.as_str()).unwrap()),
+            Message::Binary(data) => {
+                frames.push(moss_xiaozhi_proto::decode_frame(1, &data).unwrap().payload)
+            }
+            _ => {}
+        }
+    }
     assert_eq!(texts[0]["type"], "stt");
     assert!((stt_seconds(&texts) - 1.2).abs() < 0.05, "{:?}", texts[0]);
     assert_eq!(texts[1]["state"], "start");
@@ -675,8 +688,8 @@ fn manual_mode_echo_is_decoded_resampled_and_paced() {
         "回放过快：{elapsed:?}"
     );
     assert!(elapsed < Duration::from_secs(3), "回放过慢：{elapsed:?}");
-    send_json(&mut device, r#"{"type":"ping"}"#);
-    assert_eq!(read_json(&mut device)["type"], "pong");
+    device.send_json(r#"{"type":"ping"}"#);
+    assert_eq!(device.read_json()["type"], "pong");
     let events = server.status().events;
     assert!(events.iter().any(|event| event.text.contains("无法解码")));
     assert!(
@@ -863,6 +876,7 @@ fn port_in_use_is_reported() {
 }
 
 mod chat;
+mod clocked;
 
 /// NV17 固件 OTA（2026-10-15）：只给已允许的设备下发用户推送的固件地址；令牌错误下载 404；设备上报版本交给宿主。
 #[test]

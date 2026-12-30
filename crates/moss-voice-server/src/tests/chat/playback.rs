@@ -72,23 +72,16 @@ pub(super) struct Heard {
     pub(super) frames: usize,
 }
 
-/// 收到 `tts stop` 为止，按固件规则回放一遍到达时刻。
-fn listen_like_firmware(device: &mut Device) -> Heard {
+/// 按固件规则回放一遍这轮回答里各帧的到达时刻。
+fn listen_like_firmware(device: &mut ClockedDevice) -> Heard {
     let mut start = None;
     let mut arrivals = Vec::new();
-    loop {
-        match device.read().unwrap() {
-            Message::Text(text) => {
-                let value: Value = serde_json::from_str(text.as_str()).unwrap();
-                if value["type"] == "tts" && value["state"] == "start" {
-                    start = Some(Instant::now());
-                }
-                if value["type"] == "tts" && value["state"] == "stop" {
-                    break;
-                }
-            }
-            Message::Binary(_) => arrivals.push(Instant::now()),
-            _ => {}
+    for (at, message) in device.collect_reply() {
+        if tts_state(&message).as_deref() == Some("start") {
+            start = Some(at);
+        }
+        if message.is_binary() {
+            arrivals.push(at);
         }
     }
     replay_like_firmware(start.expect("tts start"), &arrivals)
@@ -191,11 +184,9 @@ fn play_answer(tts: Arc<dyn Tts>, deltas: Vec<&'static str>) -> Heard {
         registry.clone(),
     )
     .unwrap();
-    let mut device = chat_device(&server, &registry, 1);
-    speak_manual(&mut device, 1, 600);
-    let heard = listen_like_firmware(&mut device);
-    drop(server);
-    heard
+    let mut device = ClockedDevice::connect(&server, &registry, 1);
+    device.speak_manual(600);
+    listen_like_firmware(&mut device)
 }
 
 /// 合成远快于实时（云端流式、Matcha）：设备听到的应当一帧不丢、全程不断。

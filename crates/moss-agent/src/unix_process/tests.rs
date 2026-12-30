@@ -16,6 +16,21 @@ fn fixture_environment(workspace: &Path, marker: &Path, mode: &str) -> BTreeMap<
     env.insert("NV13_FIXTURE_MARKER".into(), marker.display().to_string());
     env
 }
+/// “到时限被结束”的用例要验证的是：后台进程已经拉起、之后才到时限，整棵树都被回收。机器慢时夹具可能还没
+/// 就位时限就到了，测到的便不是这件事。返回的存活检查在时限过半仍没看到 `ready` 时先停住运行循环，
+/// 等夹具就位再放行；随后照常按原时限结束。只在循环里的检查（参数为假）停，启动前的检查不受影响。
+pub(super) fn hold_timeout_until(ready: &Path, timeout: Duration) -> impl Fn(bool) -> bool {
+    let started = std::cell::OnceCell::new();
+    move |fresh| {
+        if !fresh && started.get_or_init(Instant::now).elapsed() >= timeout / 2 {
+            let limit = Instant::now() + Duration::from_secs(30);
+            while !ready.exists() && Instant::now() < limit {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        true
+    }
+}
 fn command_args(test_name: &str) -> Vec<String> {
     vec!["--exact".into(), test_name.into(), "--nocapture".into()]
 }
@@ -402,7 +417,19 @@ fn detached_session_descendants_are_reaped_on_cancel_timeout_and_normal_exit() {
             _ => ("detached_exit", Duration::from_secs(10)),
         };
         let started = Instant::now();
-        let result = run_mode(&cwd, mode, &marker, b"", &cancel, timeout).unwrap();
+        let running = hold_timeout_until(&ticks_path, timeout);
+        let result = run_process(
+            &self_executable(),
+            &worker_args(),
+            &cwd,
+            &fixture_environment(&cwd, &marker, mode),
+            b"",
+            &|fresh| case != "timeout" || running(fresh),
+            &cancel,
+            timeout,
+            RunOptions::default(),
+        )
+        .unwrap();
         if let Some(handle) = watcher {
             handle.join().unwrap();
         }
@@ -533,19 +560,26 @@ fn background_shell_reaped_after_leader_exit() {
                 if finish == Finish::Completed {
                     std::fs::write(cwd.join("normal"), "").unwrap();
                 }
-                let result = run_fixture_process(
+                let timeout = if finish == Finish::TimedOut {
+                    Duration::from_millis(1000)
+                } else {
+                    Duration::from_secs(4)
+                };
+                let running = hold_timeout_until(&marker, timeout);
+                let result = run_process(
                     &self_executable(),
                     &worker_args(),
                     cwd,
                     &fixture_environment(cwd, &marker, mode),
                     b"",
-                    &|| finish != Finish::Cancelled || !marker.exists(),
-                    &AtomicBool::new(false),
-                    if finish == Finish::TimedOut {
-                        Duration::from_millis(1000)
-                    } else {
-                        Duration::from_secs(4)
+                    &|fresh| match finish {
+                        Finish::Cancelled => !marker.exists(),
+                        Finish::TimedOut => running(fresh),
+                        _ => true,
                     },
+                    &AtomicBool::new(false),
+                    timeout,
+                    RunOptions::default(),
                 )
                 .unwrap();
                 assert!(marker.exists(), "{mode} {finish:?} #{i}: {result:?}");

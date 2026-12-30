@@ -1693,19 +1693,18 @@ async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guar
                     .pop_front()
                     .unwrap_or_else(|| say(&["好的。"]));
                 match round {
+                    Round::Held { .. } => unreachable!("本用例的脚本不含压住的轮次"),
                     Round::Fail(msg) => Err(ProviderError::new(msg)),
                     Round::Reply {
                         deltas: parts,
                         calls,
                         ..
                     } => {
-                        let mut text = String::new();
-                        for p in parts {
-                            text.push_str(p);
-                            let _ = deltas.send(p.to_owned());
+                        for p in &parts {
+                            let _ = deltas.send((*p).to_owned());
                         }
                         Ok(LlmReply {
-                            text,
+                            text: parts.concat(),
                             tool_calls: calls,
                             usage: None,
                         })

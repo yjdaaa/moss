@@ -146,6 +146,13 @@ impl<T> Drop for JobRegistryGuard<'_, T> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 测试用：本线程的崩溃急停第一次撞上作业表被占用、准备重试时调用一次，让测试在这一刻放锁。
+    pub(crate) static ON_PANIC_LOCK_BUSY: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 impl<T> JobRegistry<T> {
     pub fn lock(&self) -> std::sync::LockResult<JobRegistryGuard<'_, T>> {
         let track = |inner| {
@@ -185,6 +192,10 @@ impl<T> JobRegistry<T> {
                     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                     if remaining.is_zero() {
                         return Err(());
+                    }
+                    #[cfg(test)]
+                    if let Some(hook) = ON_PANIC_LOCK_BUSY.take() {
+                        hook();
                     }
                     std::thread::sleep(remaining.min(std::time::Duration::from_millis(1)));
                 }

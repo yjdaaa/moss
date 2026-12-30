@@ -598,7 +598,7 @@ mod tests {
             !service.queue_summary("device-a", &history, Arc::new(FakeLlm)),
             "in-flight summary must be unique per device"
         );
-        tokio::time::sleep(Duration::from_millis(125)).await;
+        summary_finished(&service).await;
         assert_eq!(
             store.load("device-a").unwrap().unwrap().summary,
             "喜欢喝绿茶"
@@ -622,12 +622,12 @@ mod tests {
         assert!(service.queue_summary("device-a", &history, Arc::new(FakeLlm)));
         let cleared = service.edit("device-a", 0, "").unwrap().unwrap();
         assert_eq!(cleared.revision, 1);
-        tokio::time::sleep(Duration::from_millis(110)).await;
+        summary_finished(&service).await;
         assert_eq!(store.load("device-a").unwrap().unwrap(), cleared);
 
         assert!(service.queue_summary("device-a", &history, Arc::new(FakeLlm)));
         service.configure(false, || Ok(())).unwrap();
-        tokio::time::sleep(Duration::from_millis(110)).await;
+        summary_finished(&service).await;
         assert_eq!(store.load("device-a").unwrap().unwrap(), cleared);
         assert!(service.prompt_for("device-a").await.is_none());
 
@@ -639,7 +639,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(110)).await;
+        summary_finished(&service).await;
         assert_eq!(store.load("device-a").unwrap().unwrap(), cleared);
         assert!(service.edit("device-a", 1, "未经授权").is_err());
     }
@@ -655,6 +655,15 @@ mod tests {
         assert!(text.contains("我爱喝茶"));
         assert!(!text.contains("敏感"));
         assert!(!text.contains("sk-secret"));
+    }
+
+    /// 等后台整理真正收尾：没收尾时同一设备的下一次整理会被直接拒绝。
+    async fn summary_finished(service: &MemoryService) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !service.gate.lock().unwrap().in_flight.is_empty() {
+            assert!(tokio::time::Instant::now() < deadline, "记忆整理没有收尾");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
 
     #[tokio::test]
@@ -704,12 +713,7 @@ mod tests {
                 &dialog,
                 Arc::new(FixedReplyLlm("[[EMPTY]]"))
             ));
-            for _ in 0..40 {
-                if store.load("device-a").unwrap().unwrap().summary.is_empty() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+            summary_finished(&service).await;
             let cleared_row = store.load("device-a").unwrap().unwrap();
             assert_eq!(
                 cleared_row.summary, "",
@@ -745,7 +749,7 @@ mod tests {
                     &dialog,
                     Arc::new(FixedReplyLlm(bad_reply))
                 ));
-                tokio::time::sleep(Duration::from_millis(40)).await;
+                summary_finished(&service).await;
                 assert_eq!(
                     store.load("device-a").unwrap().unwrap().summary,
                     valid_summary,

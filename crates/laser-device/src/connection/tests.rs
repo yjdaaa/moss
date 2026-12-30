@@ -1440,13 +1440,28 @@ fn async_alarm_during_identity_cd_hash_and_auto_report_tracks_channel_cleanlines
     );
 
     // 2b) 可取消 $I 读身份：超时阻塞期间收到 cancel 应立刻退出并把信道标脏
+    // 由首次读取触发取消：必定发生在读取途中，不依赖另一个线程何时醒来
+    struct CancelOnFirstRead {
+        inner: TimeoutAfterQueue,
+        cancel: CancellationToken,
+    }
+    impl DeviceTransport for CancelOnFirstRead {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            self.inner.write_line(line)
+        }
+        fn write_realtime(&self, cmd: RealtimeCommand) -> Result<(), String> {
+            self.inner.write_realtime(cmd)
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            self.cancel.cancel();
+            self.inner.read_line()
+        }
+    }
     let cancel = CancellationToken::default();
-    let cancel_bg = cancel.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(35));
-        cancel_bg.cancel();
-    });
-    let fake_id_cancel = TimeoutAfterQueue(FakeGrbl::new(Vec::<String>::new()));
+    let fake_id_cancel = CancelOnFirstRead {
+        inner: TimeoutAfterQueue(FakeGrbl::new(Vec::<String>::new())),
+        cancel: cancel.clone(),
+    };
     let mut dev_id_cancel = DeviceConnection::new(fake_id_cancel);
     let started = std::time::Instant::now();
     assert!(
