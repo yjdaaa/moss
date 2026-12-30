@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 为 CI 的 nextest 分片启用 `--no-fail-fast` 并解耦慢首帧抓拍测试的上游抖动
+
+- **现象**：CI 桌面分片沿用 `nextest` 默认 `fail-fast`，单测偶发失败后会取消该分片剩余数百项测试；`snapshot.rs` 两处 `<300ms` 慢首帧测试把上游 `sleep(260ms)` 调度抖动一并计入返回时限，在 macOS 云机报 `425.98ms >= 420ms`。
+- **根因与修复**：在 `.github/workflows/ci.yml` 的 `rust-lint` 与 `windows-test` 的 `cargo nextest run` 中追加 `--no-fail-fast`，并在 `release-gates.test.mjs` 补契约断言，确保一轮 CI 完整暴露所有失败项；`snapshot.rs` 两处 `<300ms` 慢首帧用例改为 600ms 预算与 350ms 首帧延迟，并从上游实际发出首帧时刻计时断言 `<200ms` 立即返回，不放宽任何抓拍与安全语义。
+- **验证**：`ci.yml` YAML 校验、两项摄像头抓拍用例各 5/5 连续通过、`rustfmt`、`clippy` 及 `node scripts/verify.mjs --affected`（5 项静态门禁、全部脚本单测、`laser-api` 757+3 项单测）通过（`partial`：macOS 云端分支待推送后由 GitHub Actions 复测）。
+- **关联**：`.github/workflows/ci.yml`、`scripts/tests/release-gates.test.mjs`、`crates/laser-api/src/tests/camera/snapshot.rs`。
+
 ### 修复急停 3ms 补发自旋在 macOS 被让出降权拖慢到 10ms 及彩屏场景卡轮询竞态
 
 - **现象**：macOS CI 上 `latch_followup_spin` 40/40 次耗时 10.02～11.8 ms 超出 10 ms 时限，拖慢多机急停第 2 台 `0x18`；`zero_flash_cards_...` 在高负载下因误收残留审批卡而 5s `WouldBlock` 超时。

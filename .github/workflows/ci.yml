@@ -212,7 +212,7 @@ jobs:
           (cd apps/moss-voice-local && cargo clippy --all-targets -- -D warnings)
       - name: Run Workspace Tests (nextest)
         if: matrix.shard != 0
-        run: node scripts/github-annotations.mjs --rust cargo nextest run --workspace --partition hash:${{ matrix.shard }}/3 --status-level=fail --final-status-level=slow
+        run: node scripts/github-annotations.mjs --rust cargo nextest run --workspace --partition hash:${{ matrix.shard }}/3 --no-fail-fast --status-level=fail --final-status-level=slow
       - name: Run macOS Doctests & Helper Tests
         if: matrix.shard == 0
         run: |
@@ -293,7 +293,7 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Run Workspace Tests (nextest)
         if: matrix.shard != 0
-        run: node scripts/github-annotations.mjs --rust cargo nextest run --workspace --partition hash:${{ matrix.shard }}/2 --status-level=fail --final-status-level=slow
+        run: node scripts/github-annotations.mjs --rust cargo nextest run --workspace --partition hash:${{ matrix.shard }}/2 --no-fail-fast --status-level=fail --final-status-level=slow
       - name: Run Workspace Doctests
         if: matrix.shard == 0
         run: node scripts/github-annotations.mjs --rust cargo test --doc --workspace

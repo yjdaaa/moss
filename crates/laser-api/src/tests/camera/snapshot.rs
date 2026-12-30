@@ -1248,9 +1248,12 @@ fn voice_snapshot_when_idle_burst_selects_sharpest_of_three_frames_and_disconnec
     let cam_port = listener.local_addr().unwrap().port();
     let connections = Arc::new(AtomicUsize::new(0));
     let peer_closed = Arc::new(AtomicBool::new(false));
+    let slow_sent_at: Arc<std::sync::Mutex<Option<Instant>>> =
+        Arc::new(std::sync::Mutex::new(None));
 
     let conns_bg = Arc::clone(&connections);
     let closed_bg = Arc::clone(&peer_closed);
+    let slow_sent_bg = Arc::clone(&slow_sent_at);
     let f1 = frame_blurry.clone();
     let f2 = frame_sharpest.clone();
     let f3 = frame_medium.clone();
@@ -1363,7 +1366,7 @@ fn voice_snapshot_when_idle_burst_selects_sharpest_of_three_frames_and_disconnec
                 let _ = sock.flush();
             }
         }
-        // 第 4 次连接：慢首帧到达后总预算剩余 < 300ms（budget=500ms，延迟 260ms 发首帧后挂住不发第 2 帧）
+        // 第 4 次连接：慢首帧到达后总预算剩余 < 300ms（budget=600ms，延迟 350ms 发首帧后挂住不发第 2 帧）
         // -> 必须立即返回首帧，绝不继续等补帧拖进硬超时！
         if let Ok((mut sock, _)) = listener.accept() {
             conns_bg.fetch_add(1, Ordering::AcqRel);
@@ -1375,11 +1378,12 @@ fn voice_snapshot_when_idle_burst_selects_sharpest_of_three_frames_and_disconnec
                 b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=burst\r\nConnection: close\r\n\r\n",
             );
             let _ = sock.flush();
-            std::thread::sleep(Duration::from_millis(260));
+            std::thread::sleep(Duration::from_millis(350));
             let part1 = format!(
                 "--burst\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
                 f2.len()
             );
+            *slow_sent_bg.lock().unwrap() = Some(Instant::now());
             let _ = sock.write_all(part1.as_bytes());
             let _ = sock.write_all(&f2);
             let _ = sock.write_all(b"\r\n");
@@ -1455,16 +1459,19 @@ fn voice_snapshot_when_idle_burst_selects_sharpest_of_three_frames_and_disconnec
     assert_eq!(got_well_lit.jpeg_bytes, frame_blurry);
     assert_eq!(connections.load(Ordering::Acquire), 3);
 
-    // 验证慢首帧（budget=500ms，260ms 到达剩 < 300ms）拿到首帧立即返回，绝不误超时
-    let tight_start = Instant::now();
+    // 验证慢首帧（budget=600ms，350ms 到达剩 < 300ms）拿到首帧立即返回，绝不误超时（按首帧实际发出时刻计时，避免把上游 sleep 调度抖动算成滞后）
     let got_tight = service
-        .voice_camera_mjpeg_snapshot(Duration::from_millis(500), &cancel)
+        .voice_camera_mjpeg_snapshot(Duration::from_millis(600), &cancel)
         .expect("slow first frame with <300ms remaining must return frame 1 immediately");
+    let after_slow_frame = slow_sent_at
+        .lock()
+        .unwrap()
+        .expect("slow first frame must have been sent")
+        .elapsed();
     assert_eq!(got_tight.jpeg_bytes, frame_sharpest);
     assert!(
-        tight_start.elapsed() < Duration::from_millis(450),
-        "must return immediately after slow first frame when <300ms remains: {:?}",
-        tight_start.elapsed()
+        after_slow_frame < Duration::from_millis(200),
+        "must return immediately after slow first frame when <300ms remains: {after_slow_frame:?}",
     );
     assert_eq!(connections.load(Ordering::Acquire), 4);
 
@@ -1510,12 +1517,15 @@ fn voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_
     let connections = Arc::new(AtomicUsize::new(0));
     let release_burst = Arc::new(AtomicBool::new(false));
     let release_slow_single = Arc::new(AtomicBool::new(false));
+    let slow_sent_at: Arc<std::sync::Mutex<Option<Instant>>> =
+        Arc::new(std::sync::Mutex::new(None));
     let stop_upstream = Arc::new(AtomicBool::new(false));
 
     let hub_bg = Arc::clone(service.camera_mjpeg_hub());
     let conns_bg = Arc::clone(&connections);
     let release_bg = Arc::clone(&release_burst);
     let release_slow_bg = Arc::clone(&release_slow_single);
+    let slow_sent_bg = Arc::clone(&slow_sent_at);
     let stop_bg = Arc::clone(&stop_upstream);
     let f_old = cached_before.clone();
     let f_decoy = too_close_decoy.clone();
@@ -1596,8 +1606,9 @@ fn voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_
             while !release_slow_bg.load(Ordering::Acquire) && !stop_bg.load(Ordering::Acquire) {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            // 慢首帧场景：等待 260ms 后推 1 帧，验证 ReuseDesktop 剩余 <300ms 时立即返回首帧
-            std::thread::sleep(Duration::from_millis(260));
+            // 慢首帧场景：等待 350ms 后推 1 帧，验证 ReuseDesktop 剩余 <300ms 时立即返回首帧
+            std::thread::sleep(Duration::from_millis(350));
+            *slow_sent_bg.lock().unwrap() = Some(Instant::now());
             let _ = send_part(&mut sock, &f3);
             while !stop_bg.load(Ordering::Acquire) {
                 std::thread::sleep(Duration::from_millis(10));
@@ -1686,18 +1697,21 @@ fn voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_
     assert_eq!(gen_after, gen_before);
     assert_eq!(seq_after, 5);
 
-    // 验证桌面流复用下慢首帧（budget=450ms，260ms 到达后剩 <300ms）同样拿到首帧立即返回不超时
+    // 验证桌面流复用下慢首帧（budget=600ms，350ms 到达后剩 <300ms）同样拿到首帧立即返回不超时（按首帧实际发出时刻计时，避免把上游 sleep 调度抖动算成滞后）
     release_slow_single.store(true, Ordering::Release);
     let cancel_slow = AtomicBool::new(false);
-    let tight_start = Instant::now();
     let got_slow = service
-        .voice_camera_mjpeg_snapshot(Duration::from_millis(450), &cancel_slow)
+        .voice_camera_mjpeg_snapshot(Duration::from_millis(600), &cancel_slow)
         .expect("slow first frame on ReuseDesktop with <300ms left must return immediately");
+    let after_slow_frame = slow_sent_at
+        .lock()
+        .unwrap()
+        .expect("slow first frame must have been sent")
+        .elapsed();
     assert_eq!(got_slow.jpeg_bytes, fresh_medium);
     assert!(
-        tight_start.elapsed() < Duration::from_millis(420),
-        "ReuseDesktop must return frame 1 immediately when <300ms budget remains: {:?}",
-        tight_start.elapsed()
+        after_slow_frame < Duration::from_millis(200),
+        "ReuseDesktop must return frame 1 immediately when <300ms budget remains: {after_slow_frame:?}",
     );
     assert_eq!(connections.load(Ordering::Acquire), 1);
 

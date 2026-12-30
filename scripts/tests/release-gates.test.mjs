@@ -568,6 +568,7 @@ test("CI 完整分片，前端检查与生产构建并行，标签发布只读 R
     assert.match(block, /fail-fast: false/);
     assert.match(block, /if: matrix.shard != 0\s+run: .*cargo nextest run --workspace/);
     assert.ok(block.includes("--partition hash:${{ matrix.shard }}/" + count + " "));
+    assert.ok(block.includes("--no-fail-fast"));
     assert.ok(block.includes("save-if: ${{ matrix.shard == 0 }}"));
     assert.match(block, /if: matrix.shard == 0\s+run: [^]*cargo test --doc --workspace/);
   }
