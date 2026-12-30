@@ -137,9 +137,23 @@ jobs:
           MOSS_BROWSER_SHARD: "${{ matrix.shard }}/8"
         run: npm run test:browser
 
-  # 测试程序每个平台构建一次。独立调用，任一平台无需等待另一平台完成编译。
+  # 测试程序每个平台构建一次，不等前端产物。独立调用，任一平台无需等待另一平台完成编译。
+  macos-archive:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    uses: ./.github/workflows/rust-archive.yml
+    with:
+      platform: macos
+
+  windows-archive:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    uses: ./.github/workflows/rust-archive.yml
+    with:
+      platform: windows
+
   macos-workspace:
-    needs: [changes, frontend-build]
+    needs: [changes, frontend-build, macos-archive]
     if: needs.changes.outputs.rust == 'true'
     uses: ./.github/workflows/rust-tests.yml
     with:
@@ -148,7 +162,7 @@ jobs:
       shards: '[1, 2, 3]'
 
   windows-workspace:
-    needs: [changes, frontend-build]
+    needs: [changes, frontend-build, windows-archive]
     if: needs.changes.outputs.rust == 'true'
     uses: ./.github/workflows/rust-tests.yml
     with:
@@ -403,10 +417,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
+      # Debug 不缓存 Rust 依赖，把配额留给 Release 与正式发布共用的这一份。
       - uses: Swatinem/rust-cache@v2
+        if: matrix.variant == 'release'
         with:
           prefix-key: v1-rust
-          shared-key: android-aarch64${{ matrix.variant == 'debug' && '-debug' || '' }}
+          shared-key: android-aarch64
       - name: Install tauri-cli
         uses: taiki-e/install-action@v2
         with:
@@ -445,3 +461,25 @@ jobs:
         run: |
           rm -f ~/.gradle/caches/modules-2/modules-2.lock ~/.gradle/caches/modules-2/gc.properties
           find ~/.gradle/caches/ -name "*.lock" -delete || true
+
+  # 等写缓存的任务都结束（含保存步骤）再清理同组旧版本。清理失败不影响 CI 结论。
+  cache-prune:
+    needs: [macos-archive, windows-archive, rust-lint, windows-test, windows-release-e2e, android-build]
+    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    continue-on-error: true
+    permissions:
+      actions: write
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Remove superseded Rust caches
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci-cache-prune.mjs

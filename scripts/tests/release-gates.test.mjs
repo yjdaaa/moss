@@ -496,7 +496,7 @@ test("Android 两种构建并行，只有 Debug 上传，发布只读相同的 G
   assert.match(android, /Upload Android Debug APK\s+if: matrix.variant == 'debug'/);
   assert.match(android, /Android Release Smoke Build \(No Upload\)\s+if: matrix.variant == 'release'[\s\S]*keystore\.properties[\s\S]*test -s "\$UNSIGNED_APK"/);
   assert.equal(android.match(/uses: actions\/upload-artifact/g).length, 1);
-  assert.ok(android.includes("shared-key: android-aarch64${{ matrix.variant == 'debug' && '-debug' || '' }}"));
+  assert.match(android, /rust-cache@v2\s+if: matrix.variant == 'release'\s+with:\s+prefix-key: v1-rust\s+shared-key: android-aarch64\n/);
   const gradleKey = android.match(/key: gradle-.+/)[0];
   assert.doesNotMatch(gradleKey, /Cargo\.lock/);
   assert.match(gradleKey, /gradle-wrapper\.properties.*gradle\.properties/);
@@ -521,7 +521,10 @@ test("CI 完整分片，前端检查与生产构建并行，标签发布只读 R
   assert.match(checks, /else\s+node --test .*\.\.\/scripts\/tests\/\*\.test\.mjs/);
   for (const [platform, count] of [["macos", 3], ["windows", 2]]) {
     const call = ci.split(`  ${platform}-workspace:\n`)[1].split("\n\n")[0];
-    assert.match(call, /needs: \[changes, frontend-build\]/);
+    assert.ok(call.includes(`needs: [changes, frontend-build, ${platform}-archive]`), "分片要等真实前端产物和测试归档");
+    const archive = ci.split(`  ${platform}-archive:\n`)[1].split("\n\n")[0];
+    assert.match(archive, /needs: changes\n[\s\S]*uses: \.\/\.github\/workflows\/rust-archive\.yml/);
+    assert.ok(archive.includes("platform: " + platform));
     assert.match(call, /uses: \.\/\.github\/workflows\/rust-tests\.yml/);
     assert.ok(call.includes("platform: " + platform));
     const shards = JSON.parse(call.match(/shards: '(\[.*\])'/)[1]);
@@ -540,7 +543,7 @@ test("CI 完整分片，前端检查与生产构建并行，标签发布只读 R
 test("每个平台只归档一次，分片从同轮工件运行，增量数据与依赖及正式发布隔离", () => {
   const ci = readRepo(".github/workflows/ci.yml");
   const workflow = readRepo(".github/workflows/rust-tests.yml");
-  const archive = extractBetweenMarkers(workflow, "  archive:", "  test:");
+  const archive = readRepo(".github/workflows/rust-archive.yml").split("  archive:")[1];
   const testJob = workflow.split("  test:")[1];
   assert.doesNotMatch(archive, /matrix:|moss-voice-local\.exe/);
   assert.match(archive, /cargo nextest archive --workspace --archive-file tests\.tar\.zst/);
@@ -548,15 +551,17 @@ test("每个平台只归档一次，分片从同轮工件运行，增量数据�
   for (const job of [archive, testJob]) {
     assert.ok(job.includes("name: nextest-${{ inputs.platform }}"));
     assert.ok(job.includes("runs-on: ${{ inputs.platform }}-latest"));
-    assert.match(job, /name: frontend-dist/);
   }
-  assert.match(testJob, /needs: archive[\s\S]*fail-fast: false/);
+  assert.match(testJob, /name: frontend-dist/);
+  assert.match(testJob, /fail-fast: false/);
+  assert.match(archive, /mkdir -p frontend\/dist/);
+  assert.doesNotMatch(archive, /download-artifact/);
   assert.ok(testJob.includes("shard: ${{ fromJSON(inputs.shards) }}"));
   assert.ok(testJob.includes("nextest,tauri-cli"));
   assert.ok(testJob.includes('--extract-to "${{ github.workspace }}"'), "保留 macOS 看守测试的 CARGO_BIN_EXE 路径");
   assert.doesNotMatch(testJob, /--extract-overwrite/);
   assert.match(testJob, /cargo nextest run\s+--archive-file [^\n]*tests\.tar\.zst/);
-  assert.ok(testJob.includes("--partition hash:${{ matrix.shard }}/${{ strategy.job-total }}"));
+  assert.ok(testJob.includes("--partition slice:${{ matrix.shard }}/${{ strategy.job-total }}"));
   assert.ok(testJob.includes("--no-fail-fast"));
   assert.doesNotMatch(testJob, /cargo (build|test|nextest archive)|rust-cache|continue-on-error/);
 
@@ -765,7 +770,7 @@ test("两个平台都把 nextest 过滤条件作为单个参数传入归档测�
   assert.equal(ci.split("test-filter: $" + "{{ needs.changes.outputs.rust_filter }}").length - 1, 2);
   const tests = readRepo(".github/workflows/rust-tests.yml");
   assert.match(tests, /TEST_FILTER: .*inputs\.test-filter \|\| 'all\(\)'/);
-  assert.match(tests, /-E "\$TEST_FILTER"\s+--partition hash:/);
+  assert.match(tests, /-E "\$TEST_FILTER"\s+--partition slice:/);
 });
 
 test("只有私有仓库 main 推送且管理员显式启用时才用专用机", () => {
@@ -776,7 +781,7 @@ test("只有私有仓库 main 推送且管理员显式启用时才用专用机",
   ]);
   assert.equal(ci.match(/moss-target-/g).length, 4);
   assert.match(ci, /windows-test:[\s\S]*?Windows Defender\s+if: runner.environment == 'github-hosted'/);
-  for (const name of ["release", "release-macos", "prebuild-release", "build-release", "rust-tests"]) {
+  for (const name of ["release", "release-macos", "prebuild-release", "build-release", "rust-tests", "rust-archive", "ci-fix"]) {
     assert.doesNotMatch(readRepo(".github/workflows/" + name + ".yml"), /self-hosted/);
   }
 });
