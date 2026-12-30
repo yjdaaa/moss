@@ -603,6 +603,61 @@ fn a_stop_word_heard_by_the_keyword_model_while_thinking_stops_at_once() {
     );
 }
 
+/// 边按 60 ms 节拍补发静音尾音、边读服务端回包直到 `tts:stop`；
+/// 避免退出类命令先播完并关连接后，测试循环仍往已关闭 socket 写帧触发 BrokenPipe。
+fn collect_items_while_sending_tail(device: &mut Device, max_frames: usize) -> Vec<Item> {
+    let quiet = encode_frame(1, &uplink(&silence(UP, 60))[0], 0).unwrap();
+    let mut items = Vec::new();
+    let mut sent = 0;
+    device
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_millis(60)))
+        .unwrap();
+    loop {
+        match device.read() {
+            Ok(Message::Text(text)) => {
+                let value: Value = serde_json::from_str(text.as_str()).unwrap();
+                let stop = value["type"] == "tts" && value["state"] == "stop";
+                items.push(Item::Text(value));
+                if stop {
+                    device
+                        .get_mut()
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    return items;
+                }
+            }
+            Ok(Message::Binary(_)) => items.push(Item::Frame),
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(err))
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) && sent < max_frames =>
+            {
+                sent += 1;
+                if device.send(Message::binary(quiet.clone())).is_err() {
+                    device
+                        .get_mut()
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    items.extend(collect_items(device));
+                    return items;
+                }
+            }
+            Err(err) => panic!("reading tail response failed: {err:?}"),
+        }
+        if sent == max_frames {
+            device
+                .get_mut()
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            items.extend(collect_items(device));
+            return items;
+        }
+    }
+}
+
 /// n114：刚说完那句的尾音里命令词模型才报出“停”（“别停”的尾音里也有“停”）：不再直接急停，
 /// 由识别出的文字决定——“别停”照常回答；听错成“挺”的仍按停止处理。
 #[test]
@@ -626,11 +681,7 @@ fn a_stop_word_in_the_tail_of_the_utterance_is_judged_by_the_recognized_text() {
             r#"{"type":"listen","state":"start","mode":"auto"}"#,
         );
         send_audio(&mut device, 1, &uplink(&command_in_noise()));
-        for _ in 0..12 {
-            std::thread::sleep(Duration::from_millis(60));
-            send_audio(&mut device, 1, &uplink(&silence(UP, 60)));
-        }
-        let items = texts(&collect_items(&mut device));
+        let items = texts(&collect_items_while_sending_tail(&mut device, 12));
         let stopped = items.iter().any(|text| {
             text.starts_with("句:已发送停止请求") || text.starts_with("句:停止请求发送失败")
         });
@@ -714,12 +765,8 @@ fn a_keyword_that_arrives_after_the_utterance_ended_still_counts() {
         r#"{"type":"listen","state":"start","mode":"auto"}"#,
     );
     send_audio(&mut device, 1, &uplink(&command_in_noise()));
-    // 设备按实时节奏继续上传尾音
-    for _ in 0..12 {
-        std::thread::sleep(Duration::from_millis(60));
-        send_audio(&mut device, 1, &uplink(&silence(UP, 60)));
-    }
-    let items = texts(&collect_items(&mut device));
+    // 设备按实时节奏继续上传尾音，收到道别 tts:stop 立即停发，不向已关闭连接硬写
+    let items = texts(&collect_items_while_sending_tail(&mut device, 12));
     assert_eq!(items[0], "听:退下", "{items:?}");
     expect_closed(&mut device);
 }
