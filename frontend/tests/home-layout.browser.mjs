@@ -212,7 +212,12 @@ try {
       // 再次点“停下来”并确认，只发一次正确的取消请求
       await card.getByTestId("home-run-cancel").click();
       await dialog.waitFor();
-      await dialog.locator('[data-dialog-action="confirm"]').click();
+      // 确认框卸载早于异步取消请求，等夹具实际回复后再核对请求数量与目标。
+      await Promise.all([
+        page.waitForResponse((res) => res.url().endsWith("/api/workflow") &&
+          res.request().method() === "POST" && res.request().postDataJSON()?.action === "cancel"),
+        dialog.locator('[data-dialog-action="confirm"]').click(),
+      ]);
       await dialog.waitFor({ state: "detached" });
       assert.deepEqual(
         cancelPosts().map((p) => p.body),

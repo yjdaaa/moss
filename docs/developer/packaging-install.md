@@ -237,7 +237,7 @@
 1. **本地 1 秒打标签脱手（`scripts/release-tag.ps1`）**：
    - 在工作区干净时运行 `powershell -File scripts/release-tag.ps1`（自动将最新 `vX.Y.Z` 补丁号 `+1`，也可显式传 `-Version 0.4.0` 或 `-DryRun` 预览），仅耗时约 1 秒即完成分支与标签推送，无需在本机排队串行编译、无需改 18 个 `Cargo.toml` 版本号使全量缓存失效。
 2. **云端单次前端构建 + 并行编译（`.github/workflows/release.yml`）**：
-   - 手动全量 CI 与推送按事件类型独立排队。CI 的 `frontend-build` 产出共享资源，`frontend-checks` 并行执行静态检查与单测，两项均须成功。全量运行共 20 项，含 8 个浏览器分片。macOS 与 Windows 的分片 0 分别负责 Clippy、文档测试、helper 和缓存写入，其他分片按 nextest 哈希分担工作区测试（macOS 3 份、Windows 2 份）。各分片仍独立编译，冷启动会增加总计算量。
+   - 手动全量 CI 与推送按事件类型独立排队。CI 的 `frontend-build` 产出共享资源，`frontend-checks` 并行执行静态检查与单测，两项均须成功。全量运行共 20 项，含 8 个浏览器分片。macOS 与 Windows 的分片 0 分别负责 Clippy、文档测试、helper 和缓存写入，其他分片按 nextest 哈希分担工作区测试（macOS 3 份、Windows 2 份）。各分片仍独立编译，冷启动会增加总计算量。模拟双机急停补发和摄像头复用帧预算测试在各自分片内独占 nextest 槽位，保留原时限。
    - 不同 Git 标签不能互读对方的缓存。标签发布恢复主分支可见的 Rust 和 Gradle 缓存，不回写这两类缓存。Windows 轻量包和 Android 沿用 CI 的缓存键，macOS 双架构发布键独立，不能把 macOS 单测命中视为发布命中。已打包的最终产物上传中间工件时关闭二次压缩。
    - `prepare` 先执行 `scripts/voice-helper/check-sidecar-license-gate.mjs --platform macos --require-complete` 核验随源码提交的许可回执，产出 `sidecar_release_ready`，再执行 **1 次** `npm ci && npm run build` 产出共享 `release-frontend-dist`，并从 Git 标签提取语义化版本号注入各端 Tauri overlay（避免重复执行多次 4007 模块 Vite 构建）；
    - `windows-lite`（NSIS 轻量包 + `MOSS_<版本>_windows_x64_portable.exe` 免安装单文件便携版）、`macos-universal`（Apple Silicon + Intel 通用版 `.dmg`；许可门禁未通过时自动 `--without-voice-sidecar`，不打入 `moss-voice-local`）与 `android-apk`（`-Dorg.gradle.daemon=false --ci` + 强制固定密钥签名 `arm64` APK）在云端 **同时并行构建**；`windows-offline-voice`（带 `moss-voice-local.exe` 的瘦身离线语音安装包 + 独立 `moss-voice-local-<版本>-gpl-source.zip`）仅在 `sidecar_release_ready == 'true'` 时执行，未闭环前一律跳过与扣留；

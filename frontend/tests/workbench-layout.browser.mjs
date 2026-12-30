@@ -60,7 +60,8 @@ try {
     await Promise.all([response, tap()]);
     await page.mouse.up();
     const dialog = page.getByTestId("app-dialog");
-    await dialog.waitFor({ timeout: 5000 });
+    // 弹窗可见时 React 可能还没注册 Escape。等同一 effect 安排的默认聚焦完成再按键。
+    await dialog.locator('[data-dialog-action="confirm"]:focus').waitFor({ timeout: 5000 });
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden", timeout: 5000 });
     assert.deepEqual(await page.evaluate(() => window.pressEvents.splice(0)), ["moss:estop-pressed"], name);

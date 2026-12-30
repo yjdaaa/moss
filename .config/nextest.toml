@@ -2,6 +2,15 @@
 # 120s 硬熔断（每 60s 告警一次、第 2 次终止），兜底防止死锁测试拖垮本地/CI，不影响正常测试。
 slow-timeout = { period = "60s", terminate-after = 2 }
 
+# 这两项实测墙钟时限，避免与同一 runner 上的其他用例争用时间片。保持原计时阈值。
+[[profile.default.overrides]]
+filter = 'package(laser-device) & test(/^transport::tests::latch_followup_spin_returns_within_10ms_and_never_delays_second_machine_0x18$/)'
+threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
+filter = 'package(laser-api) & test(/^tests::camera::snapshot::voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_frames$/)'
+threads-required = "num-test-threads"
+
 # 优先调度耗时较长的集成测试模块，避免长尾测试排在批次末尾拉长 nextest 总墙钟（不改变任何测试运行集）。
 # macOS 320 轮进程树回收压测（每组内部已并发多线程 × 20 轮）声明全局独占槽位，避免 3–4 核云机与实时语音测试抢核导致超时或帧饥饿。
 [[profile.default.overrides]]
