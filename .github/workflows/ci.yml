@@ -8,7 +8,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # 手动全量与推送独立排队，避免彼此替换尚未开始的运行。
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   # 仅对 PR 取消旧运行；main/master 推送不中途取消，避免后续纯文档提交叠加路径分流漏测前一次代码提交
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -39,7 +40,7 @@ jobs:
           GITHUB_HEAD_SHA: ${{ github.sha }}
         run: node scripts/ci-changes.mjs
 
-  # 1a. 前端快门禁与生产构建（始终运行；约 1 分钟产出 frontend-dist，立即放行三端并行构建）
+  # 生产构建立即供三端下载。静态检查与单测独立阻断 CI，不占用构建前置时间。
   frontend-build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -50,7 +51,28 @@ jobs:
           node-version: '20'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Static checks, lint, unit tests, and build
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Upload frontend assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+  frontend-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Static checks, lint, and unit tests
         run: |
           node scripts/check-crate-layers.mjs
           node scripts/check-file-size.mjs
@@ -63,12 +85,6 @@ jobs:
           report=(--test-reporter=tap --test-reporter-destination=stdout --test-reporter=../scripts/github-annotations.mjs --test-reporter-destination=stdout)
           node --test "${report[@]}" tests/*.test.mjs
           node --test "${report[@]}" ../scripts/tests/*.test.mjs
-          npm run build
-      - name: Upload frontend assets
-        uses: actions/upload-artifact@v4
-        with:
-          name: frontend-dist
-          path: frontend/dist
 
   # 1b. 前端 Playwright 浏览器交互测试（8 路均衡分片并行，与 frontend-build 及三端构建并发，约 4 分钟完赛）
   frontend-browser:
@@ -113,12 +129,17 @@ jobs:
           MOSS_BROWSER_SHARD: "${{ matrix.shard }}/8"
         run: npm run test:browser
 
-  # 2a. Rust 格式、Clippy 与 macOS 全量单测（.config/nextest.toml 已对 320 轮进程压测做全局独占隔离）
+  # 分片 0 执行格式、Clippy、文档与独立 helper 测试，并负责写缓存。
+  # 其余分片只读同一份依赖缓存，按 nextest 哈希覆盖完整工作区，保留进程压测独占策略。
   rust-lint:
     needs: [changes, frontend-build]
     if: needs.changes.outputs.rust == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     env:
       CARGO_INCREMENTAL: "0"
     steps:
@@ -130,6 +151,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - name: rustfmt
+        if: matrix.shard == 0
         run: |
           cargo fmt --all -- --check
           (cd apps/moss-voice-local && cargo fmt --all -- --check)
@@ -142,15 +164,18 @@ jobs:
         with:
           prefix-key: v1-rust
           shared-key: macos-test
+          save-if: ${{ matrix.shard == 0 }}
           workspaces: |
             . -> target
             apps/moss-voice-local -> target
       - name: Cache sherpa-onnx prebuilt static libs
+        if: matrix.shard == 0
         uses: actions/cache@v4
         with:
           path: apps/moss-voice-local/target/sherpa-onnx-prebuilt
           key: v2-${{ runner.os }}-${{ runner.arch }}-sherpa-onnx-prebuilt-${{ hashFiles('apps/moss-voice-local/Cargo.lock') }}
       - name: Ensure sherpa-onnx-sys rebuilds if static lib is absent
+        if: matrix.shard == 0
         run: |
           if [ -z "$(find apps/moss-voice-local/target/sherpa-onnx-prebuilt -type f -name 'libsherpa-onnx-c-api.a' 2>/dev/null)" ]; then
             echo "libsherpa-onnx-c-api.a absent; wiping stale sherpa-onnx-prebuilt & sherpa-onnx-sys cache"
@@ -162,21 +187,29 @@ jobs:
         with:
           tool: nextest,tauri-cli
       - name: clippy
+        if: matrix.shard == 0
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           (cd apps/moss-voice-local && cargo clippy --all-targets -- -D warnings)
-      - name: Run macOS Workspace & Helper Tests
+      - name: Run Workspace Tests (nextest)
+        if: matrix.shard != 0
+        run: node scripts/github-annotations.mjs --rust cargo nextest run --workspace --partition hash:${{ matrix.shard }}/3 --status-level=fail --final-status-level=slow
+      - name: Run macOS Doctests & Helper Tests
+        if: matrix.shard == 0
         run: |
-          node scripts/github-annotations.mjs --rust cargo nextest run --workspace --no-tests=pass --status-level=fail --final-status-level=slow
           node scripts/github-annotations.mjs --rust cargo test --doc --workspace
           node scripts/github-annotations.mjs --rust --cwd apps/moss-voice-local cargo test
 
-  # 2b-1. Windows Clippy、全量工作区单测与独立 helper 编译/测试（与 2b-2 并行，开启 Defender 白名单与 rust-lld）
+  # Windows 同样由分片 0 负责非 nextest 检查和缓存写入。
   windows-test:
     needs: [changes, frontend-build]
     if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
@@ -203,15 +236,18 @@ jobs:
         with:
           prefix-key: v1-rust
           shared-key: windows-test
+          save-if: ${{ matrix.shard == 0 }}
           workspaces: |
             . -> target
             apps/moss-voice-local -> target
       - name: Cache sherpa-onnx prebuilt static libs
+        if: matrix.shard == 0
         uses: actions/cache@v4
         with:
           path: apps/moss-voice-local/target/sherpa-onnx-prebuilt
           key: v2-${{ runner.os }}-${{ runner.arch }}-sherpa-onnx-prebuilt-${{ hashFiles('apps/moss-voice-local/Cargo.lock') }}
       - name: Ensure sherpa-onnx-sys rebuilds if static lib is absent
+        if: matrix.shard == 0
         run: |
           $lib = Get-ChildItem -Path apps/moss-voice-local/target/sherpa-onnx-prebuilt -Recurse -File -Filter 'sherpa-onnx-c-api.lib' -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $lib) {
@@ -230,17 +266,23 @@ jobs:
         with:
           node-version: '20'
       - name: Windows Clippy
+        if: matrix.shard == 0
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Windows Helper Clippy
+        if: matrix.shard == 0
         working-directory: apps/moss-voice-local
         run: cargo clippy --all-targets -- -D warnings
       - name: Run Workspace Tests (nextest)
-        run: node scripts/github-annotations.mjs --rust cargo nextest run --workspace --no-tests=pass --status-level=fail --final-status-level=slow
+        if: matrix.shard != 0
+        run: node scripts/github-annotations.mjs --rust cargo nextest run --workspace --partition hash:${{ matrix.shard }}/2 --status-level=fail --final-status-level=slow
       - name: Run Workspace Doctests
+        if: matrix.shard == 0
         run: node scripts/github-annotations.mjs --rust cargo test --doc --workspace
       - name: Run Helper Tests
+        if: matrix.shard == 0
         run: node scripts/github-annotations.mjs --rust --cwd apps/moss-voice-local cargo test
       - name: Build Release moss-voice-local Helper
+        if: matrix.shard == 0
         working-directory: apps/moss-voice-local
         run: cargo build --release
 
@@ -351,6 +393,7 @@ jobs:
       - name: Upload Android Debug APK
         uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: moss-android-apk
           path: apps/desktop/src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk
       - name: Android Release Smoke Build (No Upload)

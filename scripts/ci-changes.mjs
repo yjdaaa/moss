@@ -63,7 +63,7 @@ export function classifyChangedFiles(files) {
       matched = true;
     }
     if (!matched && SCRIPTS_UNIT_ONLY_RE.test(rel)) {
-      // 静态门禁、脚本单测、打包脚本改动：由始终运行的 frontend-build 覆盖，无需重编三端
+      // 静态门禁、脚本单测、打包脚本改动：由始终运行的 frontend-checks 覆盖，无需重编三端
       matched = true;
     }
     if (!matched) {

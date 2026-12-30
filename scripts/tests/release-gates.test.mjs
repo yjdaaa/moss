@@ -542,6 +542,33 @@ test("[#25] CI 覆盖 Windows UI E2E、helper 编译测试与 Android 无上传 
   assert.match(nextestToml, /threads-required\s*=\s*"num-test-threads"/);
 });
 
+test("CI 完整分片，前端检查与生产构建并行，标签发布只读 Rust 和 Gradle 缓存", () => {
+  const ci = readRepo(".github/workflows/ci.yml");
+  assert.ok(ci.includes("group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}"));
+  const build = extractBetweenMarkers(ci, "  frontend-build:", "  frontend-checks:");
+  const checks = extractBetweenMarkers(ci, "  frontend-checks:", "  frontend-browser:");
+  assert.match(build, /npm run build[\s\S]*name: frontend-dist/);
+  assert.doesNotMatch(build, /npm run lint|node --test/);
+  assert.match(checks, /npm run lint[\s\S]*tests\/\*\.test\.mjs[\s\S]*scripts\/tests\/\*\.test\.mjs/);
+  assert.doesNotMatch(checks, /needs:|continue-on-error:/);
+  for (const [job, end, count] of [
+    ["rust-lint", "windows-test", 3],
+    ["windows-test", "windows-release-e2e", 2],
+  ]) {
+    const block = extractBetweenMarkers(ci, `  ${job}:`, `  ${end}:`);
+    const shards = JSON.parse(block.match(/shard: (\[.*\])/)[1]);
+    assert.deepEqual(shards, Array.from({ length: count + 1 }, (_, i) => i));
+    assert.match(block, /fail-fast: false/);
+    assert.match(block, /if: matrix.shard != 0\s+run: .*cargo nextest run --workspace/);
+    assert.ok(block.includes("--partition hash:${{ matrix.shard }}/" + count + " "));
+    assert.ok(block.includes("save-if: ${{ matrix.shard == 0 }}"));
+    assert.match(block, /if: matrix.shard == 0\s+run: [^]*cargo test --doc --workspace/);
+  }
+  const release = readRepo(".github/workflows/release.yml");
+  assert.equal(release.split("save-if: ${{ github.ref_type != 'tag' }}").length - 1, 4);
+  assert.match(release, /Cache Gradle wrapper and dependencies\s+uses: actions\/cache\/restore@v4/);
+});
+
 test("[#26/#21] release-macos.yml 先解析绑定目标标签与版本再 checkout，且默认禁用未闭环 sidecar", () => {
   const macYml = readRepo(".github/workflows/release-macos.yml");
   const metaPos = macYml.indexOf("id: meta");

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 并行执行三端构建与前端检查，拆分桌面测试并减少标签发布的缓存回写
+
+- **现象**：前端检查阻塞原生构建，桌面工作区测试各自集中在一台机器，发布还会回写后续标签不可见的缓存。
+- **根因与修复**：手动全量与推送独立排队，前端构建与检查并行，macOS、Windows 分别用 3、2 个 nextest 分片，另由各平台分片 0 负责 Clippy、文档和 helper。标签发布只恢复 Rust 与 Gradle 缓存，最终安装包上传工件时关闭重复压缩。
+- **验证**：新增 1 项工作流契约测试，检查并发分组、前端分工、完整分片和标签缓存策略。跨平台耗时以 GitHub Actions 实跑为准，未触发正式发布。
+- **关联**：`.github/workflows/ci.yml`、`.github/workflows/release.yml`、`scripts/tests/release-gates.test.mjs`。
+
 ### 修复画板仅含非临时底图误触自动预览、声音克隆诊断竞态与过程记录重命名竞态
 
 - **现象**：推送 `91a431b5` 实跑 CI（`52559702900`）后 `moss-agent` 320 轮压测与 `barge` 在 macOS 全过，但暴露三处独立竞态：小智放非临时底图到空画板 500ms 后误触发自动预览报错覆盖底图提示（`camera.browser.mjs`）；声音克隆后台加载失败唤醒调用方早于写诊断事件（macOS `bg_load`）；过程记录目录重命名前未等异步写线程落盘在 Windows 报 `Access is denied`（`system_routes`）。

@@ -20,6 +20,7 @@ on:
 permissions:
   contents: write
 
+# 标签间不能复用彼此的缓存。发布只恢复依赖，避免在上传产物后再次归档 target。
 jobs:
   prepare:
     name: 1. Prepare Version, License Gate & Frontend Dist
@@ -117,6 +118,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref_type != 'tag' }}
           prefix-key: v1-rust
           shared-key: windows-release
 
@@ -167,6 +169,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: asset-windows-lite
           path: target/release-assets/*
           retention-days: 3
@@ -205,6 +208,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref_type != 'tag' }}
           prefix-key: v1-rust
           shared-key: windows-offline-voice
 
@@ -240,6 +244,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: asset-windows-offline-voice
           path: target/release-assets/*
           retention-days: 3
@@ -271,6 +276,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref_type != 'tag' }}
           prefix-key: v1-rust
           shared-key: macos-release-${{ matrix.target }}
 
@@ -398,6 +404,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: asset-macos-universal
           path: target/release-assets/*
           retention-days: 3
@@ -426,7 +433,7 @@ jobs:
           java-version: '17'
 
       - name: Cache Gradle wrapper and dependencies
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.gradle/caches
@@ -448,6 +455,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref_type != 'tag' }}
           prefix-key: v1-rust
           shared-key: android-aarch64
 
@@ -552,6 +560,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: asset-android-apk
           path: target/release-assets/*
           retention-days: 3
