@@ -500,16 +500,6 @@ pub fn model_preview_root(models_root: &Path, model_id: &str) -> Option<PathBuf>
     Some(models_root.join(".tts-previews").join(spec.id))
 }
 
-/// 单个音色试听 WAV 文件路径：`<models_root>/.tts-previews/<model_id>/v1/sid_<speaker>.wav`。
-pub fn preview_wav_path(models_root: &Path, model_id: &str, speaker: i32) -> Option<PathBuf> {
-    let root = model_preview_root(models_root, model_id)?;
-    tts_speaker_meta(model_id, speaker)?;
-    Some(
-        root.join(PREVIEW_CACHE_VERSION)
-            .join(format!("sid_{speaker}.wav")),
-    )
-}
-
 fn looks_like_valid_wav(bytes: &[u8]) -> bool {
     bytes.len() > 128 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE"
 }

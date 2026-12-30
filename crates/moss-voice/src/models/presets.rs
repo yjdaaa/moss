@@ -1,5 +1,4 @@
 /// 自建声音克隆服务默认地址与可选引擎标识（GPT-SoVITS `api_v2.py` / IndexTTS 流式兼容服务）。
-pub const GPT_SOVITS_DEFAULT_URL: &str = "http://127.0.0.1:9880";
 pub const GPT_SOVITS_TTS_URL: &str = "http://127.0.0.1:9880/tts";
 pub const GPT_SOVITS_DEFAULT_MODEL: &str = "gpt-sovits";
 pub const GPT_SOVITS_MODELS: [&str; 2] = [GPT_SOVITS_DEFAULT_MODEL, "indextts"];
@@ -19,11 +18,8 @@ pub const EDGE_TTS_VOICES: [&str; 6] = [
 ];
 
 /// 千问 AI / 阿里云百炼原生语音合成与声音复刻默认地址和模型（n123）。
-pub const DASHSCOPE_API_BASE_URL: &str = "https://maas.qianwenaiapi.com/api/v1";
 pub const DASHSCOPE_TTS_URL: &str =
     "https://maas.qianwenaiapi.com/api/v1/services/audio/tts/SpeechSynthesizer";
-pub const DASHSCOPE_CUSTOMIZATION_URL: &str =
-    "https://maas.qianwenaiapi.com/api/v1/services/audio/tts/customization";
 pub const DASHSCOPE_TTS_MODEL: &str = "qwen-audio-3.1-tts-flash";
 pub const DASHSCOPE_TTS_MODELS: [&str; 7] = [
     DASHSCOPE_TTS_MODEL,

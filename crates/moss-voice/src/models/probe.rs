@@ -24,10 +24,6 @@ fn probe_error_rejects_max_tokens(body: &[u8]) -> bool {
 }
 
 /// 用一个最小测试工具定义流式请求大模型，收到首个 `tool_calls` 分片即判定成功并断开（对齐 magpie 探针）。
-pub fn llm_request_body(model: &str) -> serde_json::Value {
-    llm_request_body_with_tokens(model, false)
-}
-
 fn llm_request_body_with_tokens(model: &str, use_max_completion_tokens: bool) -> serde_json::Value {
     llm_probe_body(model, use_max_completion_tokens, None)
 }

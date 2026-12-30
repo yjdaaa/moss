@@ -62,13 +62,6 @@ impl HostCameraKind {
         }
     }
 
-    pub fn into_camera_source(self) -> CameraSource {
-        match self {
-            Self::Lan => CameraSource::Lan,
-            Self::Usb => CameraSource::Usb,
-        }
-    }
-
     pub fn from_camera_source(source: CameraSource) -> Option<Self> {
         match source {
             CameraSource::Xiaozhi => None,

@@ -328,10 +328,6 @@ impl Drop for IdentityTask {
     }
 }
 impl IdentityTask {
-    pub fn is_skipped_short_duration(&self) -> bool {
-        matches!(self.state, IdentityState::SkippedShortDuration)
-    }
-
     pub async fn finish_outcome(mut self) -> IdentityOutcome {
         match &mut self.state {
             IdentityState::Denied => IdentityOutcome::Denied,

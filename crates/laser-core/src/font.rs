@@ -521,22 +521,6 @@ pub fn glyph_outline(
     })
 }
 
-pub fn layout_text_file(
-    path: impl AsRef<Path>,
-    text: &str,
-    height_mm: f64,
-    spacing_mm: f64,
-) -> Result<TextLayout, &'static str> {
-    let data = load_font_bytes(path.as_ref()).map_err(|_| "font file cannot be read")?;
-    layout_text(
-        &data,
-        preferred_face_index(&data),
-        text,
-        height_mm,
-        spacing_mm,
-    )
-}
-
 pub fn wrap_text_lines(
     face: &Face<'_>,
     text: &str,

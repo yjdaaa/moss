@@ -1,17 +1,8 @@
 use super::store::record_transition_guard_for;
-use crate::{ActiveJobs, ApiService, LaunchReservations, failure, unix_seconds};
+use crate::{ActiveJobs, ApiService, LaunchReservations, failure};
 
 impl ApiService {
-    /// 清理超过默认保留时长（24 小时）或超出数量上限的未发送草稿及其未被引用的生成产物文件。
-    pub fn prune_expired_drafts(&self) -> usize {
-        self.prune_expired_drafts_at(
-            unix_seconds(),
-            laser_runtime::store::DRAFT_TTL_SECS,
-            laser_runtime::store::MAX_RETAINED_DRAFTS,
-        )
-    }
-
-    /// 按指定时间与配额清理未发送草稿及其未被引用的生成产物文件（供启动维护与测试确定性调用）。
+    /// 按指定时间与配额清理未发送草稿及其未被引用的生成产物文件（供测试确定性调用）。
     pub fn prune_expired_drafts_at(
         &self,
         now_unix: u64,

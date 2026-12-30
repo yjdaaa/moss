@@ -28,10 +28,9 @@ pub fn migrate_personas(local: &mut BuiltinLocal) {
     let canonical = canonical_persona_style(&local.persona_style).to_owned();
     local.persona_style = canonical;
 }
-/// 用户自建角色最多条数、角色名与人设的字数上限。
+/// 用户自建角色最多条数、角色名的字数上限。
 pub const MAX_CUSTOM_PERSONAS: usize = 6;
 pub const MAX_PERSONA_NAME_CHARS: usize = 12;
-pub const MAX_PERSONA_PROMPT_CHARS: usize = 300;
 
 /// 用户自建的说话角色：只决定名字、语气与说话方式，不改变工具权限，也不覆盖安全铁律（n59）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -56,18 +56,6 @@ pub fn builtin_profile_secret_name(section: Section, profile_id: &str) -> String
     format!("voice.{}.profile.{profile_id}", section.as_str())
 }
 
-pub fn tts_profile_key_origin_secret_name(profile_id: &str) -> String {
-    format!("voice.tts.key_origin.{profile_id}")
-}
-
-pub fn vision_profile_secret_name(profile_id: &str) -> String {
-    format!("voice.vision.profile.{profile_id}")
-}
-
-pub fn jev_profile_secret_name(profile_id: &str) -> String {
-    format!("voice.jev.profile.{profile_id}")
-}
-
 /// 内置语音服务某个分区（`llm` / `asr` / `tts`）的一条已保存云端供应商配置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CloudProviderProfile {

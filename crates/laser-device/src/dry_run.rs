@@ -330,10 +330,6 @@ impl DryRunState {
         Self::snapshot_locked(&mut guard, now_unix)
     }
 
-    pub fn snapshot_now(&self) -> DryRunSnapshot {
-        self.snapshot_at(Self::now_unix())
-    }
-
     /// 结算 60 分钟自动到期状态并消费待发到期提醒标记（即使传输层 `active_policy_now` 先一步结算到期，该标记也会保留至首次 `expire_if_due_*` 消费，绝不丢失单次告警）。
     pub fn expire_if_due_at(&self, now_unix: u64) -> (DryRunSnapshot, bool) {
         let mut guard = self

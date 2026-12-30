@@ -20,7 +20,6 @@ use tokio::time::Instant;
 use crate::openai::{MAX_AUDIO_BYTES, MAX_ERROR_BYTES, describe_send_error, read_body};
 use crate::{BoxFuture, DiagCategory, Pcm, ProviderError, Tts};
 
-pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:9880";
 pub const DEFAULT_TTS_URL: &str = "http://127.0.0.1:9880/tts";
 pub const DEFAULT_MODEL: &str = "gpt-sovits";
 pub const INDEXTTS_MODEL: &str = "indextts";

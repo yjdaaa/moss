@@ -281,10 +281,6 @@ pub fn provider_binding_scope_secret_name(provider_id: &str) -> String {
     format!("{PROVIDER_SECRET_PREFIX}{provider_id}.binding_scope")
 }
 
-pub fn is_registry_secret_name(name: &str) -> bool {
-    name.starts_with(PROVIDER_SECRET_PREFIX)
-}
-
 pub fn parse_slot_kind(raw: &str) -> Option<ModelSlotKind> {
     match raw.trim() {
         "draw_image" => Some(ModelSlotKind::DrawImage),

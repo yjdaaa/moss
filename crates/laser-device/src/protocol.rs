@@ -66,10 +66,6 @@ impl MachineLimits {
             self.homing_dir_mask = preferred.homing_dir_mask;
         }
     }
-
-    pub fn has_xy_travel(&self) -> bool {
-        self.x_travel_mm.is_some() || self.y_travel_mm.is_some()
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

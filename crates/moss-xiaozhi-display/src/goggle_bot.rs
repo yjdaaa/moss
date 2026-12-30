@@ -4,7 +4,6 @@
 //! - 在立创·实战派 ESP32-S3（`320×240` → `160×120` 1:1 预览框）上，随 4 秒节拍切换动作帧；
 //! - 在桌面端语音中心，直接输出标准无限循环 GIF89a 动图供实时预览与展示。
 
-use std::io::Cursor;
 use std::sync::OnceLock;
 
 use image::codecs::gif::{GifEncoder, Repeat};
@@ -1008,23 +1007,4 @@ pub fn cached_goggle_bot_gifs() -> &'static [GoggleBotGifItem] {
         })
         .collect()
     })
-}
-
-/// 渲染一张可直接投送到小智 `320×240` 彩屏的「护目镜小机器人桌宠名片」PNG（用于用户在界面点击试看）。
-pub fn make_bot_showcase_card_png(
-    pose: BotPose,
-    frame: u8,
-    canvas_w: u32,
-    canvas_h: u32,
-) -> Result<Vec<u8>, String> {
-    let cw = canvas_w.clamp(96, 240);
-    let ch = canvas_h.clamp(80, 240);
-    let mut canvas = RgbImage::from_pixel(cw, ch, Rgb([12, 16, 26]));
-    draw_cute_frame(&mut canvas, Rgb([72, 250, 210]), Rgb([255, 118, 98]));
-    draw_goggle_bot(&mut canvas, 12, (ch as i32 - 56) / 2, 2, pose, frame);
-    let mut out = Vec::with_capacity(4096);
-    canvas
-        .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
-        .map_err(|_| "编码小机器人展示卡失败".to_owned())?;
-    Ok(out)
 }

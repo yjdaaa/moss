@@ -354,9 +354,7 @@ impl CameraTurnLatch {
     }
 }
 
-/// 同轮重复拍照/换源被 [`CameraTurnLatch`] 拦截时的错误码与口头提示。
-pub const CAMERA_SOURCE_SWITCH_BLOCKED_CODE: &str = "camera_source_switch_blocked";
-
+/// 同轮重复拍照/换源被 [`CameraTurnLatch`] 拦截时的口头提示。
 pub fn camera_source_switch_blocked_message(previous: Option<CameraSource>) -> String {
     match previous {
         Some(src) => format!(

@@ -21,7 +21,6 @@ use tokio::sync::Semaphore;
 use crate::fast::ReadIntent;
 
 pub const DEFAULT_DECISIONS_ENDPOINT: &str = laser_runtime::jev_feedback::DEFAULT_JEV_ENDPOINT;
-pub const DEFAULT_LOCAL_LAYA_ENDPOINT: &str = laser_runtime::jev_feedback::LOCAL_JEV_ENDPOINT;
 pub const DEFAULT_JEV_VOICE_MODEL: &str = laser_runtime::jev_feedback::DEFAULT_JEV_MODEL;
 /// 当前 Jev 语音筛选题面版本标识（仅用于观测日志与离线对比，不参与决策或缓存键）。
 pub const JEV_PROMPT_VERSION: &str = "moss-jev-v1";

@@ -167,10 +167,6 @@ fn has_required_model_spec(bin: &Path) -> bool {
         .is_some_and(|dir| dir.join("model_specs").join("qwen3_tts.json").is_file())
 }
 
-pub fn has_platform_audiocpp_asset() -> bool {
-    current_platform_asset().is_some()
-}
-
 pub fn resolve_audiocpp_binary(models_root: &Path) -> Option<PathBuf> {
     let bin = audiocpp_binary_name();
     if let Some(env_bin) = std::env::var_os("MOSS_AUDIOCPP_BIN").map(PathBuf::from)

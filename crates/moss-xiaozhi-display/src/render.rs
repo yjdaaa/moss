@@ -14,9 +14,8 @@ use std::io::Cursor;
 use std::sync::OnceLock;
 
 use crate::goggle_bot::{BotPose, ScreenCardStyle, draw_cute_frame, draw_goggle_bot};
-use image::codecs::gif::{GifEncoder, Repeat};
 use image::imageops::FilterType;
-use image::{Delay, Frame, ImageFormat, ImageReader, Limits, Rgb, RgbImage, Rgba, RgbaImage};
+use image::{ImageFormat, ImageReader, Limits, Rgb, RgbImage};
 use serde::Serialize;
 pub const MAX_SOURCE_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_THUMBNAIL_PNG_BYTES: usize = 128 * 1024;
@@ -487,11 +486,6 @@ pub fn make_device_thumbnail_png_for_style(
     }
 
     encode_png_checked(&canvas)
-}
-
-/// 兼容默认画布尺寸的缩略图生成入口。
-pub fn make_device_thumbnail_png(source_bytes: &[u8]) -> Result<Vec<u8>, String> {
-    make_device_thumbnail_png_for_canvas(source_bytes, DEFAULT_CANVAS_W, DEFAULT_CANVAS_H, None)
 }
 
 pub(crate) fn draw_moss_optical_eye(
@@ -1054,33 +1048,6 @@ pub fn make_music_card_png(
     encode_png_checked(&canvas)
 }
 
-/// 生成可在小智 `320×240` 屏幕上直接预览的「小 MOSS 护目镜小机器人」角色展示卡 PNG。
-pub fn make_goggle_bot_showcase_png(
-    pose: BotPose,
-    frame: u8,
-    canvas_w: u32,
-    canvas_h: u32,
-) -> Result<Vec<u8>, String> {
-    let mut png = crate::goggle_bot::make_bot_showcase_card_png(pose, frame, canvas_w, canvas_h)?;
-    if let Ok(decoded) = image::load_from_memory(&png) {
-        let mut canvas = decoded.to_rgb8();
-        let rx = 68i32;
-        draw_text_5x7(&mut canvas, rx, 18, 1, "MOSS BOT", Rgb([255, 146, 72]));
-        let tag = pose.slug().to_ascii_uppercase();
-        draw_text_5x7(&mut canvas, rx, 34, 2, &tag, Rgb([72, 250, 210]));
-        draw_text_5x7(
-            &mut canvas,
-            rx,
-            62,
-            1,
-            "GOGGLES READY",
-            Rgb([194, 212, 236]),
-        );
-        png = encode_png_checked(&canvas)?;
-    }
-    Ok(png)
-}
-
 /// 按指定画风（`MossHud` 硬核太空舱 / `GoggleBot` 可爱像素小机器人）生成任意场景的 1:1 卡片 PNG。
 pub fn make_scene_showcase_png(
     pose: BotPose,
@@ -1268,33 +1235,6 @@ pub fn make_scene_showcase_png(
         | BotPose::Sad
         | BotPose::Surprised => crate::screen_pack::scene_card_png(style, pose, frame, cw, ch),
     }
-}
-
-/// 编码单张 `160×120` 场景卡的 4 帧循环 GIF89a 动图。
-pub fn encode_scene_showcase_gif(pose: BotPose, style: ScreenCardStyle) -> Result<Vec<u8>, String> {
-    let mut out = Vec::with_capacity(8192);
-    {
-        let mut encoder = GifEncoder::new_with_speed(&mut out, 10);
-        encoder
-            .set_repeat(Repeat::Infinite)
-            .map_err(|e| format!("设置场景 GIF 循环失败：{e}"))?;
-        for f in 0..4u8 {
-            let png = make_scene_showcase_png(pose, style, f, DEFAULT_CANVAS_W, DEFAULT_CANVAS_H)?;
-            let decoded = image::load_from_memory(&png)
-                .map_err(|e| format!("解码场景帧失败：{e}"))?
-                .to_rgba8();
-            let (w, h) = decoded.dimensions();
-            let mut rgba = RgbaImage::new(w, h);
-            for (x, y, p) in decoded.enumerate_pixels() {
-                rgba.put_pixel(x, y, Rgba([p[0], p[1], p[2], 255]));
-            }
-            let frame = Frame::from_parts(rgba, 0, 0, Delay::from_numer_denom_ms(280, 1));
-            encoder
-                .encode_frame(frame)
-                .map_err(|e| format!("编码场景 GIF 帧失败：{e}"))?;
-        }
-    }
-    Ok(out)
 }
 
 #[derive(Clone, Debug, Serialize)]

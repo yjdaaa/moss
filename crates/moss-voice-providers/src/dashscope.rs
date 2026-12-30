@@ -28,7 +28,6 @@ use crate::wav::decode_wav;
 use crate::{BoxFuture, DiagCategory, Pcm, ProviderError, Tts};
 
 pub const TTS_SAMPLE_RATE: u32 = 24_000;
-pub const DEFAULT_API_BASE_URL: &str = "https://maas.qianwenaiapi.com/api/v1";
 pub const DEFAULT_TTS_MODEL: &str = "qwen-audio-3.1-tts-flash";
 
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(20);

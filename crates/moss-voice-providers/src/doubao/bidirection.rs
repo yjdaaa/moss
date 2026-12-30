@@ -99,10 +99,6 @@ impl Message {
         Self::event(START_CONNECTION, None, b"{}".to_vec())
     }
 
-    pub fn finish_connection() -> Self {
-        Self::event(FINISH_CONNECTION, None, b"{}".to_vec())
-    }
-
     pub fn start_session(session_id: &str, payload: Vec<u8>) -> Self {
         Self::event(START_SESSION, Some(session_id), payload)
     }

@@ -121,11 +121,6 @@ pub fn unix_seconds() -> f64 {
         .as_secs_f64()
 }
 
-pub fn unix_iso8601_now() -> String {
-    iso8601_from_micros(chrono::Utc::now().timestamp_micros())
-        .expect("current UTC time is representable")
-}
-
 pub fn iso8601_from_micros(micros: i64) -> Option<String> {
     let date = chrono::DateTime::from_timestamp_micros(micros)?;
     let pattern = if micros.rem_euclid(1_000_000) == 0 {

@@ -42,7 +42,7 @@
     },
     "crates/laser-api/src/estop.rs": {
       "kind": "prod",
-      "max_lines": 975
+      "max_lines": 972
     },
     "crates/laser-api/src/feedback.rs": {
       "kind": "prod",
@@ -142,7 +142,7 @@
     },
     "crates/laser-api/src/tests/stop_and_resume.rs": {
       "kind": "test",
-      "max_lines": 6951
+      "max_lines": 6942
     },
     "crates/laser-api/src/tests/strict_mode.rs": {
       "kind": "test",
@@ -150,7 +150,7 @@
     },
     "crates/laser-api/src/tests/system_routes.rs": {
       "kind": "test",
-      "max_lines": 8858
+      "max_lines": 8842
     },
     "crates/laser-contracts/src/lib.rs": {
       "kind": "prod",
@@ -194,7 +194,7 @@
     },
     "crates/laser-core/src/raster.rs": {
       "kind": "prod",
-      "max_lines": 1411
+      "max_lines": 1394
     },
     "crates/laser-device/src/connection.rs": {
       "kind": "prod",
@@ -202,15 +202,15 @@
     },
     "crates/laser-device/src/dry_run.rs": {
       "kind": "prod",
-      "max_lines": 1133
+      "max_lines": 1127
     },
     "crates/laser-device/src/protocol.rs": {
       "kind": "prod",
-      "max_lines": 924
+      "max_lines": 920
     },
     "crates/laser-device/src/transport.rs": {
       "kind": "prod",
-      "max_lines": 1095
+      "max_lines": 1093
     },
     "crates/laser-host/src/lib.rs": {
       "kind": "prod",
@@ -238,7 +238,7 @@
     },
     "crates/laser-runtime/src/provider_registry/mod.rs": {
       "kind": "prod",
-      "max_lines": 973
+      "max_lines": 969
     },
     "crates/laser-runtime/src/provider_registry/storage.rs": {
       "kind": "prod",
@@ -358,7 +358,7 @@
     },
     "crates/moss-voice-host/src/builtin/phase4_registry_tests.rs": {
       "kind": "test",
-      "max_lines": 3434
+      "max_lines": 3398
     },
     "crates/moss-voice-host/src/builtin/registry_bridge.rs": {
       "kind": "prod",
@@ -386,7 +386,7 @@
     },
     "crates/moss-voice-providers/src/dashscope.rs": {
       "kind": "prod",
-      "max_lines": 1188
+      "max_lines": 1187
     },
     "crates/moss-voice-providers/src/doubao.rs": {
       "kind": "prod",
@@ -398,7 +398,7 @@
     },
     "crates/moss-voice-providers/src/gpt_sovits.rs": {
       "kind": "prod",
-      "max_lines": 883
+      "max_lines": 882
     },
     "crates/moss-voice-providers/src/local.rs": {
       "kind": "prod",
@@ -406,7 +406,7 @@
     },
     "crates/moss-voice-providers/src/openai.rs": {
       "kind": "prod",
-      "max_lines": 2095
+      "max_lines": 2085
     },
     "crates/moss-voice-providers/src/openai/tests.rs": {
       "kind": "test",
@@ -418,7 +418,7 @@
     },
     "crates/moss-voice-providers/src/text.rs": {
       "kind": "prod",
-      "max_lines": 932
+      "max_lines": 926
     },
     "crates/moss-voice-providers/src/vision.rs": {
       "kind": "prod",
@@ -442,7 +442,7 @@
     },
     "crates/moss-voice-server/src/conversation/service.rs": {
       "kind": "prod",
-      "max_lines": 808
+      "max_lines": 803
     },
     "crates/moss-voice-server/src/conversation/turn_answer.rs": {
       "kind": "prod",
@@ -454,7 +454,7 @@
     },
     "crates/moss-voice-server/src/jev.rs": {
       "kind": "prod",
-      "max_lines": 2076
+      "max_lines": 2075
     },
     "crates/moss-voice-server/src/lib.rs": {
       "kind": "prod",
@@ -490,7 +490,7 @@
     },
     "crates/moss-voice-server/src/tests/chat/context.rs": {
       "kind": "test",
-      "max_lines": 2252
+      "max_lines": 2251
     },
     "crates/moss-voice-server/src/tests/chat/mqtt.rs": {
       "kind": "test",
@@ -502,15 +502,15 @@
     },
     "crates/moss-voice-server/src/tests/chat/turns.rs": {
       "kind": "test",
-      "max_lines": 4182
+      "max_lines": 4180
     },
     "crates/moss-voice-server/src/vision.rs": {
       "kind": "prod",
-      "max_lines": 3112
+      "max_lines": 3097
     },
     "crates/moss-voice/src/audio_cpp.rs": {
       "kind": "prod",
-      "max_lines": 1121
+      "max_lines": 1117
     },
     "crates/moss-voice/src/laya_env.rs": {
       "kind": "prod",
@@ -530,7 +530,7 @@
     },
     "crates/moss-voice/src/models/probe.rs": {
       "kind": "prod",
-      "max_lines": 979
+      "max_lines": 975
     },
     "crates/moss-voice/src/onejev/gateway.rs": {
       "kind": "prod",
@@ -542,11 +542,11 @@
     },
     "crates/moss-xiaozhi-display/src/goggle_bot.rs": {
       "kind": "prod",
-      "max_lines": 1030
+      "max_lines": 1010
     },
     "crates/moss-xiaozhi-display/src/render.rs": {
       "kind": "prod",
-      "max_lines": 1319
+      "max_lines": 1259
     },
     "crates/moss-xiaozhi-display/src/screen_pack.rs": {
       "kind": "prod",

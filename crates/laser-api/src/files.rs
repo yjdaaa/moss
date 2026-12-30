@@ -264,15 +264,6 @@ pub(crate) fn is_immutable_managed_image_name(filename: &str) -> bool {
         || parse_saved_upload_meta(filename).is_some()
 }
 
-pub fn save_upload_bytes(
-    filename: &str,
-    bytes: &[u8],
-    upload_root: &std::path::Path,
-    unix_seconds: u64,
-) -> Result<UploadResult, String> {
-    save_upload_bytes_with_sha(filename, bytes, upload_root, unix_seconds).map(|(res, _)| res)
-}
-
 pub(crate) fn save_upload_with_sha(
     filename: &str,
     encoded: &str,

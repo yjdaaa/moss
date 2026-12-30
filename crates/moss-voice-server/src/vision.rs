@@ -364,10 +364,6 @@ impl VisionPhotos {
         );
     }
 
-    pub fn put_if_absent(&self, device: &str, photo: Photo) {
-        self.put_if_absent_for_session(device, None, photo);
-    }
-
     pub fn put_if_absent_for_session(&self, device: &str, session_id: Option<&str>, photo: Photo) {
         if photo.data_url.len() > MAX_PHOTO_DATA_URL {
             return;
@@ -2491,18 +2487,7 @@ impl HostLook {
 
     /// 对主机摄像头（LAN / 外置 USB）已采集的纯内存帧执行统一校验、配额、代次护栏与视觉推理。
     /// 绝不落盘、绝不调 `trace.save_file`。
-    pub async fn explain_host_frame(
-        &self,
-        context: &crate::conversation::ToolContext,
-        kind: crate::host_camera::HostCameraKind,
-        question: &str,
-        frame: crate::host_camera::HostCameraFrame,
-        permission: Option<Arc<std::sync::atomic::AtomicBool>>,
-    ) -> Result<HostExplainSuccess, HostExplainError> {
-        self.explain_host_frame_with_trace(context, kind, question, frame, permission, None)
-            .await
-    }
-
+    #[cfg(test)]
     pub(crate) async fn explain_host_frame_with_trace(
         &self,
         context: &crate::conversation::ToolContext,

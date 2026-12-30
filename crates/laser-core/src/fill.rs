@@ -80,15 +80,6 @@ pub fn apply_vector_fill(
     Ok(result)
 }
 
-pub fn fill_polygon(
-    path: &[Point],
-    spacing: f64,
-    strategy: FillStrategy,
-) -> Result<Paths, SafetyError> {
-    let result = apply_vector_fill(&[path.to_vec()], spacing, strategy)?;
-    Ok(result.paths.into_iter().skip(1).collect())
-}
-
 fn hatch(path: &[Point], spacing: f64) -> Result<Option<Vec<(Point, Point)>>, SafetyError> {
     #[derive(Clone, Copy)]
     struct HatchEdge {

@@ -601,16 +601,6 @@ pub(crate) fn mark_max_completion_tokens_required_for(
     );
 }
 
-/// 这个地址与模型已证实要求用 `max_completion_tokens` 替代已废弃的 `max_tokens`（写入统一 `DialectCapabilityCache`）。
-pub fn mark_max_completion_tokens_required(base_url: &str, model: &str) {
-    mark_max_completion_tokens_required_for(
-        base_url,
-        model,
-        moss_ai_protocol::dialect::CacheRequestMode::StreamChat,
-        0,
-    );
-}
-
 pub(crate) fn prefers_max_completion_tokens_for(
     base_url: &str,
     model: &str,

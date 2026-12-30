@@ -42,32 +42,6 @@ pub fn token_ok(token: &str) -> bool {
 }
 
 impl PreviewStore {
-    pub fn stage_thumbnail(&self, source_bytes: &[u8]) -> Result<String, String> {
-        self.stage_thumbnail_for_style(
-            source_bytes,
-            DEFAULT_CANVAS_W,
-            DEFAULT_CANVAS_H,
-            None,
-            ScreenCardStyle::MossHud,
-        )
-    }
-
-    pub fn stage_thumbnail_for_canvas(
-        &self,
-        source_bytes: &[u8],
-        canvas_w: u32,
-        canvas_h: u32,
-        ruler_ascii: Option<&str>,
-    ) -> Result<String, String> {
-        self.stage_thumbnail_for_style(
-            source_bytes,
-            canvas_w,
-            canvas_h,
-            ruler_ascii,
-            ScreenCardStyle::MossHud,
-        )
-    }
-
     pub fn stage_thumbnail_for_style(
         &self,
         source_bytes: &[u8],

@@ -34,11 +34,6 @@ impl TokenSigner {
         }
     }
 
-    pub fn with_expire_seconds(mut self, seconds: u64) -> Self {
-        self.expire_seconds = seconds.max(1);
-        self
-    }
-
     fn sign(&self, content: &str) -> String {
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.secret).expect("HMAC 接受任意长度密钥");
         mac.update(content.as_bytes());

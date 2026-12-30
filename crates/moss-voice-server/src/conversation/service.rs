@@ -519,11 +519,6 @@ impl Conversation {
         }
     }
 
-    /// 当前是否启用等待提示（非 `Off`）。
-    pub fn wait_cue_enabled(&self) -> bool {
-        self.wait_cue_style() != WaitCueStyle::Off
-    }
-
     pub(crate) fn set_downlink_sample_rate(&self, sample_rate: u32) {
         if sample_rate > 0 {
             self.downlink_sample_rate

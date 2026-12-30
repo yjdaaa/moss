@@ -478,12 +478,6 @@ impl Segmenter {
         self
     }
 
-    /// 自定义后续长复合句在逗号/分号/冒号处按气口切分的最小可读字符阈值。
-    pub fn with_clause_chars(mut self, clause_min: usize) -> Self {
-        self.clause_split_chars = clause_min.max(1);
-        self
-    }
-
     /// 送入一段增量，返回可以送合成的句子（已清洗）。
     pub fn push(&mut self, delta: &str, now: Instant) -> Vec<String> {
         self.push_clauses(delta, now)

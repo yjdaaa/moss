@@ -32,23 +32,6 @@ impl FlatGrid {
         })
     }
 
-    pub fn from_rows(rows: &[Vec<u8>]) -> Result<Self, &'static str> {
-        let height = rows.len();
-        let width = rows.first().map_or(0, Vec::len);
-        if rows.iter().any(|row| row.len() != width) {
-            return Err("raster bitmap is ragged");
-        }
-        let mut data = Vec::with_capacity(width.saturating_mul(height));
-        for row in rows {
-            data.extend_from_slice(row);
-        }
-        Ok(Self {
-            width,
-            height,
-            data,
-        })
-    }
-
     pub fn is_empty(&self) -> bool {
         self.width == 0 || self.height == 0
     }

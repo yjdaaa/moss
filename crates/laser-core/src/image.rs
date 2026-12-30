@@ -1,11 +1,5 @@
-use std::path::Path;
-
-use image::{GrayImage, ImageReader, Luma, imageops::FilterType};
+use image::{GrayImage, Luma, imageops::FilterType};
 use rayon::prelude::*;
-
-pub fn decode_grayscale(path: impl AsRef<Path>) -> image::ImageResult<GrayImage> {
-    Ok(ImageReader::open(path)?.decode()?.to_luma8())
-}
 
 pub fn invert(image: &mut GrayImage) {
     for pixel in image.pixels_mut() {

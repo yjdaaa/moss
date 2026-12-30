@@ -536,11 +536,4 @@ impl DialectCapabilityCache {
             .map(|set| set.len())
             .unwrap_or(0)
     }
-
-    pub fn max_completion_required_len(&self) -> usize {
-        self.max_completion_required
-            .lock()
-            .map(|set| set.len())
-            .unwrap_or(0)
-    }
 }
