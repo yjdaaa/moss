@@ -27,7 +27,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # 路径分流只读提交树和文件名，不下载历史文件内容。
           fetch-depth: 0
+          filter: blob:none
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -65,6 +67,10 @@ jobs:
   frontend-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [scripts, '1/2', '2/2']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -72,19 +78,32 @@ jobs:
           node-version: '20'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Static checks, lint, and unit tests
+      - name: Static checks
+        if: matrix.suite == 'scripts'
         run: |
           node scripts/check-crate-layers.mjs
           node scripts/check-file-size.mjs
           node scripts/check-frontend-layers.mjs
           node scripts/check-repo-hygiene.mjs
-          cd frontend
-          npm ci
-          npm run lint
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Lint frontend
+        if: matrix.suite == 'scripts'
+        working-directory: frontend
+        run: npm run lint
+      - name: Unit tests
+        working-directory: frontend
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
           # 失败的用例同时写成页面标注，不登录也能看到原因
           report=(--test-reporter=tap --test-reporter-destination=stdout --test-reporter=../scripts/github-annotations.mjs --test-reporter-destination=stdout)
-          node --test "${report[@]}" tests/*.test.mjs
-          node --test "${report[@]}" ../scripts/tests/*.test.mjs
+          if [[ "$SUITE" != scripts ]]; then
+            node --test --test-shard="$SUITE" "${report[@]}" tests/*.test.mjs
+          else
+            node --test "${report[@]}" ../scripts/tests/*.test.mjs
+          fi
 
   # 1b. 前端 Playwright 浏览器交互测试（8 路均衡分片并行，与 frontend-build 及三端构建并发，约 4 分钟完赛）
   frontend-browser:

@@ -12,6 +12,10 @@ const BROWSER_RE = /^(?:frontend\/|scripts\/test-frontend-browser\.mjs$)/;
 const FRONTEND_APP_RE = /^frontend\/(?:src\/|public\/|index\.html$|package(?:-lock)?\.json$|vite\.config\.|tests\/e2e\/)/;
 // 被 apps/desktop/src-tauri 单元测试通过 include_str! 静态嵌入的前端契约文件，改动须同步触发 Rust 单测。
 const RUST_COUPLED_FRONTEND_RE = /^frontend\/src\/(?:features\/voice\/(?:PrivacyPages|ExtensionPages|DisplayPages)\.jsx|pages\/VoicePage\.jsx|shared\/alerts\/alertsState\.js)$/;
+// 只列已核对 lib.rs 中由 #[cfg(test)] mod tests 引入的模块。内联测试和未知包按产品改动处理。
+const RUST_TEST_MODULE_RE = /^crates\/(?:laser-api|laser-mcp|moss-home|moss-lan-camera|moss-voice-server)\/src\/tests(?:\.rs|\/.+\.rs)$/;
+// 与 CI 的 node --test tests/*.test.mjs 展开范围一致，浏览器夹具和 E2E 不在此范围内。
+const FRONTEND_UNIT_RE = /^frontend\/tests\/[^/]+\.test\.mjs$/;
 const RUST_RE = /^(?:crates\/|apps\/|scripts\/test_e2e\.mjs$)/;
 const ANDROID_EXCLUDE_RE = /^apps\/moss-voice-local\//;
 const SCRIPTS_UNIT_ONLY_RE = /^scripts\/(?:check-[^/]+\.mjs$|tests\/|verify\.mjs$|find-code|file-size-|frontend-layers-allowlist\.json$|archive-changelog\.mjs$|release-tag\.ps1$|build-macos-installer\.sh$|build-windows-installer\.ps1$|quick-update-desktop\.|clean-build-cache\.|worktree-setup\.mjs$|voice-helper\/)/;
@@ -42,6 +46,12 @@ export function classifyChangedFiles(files) {
     allDocs = false;
 
     if (FORCE_ALL_RE.test(rel)) return { ...ALL_TRUE };
+
+    if (FRONTEND_UNIT_RE.test(rel)) continue;
+    if (RUST_TEST_MODULE_RE.test(rel)) {
+      rust = true;
+      continue;
+    }
 
     let matched = false;
     if (BROWSER_RE.test(rel)) {

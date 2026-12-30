@@ -551,6 +551,13 @@ test("CI 完整分片，前端检查与生产构建并行，标签发布只读 R
   assert.doesNotMatch(build, /npm run lint|node --test/);
   assert.match(checks, /npm run lint[\s\S]*tests\/\*\.test\.mjs[\s\S]*scripts\/tests\/\*\.test\.mjs/);
   assert.doesNotMatch(checks, /needs:|continue-on-error:/);
+  assert.ok(checks.includes("suite: [scripts, '1/2', '2/2']"));
+  assert.match(checks, /fail-fast: false/);
+  assert.equal(checks.split("if: matrix.suite == 'scripts'").length - 1, 2);
+  assert.ok(checks.includes("SUITE: ${{ matrix.suite }}"));
+  assert.ok(checks.includes('if [[ "$SUITE" != scripts ]]; then'));
+  assert.ok(checks.includes('node --test --test-shard="$SUITE" "${report[@]}" tests/*.test.mjs'));
+  assert.match(checks, /else\s+node --test .*\.\.\/scripts\/tests\/\*\.test\.mjs/);
   for (const [job, end, count] of [
     ["rust-lint", "windows-test", 3],
     ["windows-test", "windows-release-e2e", 2],
@@ -565,6 +572,9 @@ test("CI 完整分片，前端检查与生产构建并行，标签发布只读 R
     assert.match(block, /if: matrix.shard == 0\s+run: [^]*cargo test --doc --workspace/);
   }
   const release = readRepo(".github/workflows/release.yml");
+  for (const workflow of [ci, release]) {
+    assert.match(workflow, /fetch-depth: 0\s+filter: blob:none/);
+  }
   assert.equal(release.split("save-if: ${{ github.ref_type != 'tag' }}").length - 1, 4);
   assert.match(release, /Cache Gradle wrapper and dependencies\s+uses: actions\/cache\/restore@v4/);
 });

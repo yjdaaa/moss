@@ -15,6 +15,25 @@ test("空改动或未知顶层配置一律 fail-closed 触发全量 CI", () => {
   assert.deepEqual(classifyChangedFiles(["scripts/ci-changes.mjs"]), all);
 });
 
+test("独立测试文件只触发所属检查，混合改动取并集，未知文件仍全跑", () => {
+  const unit = "frontend/tests/designTokens.test.mjs";
+  const rust = "crates/moss-voice-server/src/tests/chat/follow.rs";
+  const base = { browser: false, rust: false, windows_e2e: false, android: false, docs_only: false };
+  assert.deepEqual(classifyChangedFiles([unit]), base);
+  for (const file of [rust, "crates/laser-api/src/tests.rs", "crates/moss-home/src/tests.rs",
+    "crates/laser-mcp/src/tests.rs", "crates/moss-lan-camera/src/tests.rs"]) {
+    assert.deepEqual(classifyChangedFiles([file, unit]), { ...base, rust: true });
+  }
+  assert.deepEqual(classifyChangedFiles([unit, "frontend/tests/_appFixture.mjs"]), { ...base, browser: true });
+  assert.deepEqual(classifyChangedFiles([rust, "frontend/tests/e2e/api.test.mjs"]),
+    { ...base, rust: true, browser: true, windows_e2e: true });
+  for (const file of ["crates/new/src/tests.rs", "crates/laser-api/src/tests.json",
+    "crates/moss-voice-server/src/speaker_enrollment.rs"]) {
+    assert.deepEqual(classifyChangedFiles([file, rust]), { ...base, rust: true, windows_e2e: true, android: true });
+  }
+  assert.deepEqual(classifyChangedFiles([unit, rust, "unknown"]), classifyChangedFiles([]));
+});
+
 test("纯文档与规则改动跳过重型浏览器、Rust 与 Android 任务", () => {
   assert.deepEqual(
     classifyChangedFiles(["docs/README.md", "CHANGELOG.md", "AGENTS.md", "README.md", "THIRD_PARTY_NOTICES.md"]),
