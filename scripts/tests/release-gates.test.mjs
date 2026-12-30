@@ -542,6 +542,29 @@ test("[#25] CI 覆盖 Windows UI E2E、helper 编译测试与 Android 无上传 
   assert.match(nextestToml, /threads-required\s*=\s*"num-test-threads"/);
 });
 
+test("浏览器镜像与锁文件一致，分片不再现场下载系统依赖", () => {
+  const ci = readRepo(".github/workflows/ci.yml");
+  const browser = extractBetweenMarkers(ci, "  frontend-browser:", "  macos-workspace:");
+  const version = JSON.parse(readRepo("frontend/package-lock.json")).packages["node_modules/playwright"].version;
+  assert.ok(browser.includes(`image: mcr.microsoft.com/playwright:v${version}-resolute`));
+  assert.doesNotMatch(browser, /playwright install|playwright-cache|\.cache\/ms-playwright/);
+  assert.match(browser, /npm ci[\s\S]*npm run test:browser/);
+});
+
+test("Android 两种构建并行，只有 Debug 上传，发布只读相同的 Gradle 缓存", () => {
+  const android = readRepo(".github/workflows/ci.yml").split("  android-build:\n")[1];
+  assert.match(android, /fail-fast: false\s+matrix:\s+variant: \[release, debug\]/);
+  assert.match(android, /Build Android Debug APK\s+if: matrix.variant == 'debug'\s+run:[\s\S]*android build --debug/);
+  assert.match(android, /Upload Android Debug APK\s+if: matrix.variant == 'debug'/);
+  assert.match(android, /Android Release Smoke Build \(No Upload\)\s+if: matrix.variant == 'release'[\s\S]*keystore\.properties[\s\S]*test -s "\$UNSIGNED_APK"/);
+  assert.equal(android.match(/uses: actions\/upload-artifact/g).length, 1);
+  assert.ok(android.includes("shared-key: android-aarch64${{ matrix.variant == 'debug' && '-debug' || '' }}"));
+  const gradleKey = android.match(/key: gradle-.+/)[0];
+  assert.doesNotMatch(gradleKey, /Cargo\.lock/);
+  assert.match(gradleKey, /gradle-wrapper\.properties.*gradle\.properties/);
+  assert.ok(readRepo(".github/workflows/release.yml").includes(gradleKey));
+});
+
 test("CI 完整分片，前端检查与生产构建并行，标签发布只读 Rust 和 Gradle 缓存", () => {
   const ci = readRepo(".github/workflows/ci.yml");
   assert.ok(ci.includes("group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}"));

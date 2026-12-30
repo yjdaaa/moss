@@ -111,6 +111,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright:v1.62.1-resolute
+      options: --shm-size=2g
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -126,20 +129,6 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
-      - name: Cache Playwright Chromium
-        id: playwright-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
-      - name: Install Playwright Chromium and OS deps
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
-        working-directory: frontend
-        run: npx playwright install --with-deps chromium
-      - name: Install Playwright OS deps (cache hit)
-        if: steps.playwright-cache.outputs.cache-hit == 'true'
-        working-directory: frontend
-        run: npx playwright install-deps chromium
       - name: Run frontend browser tests (shard ${{ matrix.shard }}/8)
         working-directory: frontend
         env:
@@ -346,12 +335,16 @@ jobs:
             target/release/moss-desktop.exe
             target/release/moss-host.exe
 
-  # 3. Android APK 云端编译校验（与 release.yml android-apk 共用 android-aarch64 缓存与 Gradle 缓存）
+  # 两台 runner 隔离 Gradle 输出，Release 与标签发布共用 Rust 依赖缓存。
   android-build:
     needs: [changes, frontend-build]
     if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [release, debug]
     env:
       CARGO_INCREMENTAL: "0"
       GRADLE_OPTS: >-
@@ -370,7 +363,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('apps/desktop/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties', 'apps/desktop/src-tauri/gen/android/**/*.gradle*', 'apps/desktop/src-tauri/gen/android/gradle.properties', 'Cargo.lock') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('apps/desktop/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties', 'apps/desktop/src-tauri/gen/android/**/*.gradle*', 'apps/desktop/src-tauri/gen/android/gradle.properties') }}
           restore-keys: |
             gradle-${{ runner.os }}-
       - name: Setup Android SDK & NDK
@@ -385,7 +378,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-rust
-          shared-key: android-aarch64
+          shared-key: android-aarch64${{ matrix.variant == 'debug' && '-debug' || '' }}
       - name: Install tauri-cli
         uses: taiki-e/install-action@v2
         with:
@@ -396,16 +389,20 @@ jobs:
           name: frontend-dist
           path: frontend/dist
       - name: Build Android Debug APK
+        if: matrix.variant == 'debug'
         run: |
           cd apps/desktop/src-tauri
           cargo tauri android build --debug --target aarch64 --apk --ci --config '{"build":{"beforeBuildCommand":""}}'
       - name: Upload Android Debug APK
+        if: matrix.variant == 'debug'
         uses: actions/upload-artifact@v4
         with:
           compression-level: 0
           name: moss-android-apk
+          if-no-files-found: error
           path: apps/desktop/src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk
       - name: Android Release Smoke Build (No Upload)
+        if: matrix.variant == 'release'
         run: |
           cd apps/desktop/src-tauri
           if [[ -f gen/android/keystore.properties ]]; then
@@ -416,5 +413,7 @@ jobs:
           UNSIGNED_APK="gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
           test -s "$UNSIGNED_APK"
           rm -rf gen/android/app/build/outputs/apk/universal/release
+      - name: Remove Gradle locks before caching
+        run: |
           rm -f ~/.gradle/caches/modules-2/modules-2.lock ~/.gradle/caches/modules-2/gc.properties
           find ~/.gradle/caches/ -name "*.lock" -delete || true
