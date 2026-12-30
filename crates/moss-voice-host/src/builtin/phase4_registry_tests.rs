@@ -5,7 +5,9 @@ use moss_voice_server::vision::VisionFactory;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn api_json(
+use super::prewarm_revoke_tests::wait_startup_prewarm_finished;
+
+pub(super) fn api_json(
     host: &laser_host::HostApplication,
     method: &str,
     path: &str,
@@ -39,7 +41,7 @@ fn api_json(
     (status, serde_json::from_str(body_str).unwrap())
 }
 
-fn create_provider(
+pub(super) fn create_provider(
     host: &laser_host::HostApplication,
     name: &str,
     protocol: &str,
@@ -69,7 +71,7 @@ fn create_provider(
     (id, data["binding_scope"].clone(), rev)
 }
 
-fn bind_slot(
+pub(super) fn bind_slot(
     host: &laser_host::HostApplication,
     slot: &str,
     binding: Value,
@@ -540,32 +542,7 @@ fn voice_sync_error_clears_after_service_starts_successfully() {
 ///   下一轮调用立刻失败且本机 stub 收到 **0** 次出站请求！
 #[test]
 fn post_disable_hot_swap_revokes_voice_llm_immediately_with_zero_old_outbound() {
-    let stub_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let stub_port = stub_listener.local_addr().unwrap().port();
-    let stub_hits = Arc::new(AtomicUsize::new(0));
-    let hits_bg = Arc::clone(&stub_hits);
-    let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop_bg = Arc::clone(&stop_flag);
-    stub_listener.set_nonblocking(true).unwrap();
-    let stub_thread = std::thread::spawn(move || {
-        while !stop_bg.load(Ordering::Relaxed) {
-            match stub_listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    hits_bg.fetch_add(1, Ordering::SeqCst);
-                    use std::io::Write as _;
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
-                    );
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-    });
-
+    let (stub_port, stub_hits, _, stop_flag, stub_thread) = spawn_recording_openai_stub();
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
@@ -631,6 +608,7 @@ fn post_disable_hot_swap_revokes_voice_llm_immediately_with_zero_old_outbound() 
         .expect("基于统一账本的内置语音服务应成功启动");
     assert_eq!(builtin.status()["running"], true);
     assert_eq!(builtin.status()["mode"], "chat");
+    wait_startup_prewarm_finished(&builtin, &stub_hits);
 
     // 停用供应商：必须立即触发锁外 sync_provider_registry 并注入 Revoked*
     let (status, put_val) = api_json(
@@ -670,8 +648,7 @@ fn post_disable_hot_swap_revokes_voice_llm_immediately_with_zero_old_outbound() 
         "voice_tts 应立即吊销: {revoked:?}"
     );
 
-    // 停用前启动预热可能已完成若干次旧请求；记录停用生效后的基线计数，验证此后 0 次外发
-    std::thread::sleep(std::time::Duration::from_millis(50));
+    // 启动预热已全部收尾：停用生效后记下基线计数，验证此后 0 次外发
     let hits_after_disable = stub_hits.load(Ordering::SeqCst);
 
     // 直接向运行中 VoiceServer 当前流水线的 LLM / ASR / TTS 发起调用：必须立即本地拒绝，旧 stub 增量严格为 0
@@ -712,7 +689,7 @@ fn post_disable_hot_swap_revokes_voice_llm_immediately_with_zero_old_outbound() 
 
 /// 启动一个本机 HTTP 记录桩：记录请求总数与每次请求完整正文，对 `/chat/completions` 返回标准 OpenAI SSE 流，
 /// 其他路径返回 `200 {}`。返回 `(port, hits, captured_bodies, stop_flag, join_handle)`。
-fn spawn_recording_openai_stub() -> (
+pub(super) fn spawn_recording_openai_stub() -> (
     u16,
     Arc<AtomicUsize>,
     Arc<Mutex<Vec<String>>>,
@@ -1515,20 +1492,7 @@ fn fix6_unrelated_slot_write_preserves_vision_photos_and_zero_tts_prewarm() {
 
     builtin.start().unwrap();
     assert_eq!(builtin.status()["mode"], "chat");
-    // 等待启动期异步预热彻底停稳（不再按固定 120ms 拍快照，避免高负载 CI 下预热半途采样把后续正常启动预热误算成 draw_image 触发）
-    let settle_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let mut last_hits = tts1_hits.load(Ordering::SeqCst);
-    let mut stable_since = std::time::Instant::now();
-    while std::time::Instant::now() < settle_deadline {
-        std::thread::sleep(std::time::Duration::from_millis(25));
-        let cur = tts1_hits.load(Ordering::SeqCst);
-        if cur != last_hits {
-            last_hits = cur;
-            stable_since = std::time::Instant::now();
-        } else if cur > 0 && stable_since.elapsed() >= std::time::Duration::from_millis(200) {
-            break;
-        }
-    }
+    wait_startup_prewarm_finished(&builtin, &tts1_hits);
     let tts1_baseline = tts1_hits.load(Ordering::SeqCst);
 
     // 存入一张当前有效代次的真实暂存照片
@@ -1923,7 +1887,7 @@ fn r2_fix1_hot_swap_other_slot_does_not_swallow_concurrent_registry_revocation()
 
     builtin.start().expect("纯账本服务应启动进入对话模式");
     assert_eq!(builtin.status()["mode"], "chat");
-    std::thread::sleep(std::time::Duration::from_millis(80));
+    wait_startup_prewarm_finished(&builtin, &stub_hits);
 
     // 模拟并发账本停用已提交 SQLite，但通知尚在排队等待 lifecycle 锁
     let new_rev = {

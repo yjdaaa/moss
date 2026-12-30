@@ -838,8 +838,10 @@ fn homophone_corrected_interim_stop_triggers_fast_stop_before_listen_stop() {
         }
     }
 
+    let estop_done = Arc::new(tokio::sync::Semaphore::new(0));
     let tools = Arc::new(FastTools {
         fail: true,
+        hold: Some(estop_done.clone()),
         ..Default::default()
     });
     let llm = Arc::new(FakeLlm::default());
@@ -886,10 +888,22 @@ fn homophone_corrected_interim_stop_triggers_fast_stop_before_listen_stop() {
         1,
         "同音纠错后的急停词在说话未结束前必须立即触发急停"
     );
-    // 继续送入 480ms 大音量尾音：不得通过自然插话把正在执行的 FastStop 自杀打断或吞掉失败安全播报
+    // 继续送入 480ms 大音量尾音：不得通过自然插话把正在执行的 FastStop 自杀打断或吞掉失败安全播报。
+    // 急停工具压着不返回，用一次 ping/pong 确认尾音已在这一轮里被会话收下再放行；否则这里的假工具与假合成
+    // 十几毫秒就结束这一轮，晚到的尾音成了新的一句话，而假识别听什么都是“急廷”，会再急停一次。
     send_audio(&mut device, 1, &uplink(&tone(UP, 300.0, 480, 9000.0)));
-    let items = collect_items(&mut device);
-    let spoken = texts(&items);
+    send_json(&mut device, r#"{"type":"ping"}"#);
+    let mut spoken = Vec::new();
+    loop {
+        let message = read_json(&mut device);
+        if message["type"] == "pong" {
+            break;
+        }
+        spoken.push(Item::Text(message));
+    }
+    estop_done.add_permits(1);
+    spoken.extend(collect_items(&mut device));
+    let spoken = texts(&spoken);
     assert!(spoken.contains(&"听:急停".to_owned()), "{spoken:?}");
     assert!(
         spoken.iter().any(|line| line.contains("发送失败")),

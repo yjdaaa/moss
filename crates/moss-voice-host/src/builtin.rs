@@ -101,6 +101,8 @@ mod local_runtime_tests;
 mod local_vision_tests;
 #[cfg(test)]
 mod phase4_registry_tests;
+#[cfg(test)]
+mod prewarm_revoke_tests;
 
 use self::camera_host::*;
 use self::colab::*;

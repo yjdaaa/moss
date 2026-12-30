@@ -209,6 +209,8 @@ struct FakeTools {
 struct FastTools {
     calls: Mutex<Vec<(String, Value, ToolContext)>>,
     fail: bool,
+    /// 有值时每次调用先压着，等测试放行（`add_permits`）才返回结果
+    hold: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl ToolExecutor for FastTools {
@@ -235,6 +237,9 @@ impl ToolExecutor for FastTools {
                 .lock()
                 .unwrap()
                 .push((name.into(), args.clone(), context.clone()));
+            if let Some(hold) = &self.hold {
+                hold.acquire().await.unwrap().forget();
+            }
             tokio::time::sleep(Duration::from_millis(15)).await;
             let body = match (name, args["action"].as_str()) {
                 ("laser_workflow_tool", Some("recent")) => {

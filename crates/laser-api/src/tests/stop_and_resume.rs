@@ -5750,15 +5750,8 @@ fn registered_job_estop_latch_appends_followup_0x18_and_blocks_post_reset_lines(
 
     // 模拟已登记持锁方刚刚通过 cancel 检查并开始向传输写入 `$X`，同时并发急停到达
     let writer_dev = active_dev.clone();
-    let start_barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-    let start_barrier_bg = start_barrier.clone();
-    let writer = std::thread::spawn(move || {
-        start_barrier_bg.wait();
-        writer_dev.write_line("$X")
-    });
-    start_barrier.wait();
-    // 刻意保留：给写线程穿过 estop_latch.check_before_write() 进入 200ms 背压写入的窗口
-    std::thread::sleep(Duration::from_millis(30));
+    let writer = std::thread::spawn(move || writer_dev.write_line("$X"));
+    active_dev.wait_entered_backpressure();
 
     let t0 = Instant::now();
     let estop_res = post_json(
@@ -5964,16 +5957,6 @@ fn blocked_sequential_writer_on_first_machine_never_delays_second_machine_0x18_i
     m1_dev.write_line("G0 X0 Y0").expect("initial line");
     m1_dev.set_backpressure(Duration::from_millis(450));
     let m1_writer = m1_dev.clone();
-    let start_barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-    let start_barrier_bg = start_barrier.clone();
-    let writer_handle = std::thread::spawn(move || {
-        start_barrier_bg.wait();
-        m1_writer.write_line("G1 X10 Y10 F1200")
-    });
-    start_barrier.wait();
-    // 刻意保留：给写线程穿过 estop_latch.check_before_write() 进入 450ms 背压写入的窗口
-    std::thread::sleep(Duration::from_millis(30));
-
     service.active_jobs.lock().unwrap().insert(
         "wf-m1-blocked-writer".into(),
         std::sync::Arc::new(ActiveJob {
@@ -6007,6 +5990,18 @@ fn blocked_sequential_writer_on_first_machine_never_delays_second_machine_0x18_i
         }),
     );
 
+    // 作业登记好、写线程确实卡进 450ms 背压之后才急停：背压窗口不被准备工作占掉
+    let writer_handle = std::thread::spawn(move || m1_writer.write_line("G1 X10 Y10 F1200"));
+    m1_dev.wait_entered_backpressure();
+    // 直接证据：在途行还没写完（写线程仍占着顺序写锁）时急停已经发出并返回，说明没有排在背压后面
+    let line_still_blocked = || {
+        m1_dev.wire_events()
+            == [
+                laser_device::FakeWireEvent::Line("G0 X0 Y0".into()),
+                laser_device::FakeWireEvent::Realtime(0x18),
+            ]
+    };
+
     // 用 cancel_and_estop_active_for_target 与逐台 send_emergency_stop_transport 验证第 1 台 450ms 背压绝不阻塞第 2 台收到 0x18
     let t0 = Instant::now();
     crate::jobs::cancel_and_estop_active_for_target(
@@ -6015,6 +6010,7 @@ fn blocked_sequential_writer_on_first_machine_never_delays_second_machine_0x18_i
         "127.0.0.1:2471",
     );
     let m1_estop_elapsed = t0.elapsed();
+    assert!(line_still_blocked(), "第 1 台急停等了顺序写锁才返回");
     assert!(
         m1_estop_elapsed < Duration::from_millis(15),
         "第 1 台机器顺序写入锁被 450ms 背压占用时急停必须在 ~10ms 内返回，实际 {m1_estop_elapsed:?}"
@@ -6024,6 +6020,7 @@ fn blocked_sequential_writer_on_first_machine_never_delays_second_machine_0x18_i
         &service.launching_workflows,
         "127.0.0.1:2472",
     );
+    assert!(line_still_blocked(), "第 2 台急停排在了第 1 台背压后面");
     let m2_events = m2_dev.realtime_events();
     assert_eq!(m2_events.len(), 1);
     assert_eq!(m2_events[0].0, 0x18);

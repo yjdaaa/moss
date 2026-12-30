@@ -2,13 +2,34 @@
 # 120s 硬熔断（每 60s 告警一次、第 2 次终止），兜底防止死锁测试拖垮本地/CI，不影响正常测试。
 slow-timeout = { period = "60s", terminate-after = 2 }
 
-# 这三项实测墙钟时限，避免与同一 runner 上的其他用例争用时间片。保持原计时阈值。
+# 下列用例直接量墙钟时限（多为急停几十到两百毫秒内必须写出 0x18），独占全部槽位，避免与同一 runner 上的其他用例争用时间片。
+# 只隔离调度，保持原计时阈值；新增同类用例请一并登记。
 [[profile.default.overrides]]
-filter = 'package(laser-device) & test(/^transport::tests::latch_followup_spin_returns_within_10ms_and_never_delays_second_machine_0x18$/)'
+filter = '''
+package(laser-device) & (
+    test(/^transport::tests::latch_followup_spin_returns_within_10ms_and_never_delays_second_machine_0x18$/)
+    | test(/^transport::tests::estop_latch_appends_followup_0x18_after_racing_line_without_delaying_first_0x18$/)
+    | test(/^transport::tests::tcp_realtime_write_bypasses_blocked_sequential_writer$/)
+    | test(/^connection::job::tests::fake_device_100ms_backpressure_emergency_stop_test$/)
+    | test(/^connection::tests::post_reset_banner_wait_enforces_silent_deadline_min_hold_and_eof_connection_lost$/)
+)
+'''
 threads-required = "num-test-threads"
 
 [[profile.default.overrides]]
-filter = 'package(laser-api) & (test(/^tests::camera::snapshot::voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_frames$/) | test(/^tests::stop_and_resume::emergency_stop_prefers_raw_abort_recovers_poisoned_lock_and_bounds_lock_wait$/))'
+filter = '''
+package(laser-api) & (
+    test(/^tests::camera::snapshot::voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_frames$/)
+    | test(/^tests::stop_and_resume::emergency_stop_prefers_raw_abort_recovers_poisoned_lock_and_bounds_lock_wait$/)
+    | test(/^tests::stop_and_resume::blocked_sequential_writer_on_first_machine_never_delays_second_machine_0x18_in_abort_all$/)
+    | test(/^tests::stop_and_resume::registered_job_estop_latch_appends_followup_0x18_and_blocks_post_reset_lines$/)
+    | test(/^tests::stop_and_resume::exit_abort_all_writes_0x18_to_all_machines_before_banner_waits_and_settles_active_telnet$/)
+    | test(/^tests::stop_and_resume::concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_triggers_air_alert$/)
+    | test(/^tests::stop_and_resume::serial_estop_polling_timeout_reports_failure_and_never_fakes_success$/)
+    | test(/^tests::estop_targets::stuck_machine_neither_delays_the_other_nor_swallows_its_result$/)
+    | test(/^tests::draw_ai_phase3::assertion_a12_real_tcp_conn_permit_release_estop_latency_and_disconnect_abort$/)
+)
+'''
 threads-required = "num-test-threads"
 
 # 优先调度耗时较长的集成测试模块，避免长尾测试排在批次末尾拉长 nextest 总墙钟（不改变任何测试运行集）。

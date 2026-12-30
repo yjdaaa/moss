@@ -969,6 +969,7 @@ pub struct FakeGrbl {
     estop_latch: Arc<SequentialEstopLatch>,
     pub(crate) responses: Arc<Mutex<VecDeque<String>>>,
     artificial_backpressure: Arc<Mutex<Option<Duration>>>,
+    entered_delay: Arc<Mutex<bool>>,
 }
 
 impl FakeGrbl {
@@ -982,6 +983,7 @@ impl FakeGrbl {
             estop_latch: Arc::new(SequentialEstopLatch::default()),
             responses: Arc::new(Mutex::new(responses.into_iter().collect())),
             artificial_backpressure: Arc::new(Mutex::new(None)),
+            entered_delay: Arc::default(),
         }
     }
 
@@ -1005,16 +1007,19 @@ impl FakeGrbl {
         *self.artificial_backpressure.lock().unwrap() = Some(delay);
     }
 
-    fn record_estop_byte(&self) {
-        self.realtime.lock().unwrap().push(0x18);
-        self.realtime_events
-            .lock()
-            .unwrap()
-            .push((0x18, Instant::now()));
-        self.wire_events
-            .lock()
-            .unwrap()
-            .push(FakeWireEvent::Realtime(0x18));
+    /// 等另一线程的顺序写通过急停锁存检查、卡进背压：测试据此制造“写到一半时急停”，不靠固定毫秒数猜。
+    pub fn wait_entered_backpressure(&self) {
+        while !*self.entered_delay.lock().unwrap() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn record_realtime(&self, byte: u8) {
+        self.realtime.lock().unwrap().push(byte);
+        let event = (byte, Instant::now());
+        self.realtime_events.lock().unwrap().push(event);
+        let wire = FakeWireEvent::Realtime(byte);
+        self.wire_events.lock().unwrap().push(wire);
     }
 }
 
@@ -1030,6 +1035,7 @@ impl DeviceTransport for FakeGrbl {
         self.estop_latch.check_before_write()?;
         let delay = *self.artificial_backpressure.lock().unwrap();
         if let Some(d) = delay {
+            *self.entered_delay.lock().unwrap() = true;
             std::thread::sleep(d);
         }
         self.lines.lock().unwrap().push(line.to_string());
@@ -1038,22 +1044,14 @@ impl DeviceTransport for FakeGrbl {
             .unwrap()
             .push(FakeWireEvent::Line(line.to_string()));
         self.estop_latch.after_write_under_lock(|| {
-            self.record_estop_byte();
+            self.record_realtime(0x18);
         });
         Ok(())
     }
 
     fn write_realtime(&self, command: RealtimeCommand) -> Result<(), String> {
         // Preemptive channel: separate lock, never blocked by lines lock
-        self.realtime.lock().unwrap().push(command.byte());
-        self.realtime_events
-            .lock()
-            .unwrap()
-            .push((command.byte(), Instant::now()));
-        self.wire_events
-            .lock()
-            .unwrap()
-            .push(FakeWireEvent::Realtime(command.byte()));
+        self.record_realtime(command.byte());
         Ok(())
     }
 
@@ -1061,10 +1059,10 @@ impl DeviceTransport for FakeGrbl {
         self.estop_latch.execute_estop(
             &self.writer_lock,
             || {
-                self.record_estop_byte();
+                self.record_realtime(0x18);
                 Ok(())
             },
-            |()| self.record_estop_byte(),
+            |()| self.record_realtime(0x18),
         )
     }
 
@@ -1497,7 +1495,7 @@ mod tests {
         fake.set_backpressure(Duration::from_millis(80));
         let fake_writer = fake.clone();
         let writer_thread = std::thread::spawn(move || fake_writer.write_line("$X"));
-        std::thread::sleep(Duration::from_millis(15));
+        fake.wait_entered_backpressure();
 
         let t0 = Instant::now();
         fake.send_latched_emergency_stop()
