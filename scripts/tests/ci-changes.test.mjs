@@ -1,7 +1,7 @@
 // CI 路径分流分类器回归测试（scripts/ci-changes.mjs）。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyChangedFiles } from "../ci-changes.mjs";
+import { classifyChangedFiles, rustTestFilter } from "../ci-changes.mjs";
 
 test("空改动或未知顶层配置一律 fail-closed 触发全量 CI", () => {
   const all = { browser: true, rust: true, windows_e2e: true, android: true, docs_only: false };
@@ -91,4 +91,25 @@ test("仅改静态检查或打包脚本时只跑始终执行的前端构建和�
     classifyChangedFiles(["scripts/check-file-size.mjs", "scripts/tests/release-gates.test.mjs", "scripts/build-macos-installer.sh"]),
     { browser: false, rust: false, windows_e2e: false, android: false, docs_only: false },
   );
+});
+
+test("仅 Rust 源码改动覆盖反向依赖、跨平台依赖和设备安全回归", () => {
+  const desktop = "apps/desktop/src-tauri/src/lib.rs";
+  const voice = "crates/moss-xiaozhi-display/src/lib.rs";
+  const filter = rustTestFilter([voice, "README.md"]);
+  for (const name of ["moss-xiaozhi-display", "moss-voice-server", "moss-voice-host", "moss-desktop", "laser-device"]) {
+    assert.ok(filter.includes(`package(=${name})`), filter);
+  }
+  assert.ok(!filter.includes("laser-core"));
+  assert.equal(rustTestFilter([desktop]), "package(=laser-device) | package(=moss-desktop)");
+  assert.ok(rustTestFilter([voice, "crates/laser-core/src/font.rs"]).includes("package(=laser-tools)"));
+});
+
+test("手动、未知包、独立工作区、清单或混合改动保持全量", () => {
+  const rust = "crates/laser-api/src/lib.rs";
+  for (const files of [null, [], ["crates/unknown/src/main.rs"], ["apps/moss-voice-local/src/main.rs"],
+    [rust, "Cargo.lock"], [rust, "frontend/src/App.jsx"], [rust, "crates/laser-core/Cargo.toml"],
+    [rust, "scripts/ci-changes.mjs"], [rust, "apps/desktop/src-tauri/build.rs"]]) {
+    assert.equal(rustTestFilter(files), "all()");
+  }
 });

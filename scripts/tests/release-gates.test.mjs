@@ -567,7 +567,7 @@ test("Android 两种构建并行，只有 Debug 上传，发布只读相同的 G
 
 test("CI 完整分片，前端检查与生产构建并行，标签发布只读 Rust 和 Gradle 缓存", () => {
   const ci = readRepo(".github/workflows/ci.yml");
-  assert.ok(ci.includes("group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}"));
+  assert.ok(ci.includes("group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.run_id || 'latest' }}"));
   const build = extractBetweenMarkers(ci, "  frontend-build:", "  frontend-checks:");
   const checks = extractBetweenMarkers(ci, "  frontend-checks:", "  frontend-browser:");
   assert.match(build, /npm run build[\s\S]*name: frontend-dist/);
@@ -825,4 +825,37 @@ test("打包与发版脚本里写死的 Rust 源码路径都存在（模块拆�
   }
   assert.ok(files.length > 10, "应扫描到打包与发版脚本");
   assert.deepEqual(missing, []);
+});
+
+test("两个平台都把 nextest 过滤条件作为单个参数传入归档测试", () => {
+  const ci = readRepo(".github/workflows/ci.yml");
+  assert.equal(ci.split("test-filter: $" + "{{ needs.changes.outputs.rust_filter }}").length - 1, 2);
+  const tests = readRepo(".github/workflows/rust-tests.yml");
+  assert.match(tests, /TEST_FILTER: .*inputs\.test-filter \|\| 'all\(\)'/);
+  assert.match(tests, /-E "\$TEST_FILTER"\s+--partition hash:/);
+});
+
+test("只有私有仓库 main 推送且管理员显式启用时才用专用机", () => {
+  const ci = readRepo(".github/workflows/ci.yml");
+  const restricted = /github\.event\.repository\.private == true && github\.event_name == 'push' &&\s+github\.ref == 'refs\/heads\/main' && vars\.MOSS_SELF_HOSTED_(MACOS|WINDOWS) == '1' &&\s+'\["self-hosted","(macOS|Windows)","(ARM64|X64)","moss-ci"\]' \|\| '\["(macos|windows)-latest"\]'/g;
+  assert.deepEqual([...ci.matchAll(restricted)].map((m) => m.slice(1)), [
+    ["MACOS", "macOS", "ARM64", "macos"], ["WINDOWS", "Windows", "X64", "windows"],
+  ]);
+  assert.equal(ci.match(/moss-target-/g).length, 4);
+  assert.match(ci, /windows-test:[\s\S]*?Windows Defender\s+if: runner.environment == 'github-hosted'/);
+  for (const name of ["release", "release-macos", "warm-release", "rust-tests"]) {
+    assert.doesNotMatch(readRepo(".github/workflows/" + name + ".yml"), /self-hosted/);
+  }
+});
+
+test("预热与正式 macOS 发布共用双架构缓存，不签名、不发布", () => {
+  const warm = readRepo(".github/workflows/warm-release.yml");
+  const release = extractBetweenMarkers(readRepo(".github/workflows/release.yml"), "  macos-build:", "  macos-universal:");
+  for (const line of ["target: [aarch64-apple-darwin, x86_64-apple-darwin]", "prefix-key: v1-rust",
+    "shared-key: macos-release-$" + "{{ matrix.target }}", 'CARGO_INCREMENTAL: "0"', "cargo tauri build --no-bundle"]) {
+    assert.ok(warm.includes(line) && release.includes(line), line);
+  }
+  assert.match(warm, /contents: read[\s\S]*if: github\.ref == 'refs\/heads\/main'/);
+  assert.match(warm, /if: steps.deps.outputs.cache-hit != 'true'[\s\S]*npm --prefix frontend run build/);
+  assert.doesNotMatch(warm, /secrets\.|contents: write|upload-artifact|pull_request|gh release|moss-voice-local/);
 });

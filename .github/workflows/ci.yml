@@ -8,9 +8,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # 手动全量与推送独立排队，避免彼此替换尚未开始的运行。
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  # 仅对 PR 取消旧运行；main/master 推送不中途取消，避免后续纯文档提交叠加路径分流漏测前一次代码提交
+  # push 只看 before..head，必须独立排队。PR 按累计差异检查，可替换同一 PR 的旧运行。
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.run_id || 'latest' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -20,6 +19,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       browser: ${{ steps.filter.outputs.browser }}
+      rust_filter: ${{ steps.filter.outputs.rust_filter }}
       rust: ${{ steps.filter.outputs.rust }}
       windows_e2e: ${{ steps.filter.outputs.windows_e2e }}
       android: ${{ steps.filter.outputs.android }}
@@ -144,6 +144,7 @@ jobs:
     uses: ./.github/workflows/rust-tests.yml
     with:
       platform: macos
+      test-filter: ${{ needs.changes.outputs.rust_filter }}
       shards: '[1, 2, 3]'
 
   windows-workspace:
@@ -152,18 +153,26 @@ jobs:
     uses: ./.github/workflows/rust-tests.yml
     with:
       platform: windows
+      test-filter: ${{ needs.changes.outputs.rust_filter }}
       shards: '[1, 2]'
 
   # 格式、Clippy、文档测试和独立 helper 与测试归档并行，负责写入依赖缓存。
   rust-lint:
     needs: [changes, frontend-build]
     if: needs.changes.outputs.rust == 'true'
-    runs-on: macos-latest
+    permissions:
+      contents: read
+    runs-on: >-
+      ${{ fromJSON(github.event.repository.private == true && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' && vars.MOSS_SELF_HOSTED_MACOS == '1' &&
+          '["self-hosted","macOS","ARM64","moss-ci"]' || '["macos-latest"]') }}
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -180,6 +189,7 @@ jobs:
           name: frontend-dist
           path: frontend/dist
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           prefix-key: v1-rust
           shared-key: macos-test
@@ -199,24 +209,35 @@ jobs:
             rm -rf apps/moss-voice-local/target/*/build/sherpa-onnx-sys-* apps/moss-voice-local/target/*/.fingerprint/sherpa-onnx-sys-*
           fi
       - name: clippy
-        run: |
-          cargo clippy --workspace --all-targets -- -D warnings
-          (cd apps/moss-voice-local && cargo clippy --all-targets -- -D warnings)
-      - name: Run macOS Doctests & Helper Tests
-        run: |
-          node scripts/github-annotations.mjs --rust cargo test --doc --workspace
-          node scripts/github-annotations.mjs --rust --cwd apps/moss-voice-local cargo test
+        env:
+          CARGO_TARGET_DIR: ${{ runner.environment == 'self-hosted' && format('{0}/../moss-target-{1}', github.workspace, github.repository_id) || format('{0}/target', github.workspace) }}
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: macOS Helper Clippy
+        working-directory: apps/moss-voice-local
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Run macOS Doctests
+        env:
+          CARGO_TARGET_DIR: ${{ runner.environment == 'self-hosted' && format('{0}/../moss-target-{1}', github.workspace, github.repository_id) || format('{0}/target', github.workspace) }}
+        run: node scripts/github-annotations.mjs --rust cargo test --doc --workspace
+      - name: Run macOS Helper Tests
+        run: node scripts/github-annotations.mjs --rust --cwd apps/moss-voice-local cargo test
 
   windows-test:
     needs: [changes, frontend-build]
     if: needs.changes.outputs.rust == 'true'
-    runs-on: windows-latest
+    permissions:
+      contents: read
+    runs-on: >-
+      ${{ fromJSON(github.event.repository.private == true && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' && vars.MOSS_SELF_HOSTED_WINDOWS == '1' &&
+          '["self-hosted","Windows","X64","moss-ci"]' || '["windows-latest"]') }}
     timeout-minutes: 35
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
     steps:
       - name: Exclude workspace and Cargo paths from Windows Defender
+        if: runner.environment == 'github-hosted'
         shell: pwsh
         run: |
           try {
@@ -225,6 +246,8 @@ jobs:
             Write-Warning "Skipping Windows Defender exclusion: $_"
           }
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Download frontend dist
         uses: actions/download-artifact@v4
         with:
@@ -235,6 +258,7 @@ jobs:
           targets: x86_64-pc-windows-msvc
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           prefix-key: v1-rust
           shared-key: windows-test
@@ -261,11 +285,15 @@ jobs:
         with:
           node-version: '20'
       - name: Windows Clippy
+        env:
+          CARGO_TARGET_DIR: ${{ runner.environment == 'self-hosted' && format('{0}/../moss-target-{1}', github.workspace, github.repository_id) || format('{0}/target', github.workspace) }}
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Windows Helper Clippy
         working-directory: apps/moss-voice-local
         run: cargo clippy --all-targets -- -D warnings
       - name: Run Workspace Doctests
+        env:
+          CARGO_TARGET_DIR: ${{ runner.environment == 'self-hosted' && format('{0}/../moss-target-{1}', github.workspace, github.repository_id) || format('{0}/target', github.workspace) }}
         run: node scripts/github-annotations.mjs --rust cargo test --doc --workspace
       - name: Run Helper Tests
         run: node scripts/github-annotations.mjs --rust --cwd apps/moss-voice-local cargo test

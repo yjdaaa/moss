@@ -1,0 +1,64 @@
+name: Warm macOS release caches
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/warm-release.yml'
+      - '.github/workflows/release.yml'
+      - 'Cargo.lock'
+      - '**/Cargo.toml'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: warm-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependencies:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        id: deps
+        with:
+          prefix-key: v1-rust
+          shared-key: macos-release-${{ matrix.target }}
+      - uses: actions/setup-node@v4
+        if: steps.deps.outputs.cache-hit != 'true'
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: taiki-e/install-action@v2
+        if: steps.deps.outputs.cache-hit != 'true'
+        with:
+          tool: tauri-cli
+      - name: Compile without packaging or signing
+        if: steps.deps.outputs.cache-hit != 'true'
+        env:
+          TARGET_TRIPLE: ${{ matrix.target }}
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+          cd apps/desktop/src-tauri
+          cargo tauri build --no-bundle --target "$TARGET_TRIPLE" --config '{"build":{"beforeBuildCommand":""}}' --ci
+          test -s "$GITHUB_WORKSPACE/target/$TARGET_TRIPLE/release/moss-desktop"

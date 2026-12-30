@@ -237,11 +237,14 @@
 1. **本地 1 秒打标签脱手（`scripts/release-tag.ps1`）**：
    - 在工作区干净时运行 `powershell -File scripts/release-tag.ps1`（自动将最新 `vX.Y.Z` 补丁号 `+1`，也可显式传 `-Version 0.4.0` 或 `-DryRun` 预览），仅耗时约 1 秒即完成分支与标签推送，无需在本机排队串行编译、无需改 18 个 `Cargo.toml` 版本号使全量缓存失效。
 2. **云端单次前端构建 + 并行编译（`.github/workflows/release.yml`）**：
-   - 手动全量 CI 与推送按事件类型独立排队。CI 的 `frontend-build` 产出共享资源，`frontend-checks` 将静态检查、lint 与脚本单测放在一组，前端单测另分两组并行，三组均须成功。全量运行共 25 项，含 8 个浏览器分片。分片使用自带 Chromium、字体和系统库的 Playwright 官方镜像。升级 Playwright 时同步更新 `ci.yml` 的镜像版本，与 `frontend/package-lock.json` 一致。
+   - 主分支每次推送独立排队，避免待执行的增量检查被替换。PR 按累计差异检查，允许取消旧运行。CI 的 `frontend-build` 产出共享资源，`frontend-checks` 将静态检查、lint 与脚本单测放在一组，前端单测另分两组并行，三组均须成功。全量运行共 25 项，含 8 个浏览器分片。分片使用自带 Chromium、字体和系统库的 Playwright 官方镜像。升级 Playwright 时同步更新 `ci.yml` 的镜像版本，与 `frontend/package-lock.json` 一致。
    - Android Debug 与 Release 冒烟构建在独立运行器上并行，两个任务都必须成功。仅上传 Debug APK，Release 仍检查无签名配置及非空未签名 APK。两者分开缓存 Rust 依赖，Release 与正式发布共用 `android-aarch64`。Gradle 缓存键只取 Gradle 脚本、配置和 wrapper，Rust 版本变化不再重复保存 Gradle 缓存。
    - Windows、macOS 各自调用 `rust-tests.yml`。每个平台只构建一次工作区 nextest 归档，按同轮同平台工件分发给 2 个 Windows、3 个 macOS 哈希分片，工件保留 3 天。运行分片解压到工作区的 `target`，使 macOS 看守集成测试能按编译时记录的路径启动桌面程序。过期后需重新跑含归档的完整流程。Clippy、文档测试和独立 helper 仍与归档并行。模拟双机急停补发和摄像头复用帧预算测试在各自分片内独占 nextest 槽位，保留原时限。
    - main/master 的两端测试归档和 Windows CI Release 构建启用 Cargo 增量编译。仅缓存对应 `target/<profile>/incremental`，按系统、架构、构建类型、rustc、锁文件隔离。同一组 Cargo 清单复用首次保存的增量数据，避免每次改源码或前端产物都写入数 GB 缓存。清单变化可按兼容前缀恢复。每轮仍编译当前提交，由 rustc 判断哪些结果可复用。正式发布不读取该增量缓存，PR 只沿用依赖缓存。
    - 推送和 PR 按修改路径合并检查范围。仅改 `frontend/tests/*.test.mjs` 顶层单测不启动浏览器；仅改 `scripts/ci-changes.mjs` 列出的 Rust 独立测试模块仍跑双桌面测试，省去 Windows 打包回环和 Android 编译。内联测试按产品代码处理，未知路径、无法取差异和手动触发均跑全量，标签发布独立执行。
+   - 仅改根工作区成员的 `src/**/*.rs`（可带文档）时，`ci-changes.mjs` 读取 Cargo 元数据，两个平台都运行改动包、直接及间接依赖它的包，并保留 `laser-device` 测试。清单、构建脚本、其他混合路径或无法解析范围时，已触发的 Rust 分片全跑。工作区归档、Clippy 和文档测试保持完整。
+   - `warm-release.yml` 在 main 的 Cargo 清单、根锁文件、工具链或发布工作流改变时预热 macOS 双架构依赖，亦可在发标签前运行 `gh workflow run warm-release.yml --ref main` 并等待成功。精确命中跳过编译。首次预热消耗两个 macOS 任务，缓存可能被配额淘汰。它不签名、不发布，标签仍从源码构建并执行许可检查。
+   - 自托管默认关闭。当前公开仓库不要注册常驻机。仅限受信私有仓库，限制仓库写权限和工作流来源，不接收不可信 PR。准备独享低权限 Windows x64 或 macOS ARM64 运行器（Git、原生编译工具、Rust 和平台 SDK，Windows 需 Git Bash、PowerShell 7），保留系统默认标签并添加 `moss-ci`。机器在线后按平台设置 Actions 变量 `MOSS_SELF_HOSTED_WINDOWS` 或 `MOSS_SELF_HOSTED_MACOS` 为 `1`。仅 main 推送的 `windows-test` 或 `rust-lint` 可选用，工作区 Clippy 和文档测试复用检出目录旁按仓库 ID 隔离的 `moss-target-*`。每个账号只跑一个运行器，监控磁盘。离线时任务会排队，关闭变量并重新触发即可回到托管机。归档、PR、手动验证和发布始终用 GitHub 托管机。
    - CI 分流与 Release 发布说明保留完整提交和标签历史，使用 `blob:none` 延迟获取旧版本文件内容。
    - 不同 Git 标签不能互读对方的缓存。标签发布恢复主分支可见的 Rust 和 Gradle 缓存，不回写这两类缓存。Windows 轻量包和 Android 沿用 CI 的缓存键，macOS 双架构发布键独立，不能把 macOS 单测命中视为发布命中。已打包的最终产物上传中间工件时关闭二次压缩。
    - `prepare` 先执行 `scripts/voice-helper/check-sidecar-license-gate.mjs --platform macos --require-complete` 核验随源码提交的许可回执，产出 `sidecar_release_ready`，再执行 **1 次** `npm ci && npm run build` 产出共享 `release-frontend-dist`，并从 Git 标签提取语义化版本号注入各端 Tauri overlay（避免重复执行多次 4007 模块 Vite 构建）；

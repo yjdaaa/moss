@@ -2,7 +2,7 @@
 // GitHub Actions CI 路径分流分类器（零外部 Action 依赖，异常或未知变更默认 fail-closed 全跑）。
 import { spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ZERO_SHA_RE = /^0+$/;
@@ -91,6 +91,43 @@ export function classifyChangedFiles(files) {
   };
 }
 
+// 保留完整工作区归档和特性组合，仅缩小 nextest 执行范围。
+export function rustTestFilter(files) {
+  const roots = new Set();
+  for (const file of files ?? []) {
+    if (DOCS_ONLY_RE.test(file)) continue;
+    const match = /^(crates\/[\w-]+|apps\/moss-host|apps\/desktop\/src-tauri)\/src\/.+\.rs$/.exec(file);
+    if (!match) return "all()";
+    roots.add(match[1]);
+  }
+  if (!roots.size) return "all()";
+
+  // --no-deps 仍列出每个成员的直接依赖，包含其他平台、dev 和改名依赖。
+  const metadata = spawnSync("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"], {
+    cwd: fileURLToPath(new URL("../", import.meta.url)), encoding: "utf8", timeout: 15000,
+  });
+  if (metadata.status !== 0) {
+    console.warn("[ci-changes] Cargo metadata unavailable, running all workspace tests");
+    return "all()";
+  }
+  const { packages, workspace_root } = JSON.parse(metadata.stdout);
+  const affected = new Set();
+  for (const pkg of packages) {
+    if (!/^[\w-]+$/.test(pkg.name)) return "all()";
+    const dir = relative(workspace_root, dirname(pkg.manifest_path)).replaceAll("\\", "/");
+    if (roots.delete(dir)) affected.add(pkg.name);
+  }
+  if (roots.size) return "all()";
+  // Set 迭代会访问新加入的成员，走完传递依赖且不会因 dev 依赖环重复处理。
+  for (const name of affected) {
+    for (const pkg of packages) {
+      if (pkg.dependencies.some((dep) => dep.path && dep.name === name)) affected.add(pkg.name);
+    }
+  }
+  affected.add("laser-device");
+  return [...affected].sort().map((name) => "package(=" + name + ")").join(" | ");
+}
+
 function collectChangedFiles(env = process.env) {
   if (env.GITHUB_EVENT_NAME === "workflow_dispatch") return null;
   const isPr = env.GITHUB_EVENT_NAME === "pull_request";
@@ -110,6 +147,7 @@ function collectChangedFiles(env = process.env) {
 function main() {
   const files = collectChangedFiles(process.env);
   const result = files === null ? { ...ALL_TRUE } : classifyChangedFiles(files);
+  result.rust_filter = result.rust ? rustTestFilter(files) : "all()";
   console.log(
     `[ci-changes] event=${process.env.GITHUB_EVENT_NAME || "local"} files=${files === null ? "<fallback-all>" : files.length} -> ${JSON.stringify(result)}`,
   );

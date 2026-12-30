@@ -6,6 +6,9 @@ on:
       platform:
         required: true
         type: string
+      test-filter:
+        type: string
+        default: 'all()'
       shards:
         required: true
         type: string
@@ -89,10 +92,14 @@ jobs:
       # macOS 看守集成测试通过编译时的 CARGO_BIN_EXE_moss-desktop 启动真实二进制。
       # 还原到与构建机相同的工作区路径，保留 nextest 对已存在 target 的拒绝覆盖保护。
       - name: Run archived workspace tests
+        shell: bash
+        env:
+          TEST_FILTER: ${{ inputs.test-filter || 'all()' }}
         run: >-
           node scripts/github-annotations.mjs --rust cargo nextest run
           --archive-file "${{ runner.temp }}/tests.tar.zst"
           --extract-to "${{ github.workspace }}"
           --workspace-remap "${{ github.workspace }}"
+          -E "$TEST_FILTER"
           --partition hash:${{ matrix.shard }}/${{ strategy.job-total }}
           --no-fail-fast --status-level=fail --final-status-level=slow
