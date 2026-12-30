@@ -48,14 +48,6 @@ export function requiresMovedMaterialAcknowledgement(state) {
 }
 
 /**
- * Whether the user may submit confirm_send for the current fingerprint.
- */
-export function canSubmitConfirmSend(state) {
-  if (!requiresMovedMaterialAcknowledgement(state)) return true;
-  return Boolean(state?.movedMaterialAcknowledged);
-}
-
-/**
  * Nested send acceptance: outer success alone is not enough.
  * Require send_result.success === true and workflow status sending|completed.
  */

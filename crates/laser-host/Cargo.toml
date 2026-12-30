@@ -7,7 +7,6 @@ license.workspace = true
 
 [dependencies]
 laser-contracts = { path = "../laser-contracts" }
-laser-core = { path = "../laser-core" }
 laser-runtime = { path = "../laser-runtime" }
 laser-device = { path = "../laser-device" }
 laser-api = { path = "../laser-api" }

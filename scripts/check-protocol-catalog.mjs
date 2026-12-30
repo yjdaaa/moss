@@ -56,22 +56,6 @@ export const HISTORICAL_VENDOR_HOST_ALLOWLIST = Object.freeze({
     hosts: Object.freeze(["api.typesafe.ai"]),
     reason: "前端协议族元数据 typesafe 默认基础地址兜底",
   }),
-  // 画板供应商账本面板中 TypeSafe 源站校验提示与说明文案
-  "frontend/src/components/draw/AiProviderRegistryPanel.jsx": Object.freeze({
-    hosts: Object.freeze(["api.typesafe.ai"]),
-    reason: "画板账本面板 TypeSafe 源站提示文案",
-  }),
-  // 预设匹配与纯对话网关识别
-  "frontend/src/voiceState/sections.js": Object.freeze({
-    hosts: Object.freeze([
-      "api.deepseek.com",
-      "api.groq.com",
-      "api.moonshot.ai",
-      "api.moonshot.cn",
-      "open.bigmodel.cn",
-    ]),
-    reason: "语音预设匹配与纯对话网关识别",
-  }),
 });
 
 export const RUST_PROTOCOL_TO_WIRE = Object.freeze({

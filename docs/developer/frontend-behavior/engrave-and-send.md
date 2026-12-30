@@ -108,7 +108,7 @@
   - 状态行 `#settings-process-trace-status` 写“已记录 N 天，共 X MB / 目前没有记录”与保留规则（永久时“不按天数删除，不限大小”，选了天数时“只保留最近 N 天，不限大小”），并显示本机目录；“清空过程记录” `#settings-process-trace-clear` 没有记录时禁用，点了再确认（`danger`）后 `action:"clear"`。
   - 浏览器用例在 `tests/app-update.browser.mjs`。
 - 完整过程记录的保存位置（2026-11-23 r62）：桌面版显示实际保存路径和“选择文件夹…” / “恢复默认” / “打开文件夹”，沿用系统文件夹选择框，不提供手输路径；普通浏览器与手机不提供这些目录操作。选择后使用 `moss-process-trace` 专用子目录，取消不改设置，恢复默认只改后续保存位置。目录操作后、设置页重新获得焦点时刷新状态；不可用时显示记录暂停及原因，恢复后继续，缺失期间不补写。旧记录留原位置、需自行清理，清空确认只针对当前文件夹的 MOSS 记录。
-- 视觉基线：`tests/visual-baseline/` 保存三个页面桌面与移动视口截图，用于人工核对布局，不做像素比对。
+- 视觉基线：`frontend/tests/visual-baseline/` 保存各页面桌面与窄屏视口参考截图，用于人工核对布局，不做像素比对。
 - **空跑断点、外框切不透反馈与两点对位同步（2026-12-13，r112 第一档）**：
   - ① `estopResumeState.js`（`sendProgressFromResult`、`canResumeJob`、`getDryRunResumeBlockedMessage`）同步消费后端 `send_result.dry_run` / `resume_blocked_code` / `resume_blocked_reason` 与系统 `dryRunStatus.enabled`，空跑断点在关闭空跑或到期后在创作会话与画板均隐藏续雕入口并就地显示「这个断点是空跑时记的，请从头重新发送」（`[data-testid="make-hint"]` / `#draw-dry-run-resume-notice`），进度条状态随 `canResume` 区分「已暂停取消（可续雕）」与「已取消（不可续雕）」；
   - ② `FeedbackPanel.jsx` 对 `target_stage === "border_cut"` 标注外框切割并在采用确认框写明内文雕刻不变，`workbenchFeedbackInputs` 不再反向打开左侧内文自定义参数；
@@ -160,7 +160,7 @@
 - `app/SendOverlay.jsx` 通过 `ui/Sheet` 挂载。跟踪期间点「收起」只隐藏界面，顶栏能重新打开。任务详情与发送进度可互切，存在两条跟踪记录时可切换发送。终态支持 Esc 关闭。急停按钮保留发送跟踪的回调，由 `DialogEstop` 对齐顶栏原位。
 - 任务面板（2026-12-27，融合技术书 r151）。`AppShell` 只保留一份 `useActiveJobs`。`app/JobProgressDock.jsx` 管理展示与入口（通过 `Sheet` 的 `originSelector="#nav-hardware-status"` 从顶栏状态胶囊原地展开/缩回，手机横屏与减少动态效果直达，仅加外观不改逻辑与确认），`features/run/RunJob.jsx` 逐条展示，`tests/run-panel.browser.mjs`、`tests/run-capsule.browser.mjs` 用模拟接口验证。
   - **不管谁发起的雕刻**（做作品弹层、画板、内置语音、官方接入点）都能在任何页面看到进度，解决语音发起的任务原先只有顶栏急停知道、看不到进度与内容的问题。
-  - 数据只读 `GET /api/jobs/stop-targets`（后端已补 `workflow_id` / `phase` / `lines_sent` / `total_lines` / `elapsed_ms` / `mode`），运行中每 1 秒轮询一次，纯逻辑在 `jobProgressState.js`（`jobView` / `jobsView` / `jobPercent` / `jobRemainingText` / `jobPhaseText` / `dockPillText`，单元测试 `tests/jobProgressState.test.mjs`，浏览器测试 `tests/job-dock.browser.mjs`）。
+  - 数据只读 `GET /api/jobs/stop-targets`（后端已补 `workflow_id` / `phase` / `lines_sent` / `total_lines` / `elapsed_ms` / `mode`），运行中每 1 秒轮询一次，纯逻辑在 `jobProgressState.js`（`jobView` / `jobsView` / `jobPercent` / `jobRemainingText` / `jobPhaseText`，单元测试 `tests/jobProgressState.test.mjs`，浏览器测试 `tests/job-dock.browser.mjs`）。
   - 显示百分比、已发/总行数、用时、按比例外推的剩余时间（样本不足显示剩余时间未知）、设备与模式、任务标识；百分比与剩余时间经 `ui/RollingNumber.jsx` 只对变化数字位用伪元素滚动（百分比往上、剩余时间往下，真实文字保留给读屏与测试读取），位数变化、总行数未知、轮询失败或状态为 `unknown` 时直接换字且清空旧基线，明确显示“进度未知”，**不把旧百分比当成还在跑或滚出假进度**。仅当后端报告未知状态且允许当前会话确认时提供「已确认停稳」按钮（调用 `POST /api/jobs/acknowledge-stop` 清除已现场核实的待确认停止记录）；轮询失败显示“读取任务进度失败，进度可能已过期”。
   - 动作分两个通道，都复用既有接口：`#job-progress-cancel-{i}` 走 `POST /api/workflow {action:"cancel", workflow_id}`（「停下来」先确认，只取消所选任务。提醒不要移动材料，能否续刻以后端记录为准），`#job-progress-estop-{i}` 走 `POST /api/safe-action {action:"emergency_stop", confirmed:true, job_id}`（实时 0x18，危险确认，并注明请求成功不等于物理停机；急停按钮与胶囊急停不受 `busy` 禁用，取消 / 确认停稳请求挂起时仍可立即发出，2026-11-05）；
   - 缺少 `workflow_id` 时按钮说明只能急停，绝不猜任务。

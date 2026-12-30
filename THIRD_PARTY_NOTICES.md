@@ -12,7 +12,7 @@ MOSS 内置语音服务（见 `docs/integration/moss-native-voice-spec.md`）借
 
 ## 随包前端字体（UI-03）
 
-Geist 与 Geist Mono 来自官方 [vercel/geist-font](https://github.com/vercel/geist-font)，固定提交 `10dc7658f13c38a474cde201bb09a4617267545b`。Copyright 2024 The Geist Project Authors；SIL Open Font License 1.1。未修改的 WOFF2、完整 `OFL.txt` 与来源/哈希说明位于 `frontend/public/fonts/`，随前端构建进入 Windows、Android 与 HTTP 宿主资源。字体不从外部 CDN 加载，中文仍回退到系统字体。
+Geist Mono 来自官方 [vercel/geist-font](https://github.com/vercel/geist-font)，固定提交 `10dc7658f13c38a474cde201bb09a4617267545b`。Copyright 2024 The Geist Project Authors；SIL Open Font License 1.1。未修改的 WOFF2、完整 `OFL.txt` 与来源/哈希说明位于 `frontend/public/fonts/`，随前端构建进入 Windows、Android 与 HTTP 宿主资源。字体不从外部 CDN 加载，正文与中文使用系统字体。
 
 ## 界面里的材料底图与首页插图
 

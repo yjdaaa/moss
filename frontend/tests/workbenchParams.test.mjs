@@ -7,7 +7,6 @@ import {
   checkDerivedWorkbenchAdoption,
   DEFAULT_IMAGE_EXTRAS,
   IMAGE_MODE_OPTIONS,
-  imageAdvancedSummary,
   imageModeFields,
   midtoneLabel,
   imageParamsPayload,
@@ -24,7 +23,6 @@ import {
   workbenchFeedbackInputs,
   workbenchInputSignature,
   workbenchResumeSendPrompt,
-  workbenchStatusLabel,
 } from "../src/shared/engrave/workbenchParams.js";
 import { getCurrentDialog, resetDialogs, resolveDialog, showPrompt, subscribe } from "../src/ui/appDialog.js";
 import { readFileSync } from "node:fs";
@@ -294,13 +292,6 @@ test("开刻二次确认与相同刀路 SHA-256 重发防烧穿提醒、状态�
   assert.equal(repeat.danger, true);
   assert.match(repeat.title, /相同刀路/);
   assert.match(repeat.message, /挪动材料/);
-
-  assert.equal(workbenchStatusLabel("pending", undefined, false), "等待计算轨迹");
-  assert.equal(workbenchStatusLabel("pending", undefined, true), "就绪 · 等待开刻");
-  assert.equal(workbenchStatusLabel("running", "streaming", true), "正在雕刻下发");
-  assert.equal(workbenchStatusLabel("running", "awaiting_completion", true), "等待机器执行完成");
-  assert.equal(workbenchStatusLabel("completed", "completed", true), "雕刻已完成");
-  assert.equal(workbenchStatusLabel("cancelled", undefined, true), "已暂停取消（可续雕）");
 });
 
 test("断点续雕二次确认文案、异步 showPrompt 输入弹窗与前端安全门禁守卫", async () => {
@@ -753,8 +744,6 @@ test("中间调（r107）：为 1 不提交，越界报错，摘要与回填一�
   assert.equal(midtoneLabel(""), "1.00 · 不调整");
   assert.equal(midtoneLabel("1.3"), "1.30 · 更深");
   assert.equal(midtoneLabel("0.8"), "0.80 · 更浅");
-  assert.doesNotMatch(imageAdvancedSummary("jarvis", DEFAULT_IMAGE_EXTRAS), /中间调/);
-  assert.match(imageAdvancedSummary("jarvis", { ...DEFAULT_IMAGE_EXTRAS, midtoneGamma: "0.8" }), /中间调更浅 0\.80/);
 });
 
 test("中间调与推荐查询（r111）：没动过滑块不提交、按机器值显示与签名；动过（含拖回 1）显式提交", () => {
@@ -798,10 +787,6 @@ test("中间调与推荐查询（r111）：没动过滑块不提交、按机器�
   assert.equal(untouchedMachine.shouldSubmit, false);
   assert.equal(untouchedMachine.submitValue, null);
   assert.equal(midtoneLabel("", { midtoneTouched: false, machineMidtoneGamma: 1.35 }), "1.35 · 更深 · 这台机器实测");
-  assert.match(
-    imageAdvancedSummary("jarvis", DEFAULT_IMAGE_EXTRAS, { midtoneTouched: false, machineMidtoneGamma: 1.35 }),
-    /中间调更深 1\.35（这台机器实测）/,
-  );
   assert.deepEqual(
     imageParamsPayload({ imageMode: "jarvis", extras: DEFAULT_IMAGE_EXTRAS, midtoneTouched: false }),
     { image_mode: "jarvis" },

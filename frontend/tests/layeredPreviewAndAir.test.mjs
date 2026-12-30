@@ -16,7 +16,6 @@ import { resolveApprovalWarnings, workflowDetails } from "../src/shared/job/appr
 import { aiPreviewNotes } from "../src/shared/job/aiPreviewState.js";
 import {
   acknowledgeAirOffPayload,
-  dockPillText,
   jobsView,
   manualAirOffAlertsView,
 } from "../src/shared/job/jobProgressState.js";
@@ -235,7 +234,6 @@ test("手动关气泵提示：出现为黄色粘性需处理提示、超时与�
     can_acknowledge_stop: true,
   });
   assert.equal(afterFraming.length, 1);
-  assert.equal(dockPillText([], afterFraming), "请手动关气泵");
 
   // 全局醒目提示栈：黄色粘性（ACTION）、requireAck=true、超时与 dismissAlert 都不消失
   let memory = emptyMemory();

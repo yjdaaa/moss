@@ -6,24 +6,18 @@ import { ssrLoadModule } from "./_viteSsr.mjs";
 import {
   WIZARD_STEPS,
   buildPatternPreviewPayload,
-  currentWizardStep,
   kerfFromMeasurement,
   markWizardStep,
   mergeScanOffsetTable,
   normalizeWizardState,
   overscanSuggestion,
   patternSaveTarget,
-  readWizardFold,
   readWizardState,
-  resolveOpenWizardStep,
-  resolveWizardExpanded,
   scanOffsetRowsFromMeasurements,
   stepRecord,
   timeCalibrationSummary,
-  toggleWizardStep,
   wizardMaterialKey,
   wizardProgress,
-  writeWizardFold,
   writeWizardState,
 } from "../src/features/materials/calibrationWizard.js";
 import { wizardPatternLine } from "../src/features/materials/materialLabState.js";
@@ -41,14 +35,11 @@ test("标定向导：六步按顺序，材料步骤按材料|厚度分开，机�
   const basswood = wizardMaterialKey("椴木", "3");
   const acrylic = wizardMaterialKey("亚克力", "3");
   let state = normalizeWizardState(null);
-  assert.equal(currentWizardStep(state, basswood), "interval");
 
   state = markWizardStep(state, "interval", "done", { materialKey: basswood, note: "线距 0.1 mm", at: 1 });
   state = markWizardStep(state, "matrix", "skipped", { materialKey: basswood, at: 2 });
-  assert.equal(currentWizardStep(state, basswood), "scan_offset");
   assert.equal(stepRecord(state, "interval", basswood).note, "线距 0.1 mm");
-  // 别的材料从头开始
-  assert.equal(currentWizardStep(state, acrylic), "interval");
+  assert.equal(stepRecord(state, "interval", acrylic), null);
 
   state = markWizardStep(state, "scan_offset", "done", { materialKey: basswood, at: 3 });
   // 机器步骤对所有材料生效
@@ -57,7 +48,7 @@ test("标定向导：六步按顺序，材料步骤按材料|厚度分开，机�
 
   // 重做：清除记录
   state = markWizardStep(state, "matrix", null, { materialKey: basswood });
-  assert.equal(currentWizardStep(state, basswood), "matrix");
+  assert.equal(stepRecord(state, "matrix", basswood), null);
   // 未知步骤与坏数据不影响状态
   assert.deepEqual(markWizardStep(state, "laser_on", "done"), normalizeWizardState(state));
   const dirty = normalizeWizardState({ machine: { time: { status: "maybe" } }, materials: { x: { kerf: { status: "done", note: 5 } } } });
@@ -186,52 +177,4 @@ test("向导结果写回测试参数所在的材料库条目（r43）", () => {
   // 旧记录没有来源字段：按请求厚度
   assert.deepEqual(patternSaveTarget({ thickness_mm: 5 }, "5").request, { thickness_mm: 5 });
   assert.deepEqual(patternSaveTarget(null, "4").request, { thickness_mm: 4 });
-});
-
-test("标定向导每一步都能单独收起：当前步骤收起后不会被自动重新展开", () => {
-  // 没点过：跟随当前步骤；全部处理过时落到工时校准
-  assert.equal(resolveOpenWizardStep(undefined, "matrix"), "matrix");
-  assert.equal(resolveOpenWizardStep(undefined, null), "time");
-  // 点当前步骤的标题 → 收起，且不再回落到当前步骤
-  const collapsed = toggleWizardStep("matrix", "matrix");
-  assert.equal(collapsed, "");
-  assert.equal(resolveOpenWizardStep(collapsed, "matrix"), null);
-  // 收起后再点 → 展开；点别的步骤 → 换成那一步
-  assert.equal(resolveOpenWizardStep(toggleWizardStep(null, "matrix"), "matrix"), "matrix");
-  assert.equal(resolveOpenWizardStep(toggleWizardStep("matrix", "kerf"), "matrix"), "kerf");
-  // 别的步骤也能收起
-  assert.equal(resolveOpenWizardStep(toggleWizardStep("kerf", "kerf"), "matrix"), null);
-});
-
-test("标定向导整体收起记忆：六步全完成或点稍后后默认收起，存储异常安全回退", () => {
-  const key = wizardMaterialKey("椴木", "3");
-  const storage = memoryStorage();
-  let state = normalizeWizardState(null);
-
-  assert.equal(readWizardFold(storage), null);
-  assert.equal(resolveWizardExpanded(state, key, storage), true, "初始有未完成步骤时默认展开");
-
-  writeWizardFold(false, storage);
-  assert.equal(readWizardFold(storage), "closed");
-  assert.equal(resolveWizardExpanded(state, key, storage), false, "用户点稍后收起后默认保持收起");
-
-  writeWizardFold(true, storage);
-  assert.equal(resolveWizardExpanded(state, key, storage), true, "用户手动展开后记住展开");
-
-  for (const step of WIZARD_STEPS) {
-    state = markWizardStep(state, step.id, "done", { materialKey: key });
-  }
-  assert.equal(resolveWizardExpanded(state, key, storage), false, "六步全部完成后默认收起");
-
-  const brokenStorage = {
-    getItem() {
-      throw new Error("QuotaExceeded");
-    },
-    setItem() {
-      throw new Error("QuotaExceeded");
-    },
-  };
-  assert.doesNotThrow(() => writeWizardFold(false, brokenStorage));
-  assert.equal(readWizardFold(brokenStorage), null);
-  assert.equal(resolveWizardExpanded(normalizeWizardState(null), key, brokenStorage), true);
 });

@@ -220,35 +220,6 @@ export function writeSchemeLatency(schemeKey, firstAudioMs, storage = globalThis
   return persistLatencyMap(next, storage);
 }
 
-export function writeSchemeRealSample(schemeKey, voiceToVoiceMs, storage = globalThis.localStorage, opts = {}) {
-  const rawPrev = opts.prevMap && typeof opts.prevMap === "object" ? opts.prevMap : readSchemeLatencies(storage);
-  if (!isComboStructuredKey(schemeKey) || !isFiniteNonNeg(voiceToVoiceMs)) return rawPrev;
-  const turnKey = opts.turnKey ? String(opts.turnKey) : "";
-  const rawExisting = normalizeRecord(rawPrev[schemeKey]);
-  if (turnKey && rawExisting?.seenTurns.includes(turnKey)) return rawPrev;
-  const prev = stripLegacyBareKeys(rawPrev);
-  const existing = rawExisting || {
-    realSamplesMs: [],
-    realUpdatedAtMs: null,
-    estimateMs: null,
-    estimateUpdatedAtMs: null,
-    seenTurns: [],
-  };
-  const realSamplesMs = [...existing.realSamplesMs, Math.round(voiceToVoiceMs)].slice(-SCHEME_REAL_WINDOW);
-  const seenTurns = turnKey ? [...existing.seenTurns, turnKey].slice(-MAX_SEEN_TURNS) : existing.seenTurns;
-  const rawAt = isFiniteNonNeg(opts.atMs) ? Math.round(opts.atMs) : Date.now();
-  const next = {
-    ...prev,
-    [schemeKey]: {
-      ...existing,
-      realSamplesMs,
-      realUpdatedAtMs: Math.max(existing.realUpdatedAtMs || 0, rawAt),
-      seenTurns,
-    },
-  };
-  return persistLatencyMap(next, storage);
-}
-
 function parseTimingComboKey(item) {
   if (!item || item.simulated) return null;
   const ms = item.voice_to_voice_ms;
@@ -285,42 +256,6 @@ function parseTimingComboKey(item) {
     atMs: isFiniteNonNeg(item.at_ms) ? Math.round(item.at_ms) : 0,
     turnKey: `${item.session_id || ""}:${item.turn ?? ""}:${item.at_ms ?? ""}`,
   };
-}
-
-/**
- * 将 `status.timings` 中新增的真机有效对话轮次同步进前端本地记录表（无变化时原样返回原引用，避免重渲染）。
- */
-export function syncSchemeLatenciesFromStatus(prevMap, status, storage = globalThis.localStorage) {
-  const current = prevMap && typeof prevMap === "object" ? prevMap : {};
-  const timings = Array.isArray(status?.timings) ? status.timings : [];
-  if (timings.length === 0) return current;
-  const validBaseSet = new Set(VOICE_SCHEME_CARDS.map((s) => schemeBaseComboKey(s)));
-  // timings 在后端按新 → 旧排列：每组 fullKey 仅取最新前 SCHEME_REAL_WINDOW 条，再按旧 → 新写入
-  const newestPerKey = new Map();
-  for (let i = 0; i < timings.length; i += 1) {
-    const parsed = parseTimingComboKey(timings[i]);
-    if (!parsed || !validBaseSet.has(parsed.base)) continue;
-    let bucket = newestPerKey.get(parsed.fullKey);
-    if (!bucket) {
-      bucket = [];
-      newestPerKey.set(parsed.fullKey, bucket);
-    }
-    if (bucket.length < SCHEME_REAL_WINDOW) {
-      bucket.push(parsed);
-    }
-  }
-  let next = current;
-  for (const [fullKey, newestFirst] of newestPerKey.entries()) {
-    for (let i = newestFirst.length - 1; i >= 0; i -= 1) {
-      const parsed = newestFirst[i];
-      next = writeSchemeRealSample(fullKey, parsed.ms, storage, {
-        prevMap: next,
-        turnKey: parsed.turnKey,
-        atMs: parsed.atMs || Date.now(),
-      });
-    }
-  }
-  return next;
 }
 
 function resolveSchemeLatencyRecord(scheme, status, localMap) {
@@ -488,11 +423,6 @@ export function comboLatencyView(recordOrEstimateMs) {
     mixPillText: "",
     hintText: "点「测一下」先估算，套用后跟小智真机对话自动记录真实耗时",
   };
-}
-
-/** 方案卡片耗时文案（复用 `comboLatencyView`）。 */
-export function schemeMeasuredText(recordOrEstimateMs) {
-  return comboLatencyView(recordOrEstimateMs).cardText;
 }
 
 /**

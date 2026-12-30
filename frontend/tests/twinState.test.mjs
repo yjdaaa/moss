@@ -18,10 +18,8 @@ import {
   NONLINEAR_SPEED_MAP_WARNING,
   canResetTwinToDemo,
   YISU_V1_PROFILE,
-  normalizeWorkspaceLimits,
   buildTwinConnectionPayload,
   TWIN_MATERIAL_STORAGE_KEY,
-  loadTwinMaterialConfig,
   saveTwinMaterialConfig,
 } from "../src/features/twin/twinState.js";
 
@@ -241,24 +239,6 @@ test("resolveMachineWorkspace 与 resolveTwinHeadPose 正确处理翼宿 V1.0 �
   assert.equal(fromJobOnly.sourceLabel, "加工下发实时同步");
 });
 
-test("数字孪生：实机行程上限支持 200/300/400mm 至 2000mm，默认值保持 100×100×20mm", () => {
-  const defaults = normalizeWorkspaceLimits({});
-  assert.equal(defaults.x_travel_mm, 100);
-  assert.equal(defaults.y_travel_mm, 100);
-  assert.equal(defaults.z_travel_mm, 20);
-
-  const grbl400 = normalizeWorkspaceLimits({ x_travel_mm: 400, y_travel_mm: 300, z_travel_mm: 80, from_hardware: true });
-  assert.equal(grbl400.x_travel_mm, 400);
-  assert.equal(grbl400.y_travel_mm, 300);
-  assert.equal(grbl400.z_travel_mm, 80);
-  assert.equal(grbl400.from_hardware, true);
-
-  const upperClamped = normalizeWorkspaceLimits({ x_travel_mm: 5000, y_travel_mm: 3000, z_travel_mm: 999 });
-  assert.equal(upperClamped.x_travel_mm, 2000);
-  assert.equal(upperClamped.y_travel_mm, 2000);
-  assert.equal(upperClamped.z_travel_mm, 500);
-});
-
 test("数字孪生：连接参数按模式隔离，页面内急停在非运行态不误带已完成 workflow job_id", () => {
   const serialConn = buildTwinConnectionPayload({
     mode: "serial",
@@ -443,9 +423,8 @@ test("数字孪生运行态禁止切回演示刀路，且更新行程不在 setM
     setItem: (k, v) => backing.set(k, String(v)),
     removeItem: (k) => backing.delete(k),
   };
-  fakeStorage.setItem(
-    TWIN_MATERIAL_STORAGE_KEY,
-    JSON.stringify({
+  const saved = saveTwinMaterialConfig(
+    {
       autoSize: false,
       widthMm: 90,
       heightMm: 70,
@@ -455,25 +434,18 @@ test("数字孪生运行态禁止切回演示刀路，且更新行程不在 setM
       textOffsetX: 25,
       textOffsetY: 18,
       contentOffsetX: 10,
-    }),
+    },
+    { widthMm: 95, textOffsetX: 30, textOffsetY: 20 },
+    fakeStorage,
   );
-  const loaded = loadTwinMaterialConfig(fakeStorage);
-  assert.equal(loaded.textOffsetX, 0);
-  assert.equal(loaded.textOffsetY, 0);
-  assert.equal(loaded.widthMm, 90);
-  assert.equal(loaded.offsetX, 5);
-  const cleanedRaw = JSON.parse(fakeStorage.getItem(TWIN_MATERIAL_STORAGE_KEY));
-  assert.equal("textOffsetX" in cleanedRaw, false, "读取旧配置后应清理本地存储中的 textOffsetX");
-  assert.equal("textOffsetY" in cleanedRaw, false, "读取旧配置后应清理本地存储中的 textOffsetY");
-  assert.equal("contentOffsetX" in cleanedRaw, false);
-
-  const saved = saveTwinMaterialConfig(loaded, { widthMm: 95, textOffsetX: 30, textOffsetY: 20 }, fakeStorage);
   assert.equal(saved.widthMm, 95);
+  assert.equal(saved.offsetX, 5);
   assert.equal(saved.textOffsetX, 0);
   assert.equal(saved.textOffsetY, 0);
   const savedRaw = JSON.parse(fakeStorage.getItem(TWIN_MATERIAL_STORAGE_KEY));
   assert.equal("textOffsetX" in savedRaw, false);
   assert.equal("textOffsetY" in savedRaw, false);
+  assert.equal("contentOffsetX" in savedRaw, false);
 
   assert.doesNotMatch(twinSource, /\bnextTX\b|\bnextTY\b|\btextOffsetX\b|\btextOffsetY\b/, "DeviceTwin 不再读写材料内偏移");
 });

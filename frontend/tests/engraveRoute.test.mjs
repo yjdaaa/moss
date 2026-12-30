@@ -10,10 +10,8 @@ import {
   ENGRAVE_ROUTE_READONLY_HINT,
   effectiveTextStyle,
   engraveRouteFromResponse,
-  engraveRouteHint,
   engraveRouteSaveOutcome,
   normalizeEngraveRoute,
-  textStyleAvailable,
 } from "../src/shared/engrave/engraveRoute.js";
 import { DEFAULT_FILL_SETTINGS } from "../src/shared/materials/fillOptions.js";
 import { workbenchInputSignature } from "../src/shared/engrave/workbenchParams.js";
@@ -26,8 +24,6 @@ test("雕刻路线：默认矢量，响应解析失败时返回 null 保留原�
   assert.equal(normalizeEngraveRoute("image"), "image");
   assert.equal(normalizeEngraveRoute("raster"), "vector");
   assert.equal(normalizeEngraveRoute(undefined), "vector");
-  assert.match(engraveRouteHint("vector"), /矢量规划路线/);
-  assert.match(engraveRouteHint("image"), /逐行扫描/);
 
   assert.equal(engraveRouteFromResponse({ ok: true, data: { success: true, result: { route: "image" } } }), "image");
   assert.equal(engraveRouteFromResponse({ ok: true, data: { success: true, result: { route: "bogus" } } }), null);
@@ -51,18 +47,11 @@ test("雕刻路线保存：成功按后端回显；局域网 403 与其他失败
 
 test("转图片时文字刻法只有实心：描边 / 排线 / 外框切割都不列出、按实心（r46 只显示能用的）", () => {
   for (const style of ["outline", "fill", "hatch", "cut"]) {
-    assert.equal(textStyleAvailable(style, "vector"), true);
     assert.equal(effectiveTextStyle(style, "vector"), style);
   }
-  assert.equal(textStyleAvailable("outline", "image"), false);
-  assert.equal(textStyleAvailable("hatch", "image"), false);
-  assert.equal(textStyleAvailable("fill", "image"), true);
-  assert.equal(textStyleAvailable("cut", "image"), false);
   assert.equal(effectiveTextStyle("outline", "image"), "fill");
   assert.equal(effectiveTextStyle("hatch", "image"), "fill");
   assert.equal(effectiveTextStyle("cut", "image"), "fill");
-  assert.equal(textStyleAvailable("cut", "vector", { surfaceOnly: true }), false);
-  assert.equal(textStyleAvailable("fill", "vector", { surfaceOnly: true }), true);
   assert.equal(effectiveTextStyle("cut", "vector", { surfaceOnly: true }), "outline");
   assert.equal(effectiveTextStyle("fill", "vector", { surfaceOnly: true }), "fill");
 });

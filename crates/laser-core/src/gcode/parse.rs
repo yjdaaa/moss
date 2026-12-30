@@ -338,7 +338,7 @@ pub fn gcode_comment_text(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) fn words(line: &str) -> Vec<(char, f64)> {
     let mut out = Vec::new();
     for_each_word(line, |letter, value| out.push((letter as char, value)));

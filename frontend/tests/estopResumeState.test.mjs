@@ -5,7 +5,6 @@ import {
   getDryRunResumeBlockedMessage,
   getResumeStartLine,
   formatResumeActionLabel,
-  formatResumePrompt,
   sendProgressFromResult,
 } from "../src/shared/job/estopResumeState.js";
 
@@ -26,9 +25,6 @@ test("急停断点续雕: 仅在 cancelled 且设备确认 Hold Ln 边界时允�
   assert.equal(
     formatResumeActionLabel(progress),
     "从第 421 行继续加工 (断点续雕)",
-  );
-  assert.ok(
-    formatResumePrompt(progress).includes("从第 421 行断点继续下发剩余 780 行代码"),
   );
 });
 

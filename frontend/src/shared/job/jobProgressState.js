@@ -174,15 +174,6 @@ export function manualAirOffAlertsView(payload) {
   return [...byKey.values()].sort((a, b) => a.jobId.localeCompare(b.jobId));
 }
 
-/** 胶囊文案：单任务显示百分比，多任务显示数量；仅剩手动关气泵提醒时显示“请手动关气泵”。 */
-export function dockPillText(views, airAlerts = []) {
-  const list = Array.isArray(views) ? views : [];
-  const alerts = Array.isArray(airAlerts) ? airAlerts : [];
-  if (list.length === 0) return alerts.length > 0 ? "请手动关气泵" : "";
-  if (list.length > 1) return `${list.length} 个任务`;
-  return list[0].unknown ? "进行中" : list[0].percentText;
-}
-
 /** 温和取消：走既有 `/api/workflow` cancel，记录断点，可续雕。 */
 export function cancelPayload(view) {
   return { action: "cancel", workflow_id: view?.workflowId || "" };

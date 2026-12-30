@@ -248,17 +248,13 @@ def create_moss_icon(size=1024):
 def export_all_icons(canvas, output_dir):
     os.makedirs(output_dir, exist_ok=True)
 
-    # 1. 保存 1024x1024 高清原图 PNG
-    png_1024_path = os.path.join(output_dir, "icon-1024.png")
-    canvas.save(png_1024_path, "PNG")
-
-    # 2. 保存 512x512 PNG (Tauri 默认 icon.png 标准)
+    # 1. 保存 512x512 PNG (Tauri 默认 icon.png 标准)
     icon_png_path = os.path.join(output_dir, "icon.png")
     im_512 = canvas.resize((512, 512), Image.Resampling.LANCZOS)
     im_512.save(icon_png_path, "PNG")
     print(f"Saved: {icon_png_path} (512x512)")
 
-    # 3. 生成符合 Windows 标准的全套多分辨率 ICO 文件
+    # 2. 生成符合 Windows 标准的全套多分辨率 ICO 文件
     # 包含: 256, 128, 64, 48, 32, 24, 16
     ico_sizes = [256, 128, 64, 48, 32, 24, 16]
     ico_images = [canvas.resize((s, s), Image.Resampling.LANCZOS) for s in ico_sizes]
@@ -272,7 +268,7 @@ def export_all_icons(canvas, output_dir):
     )
     print(f"Saved: {icon_ico_path} with sizes: {ico_sizes}")
 
-    # 4. 保存 macOS ICNS 文件（Pillow 支持 ICNS，或可用 cargo tauri icon 生成）
+    # 3. 保存 macOS ICNS 文件（Pillow 支持 ICNS，或可用 cargo tauri icon 生成）
     icon_icns_path = os.path.join(output_dir, "icon.icns")
     canvas.save(icon_icns_path, format="ICNS")
     print(f"Saved: {icon_icns_path}")
@@ -286,6 +282,4 @@ if __name__ == "__main__":
     frontend_dir = os.path.abspath("frontend/public")
     os.makedirs(frontend_dir, exist_ok=True)
     img.resize((128, 128), Image.Resampling.LANCZOS).save(os.path.join(frontend_dir, "favicon.ico"), format="ICO")
-    img.resize((192, 192), Image.Resampling.LANCZOS).save(os.path.join(frontend_dir, "icon-192.png"), "PNG")
-    img.resize((512, 512), Image.Resampling.LANCZOS).save(os.path.join(frontend_dir, "icon-512.png"), "PNG")
     print("MOSS icon generation completed!")

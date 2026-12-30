@@ -1,7 +1,7 @@
 // Three.js 数字孪生视口挂载、共享渲染器所有权、按需渲染循环、上下文丢失恢复与显存回收。
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import { disposeObjectResources } from "./threeDispose.js";
+import { disposeObjectResources } from "../../shared/lib/threeDispose.js";
 import {
   MAX_PIXEL_RATIO,
   acquireTwinRenderer,

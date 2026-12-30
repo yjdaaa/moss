@@ -95,38 +95,6 @@ function defaultCellValues(mode = "raster") {
 }
 
 /**
- * 材料库刷新后决定选中的材料与厚度：
- * - 优先保留当前材料（及数值匹配的厚度）；
- * - 当前材料已不在库中时回退到第 1 个材料的第 1 档厚度；
- * - 整个材料库为空时返回空串并标 `empty: true`。
- */
-export function resolveMaterialLabSelection(materialsMap, preferredMaterial, preferredThickness) {
-  const map = materialsMap && typeof materialsMap === "object" ? materialsMap : {};
-  const names = Object.keys(map);
-  if (names.length === 0) {
-    return { material: "", thickness: "", empty: true };
-  }
-
-  const preferredName = String(preferredMaterial ?? "").trim();
-  const material = preferredName && Object.prototype.hasOwnProperty.call(map, preferredName)
-    ? preferredName
-    : names[0];
-
-  const thickKeys = Object.keys(map[material]?.thicknesses || {});
-  if (thickKeys.length === 0) {
-    return { material, thickness: String(preferredThickness || "3"), empty: false };
-  }
-
-  const exactHit = thickKeys.find((k) => k === String(preferredThickness ?? ""));
-  const numericHit = exactHit ?? thickKeys.find((k) => thicknessesEqual(k, preferredThickness));
-  return {
-    material,
-    thickness: numericHit ?? thickKeys[0],
-    empty: false,
-  };
-}
-
-/**
  * 提取指定材料、厚度、模式下的参数编辑器数值。
  * 当该模式尚未保存参数或库为空时，返回干净默认值并置 `hasSavedCell: false`。
  */
@@ -307,11 +275,6 @@ const TEST_TYPE_OPTIONS = [
   { id: "card", label: "综合测试卡（功率×速度 + 灰阶条 + 定位标记）" },
 ];
 
-/** 线距测试与综合测试卡只用于光栅雕刻（填充）；轮廓描边与边缘切割仅提供参数网格。 */
-export function testTypeOptionsForMode(mode = "raster") {
-  return TEST_TYPE_OPTIONS.filter((item) => item.id === "matrix" || mode === "raster");
-}
-
 /** 综合测试卡激光器类型（与后端 `laser_core::test_card::LaserClass` 一致）。 */
 export const DEFAULT_LASER_CLASS = "diode_low";
 
@@ -394,22 +357,6 @@ export function axisOptionsForMode(mode = "raster") {
 
 function axisInfo(axis) {
   return TEST_AXIS_OPTIONS.find((item) => item.id === axis) || TEST_AXIS_OPTIONS[0];
-}
-
-/** 单元格在某个轴上的显示值（后端给了 x_label / y_label 时优先用它们，与刻在样板上的一致）。 */
-export function cellAxisText(cell, axis, which) {
-  const fromBackend = which === "x" ? cell?.x_label : which === "y" ? cell?.y_label : undefined;
-  const info = axisInfo(axis);
-  if (fromBackend != null && fromBackend !== "") {
-    return info.id === "power" ? `${fromBackend}%` : info.id === "passes" ? `${fromBackend}遍` : String(fromBackend);
-  }
-  if (info.id === "power") return `${Math.round(Number(cell?.power) || 0) / 10}%`;
-  if (info.id === "speed") return `F${cell?.speed ?? "-"}`;
-  if (info.id === "interval") {
-    const v = Number(cell?.line_interval_mm);
-    return Number.isFinite(v) ? v.toFixed(2) : "-";
-  }
-  return `${cell?.passes ?? 1}遍`;
 }
 
 /**
@@ -976,22 +923,6 @@ export function wizardPatternLine(preview) {
     return `切缝测试：按切割参数 S${cell.power ?? "-"} · F${cell.speed ?? "-"} × ${cell.passes ?? 1} 遍切一个 ${preview.square_mm ?? 20} mm 方块（不做切缝补偿），会切穿材料`;
   }
   return "";
-}
-
-/** 综合测试卡预览说明：写清卡片尺寸、激光器类型以及卡上的三部分内容。 */
-export function formatTestCardPreviewSummary(preview) {
-  if (!preview || preview.test_type !== "card") return "";
-  const width = Number(preview.card_layout?.width_mm ?? preview.width_mm);
-  const height = Number(preview.card_layout?.height_mm ?? preview.height_mm);
-  const sizeText = Number.isFinite(width) && Number.isFinite(height)
-    ? `${width.toFixed(1)} × ${height.toFixed(1)} mm`
-    : "尺寸按当前参数生成";
-  const cellCount = preview.cell_count || preview.cells?.length || 0;
-  const graySteps = Array.isArray(preview.card_layout?.gray_strip?.steps)
-    ? preview.card_layout.gray_strip.steps.length
-    : 10;
-  const classText = laserClassLabel(preview.laser_class);
-  return `综合测试卡（${sizeText} · ${classText}）：含功率×速度格子（${cellCount} 格）、${graySteps} 级抖动灰阶条与四角定位标记（含左下方向标记）`;
 }
 
 /** 构造发送标定矩阵前的二次安全确认文案。 */

@@ -166,7 +166,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     const { AiCenterPage } = await server.ssrLoadModule("/src/pages/AiCenterPage.jsx");
     const { createInitialLabMatrixState } = await server.ssrLoadModule("/src/features/materials/lab/useLabMatrixState.js");
     const { TestBurnBoard } = await server.ssrLoadModule("/src/features/materials/TestBurnBoard.jsx");
-    const { requestMaterialLabIntent, takeMaterialLabIntent, formatTestCardPreviewSummary } = await server.ssrLoadModule("/src/features/materials/materialLabState.js");
+    const { requestMaterialLabIntent, takeMaterialLabIntent } = await server.ssrLoadModule("/src/features/materials/materialLabState.js");
     const { DeviceConnectionModal } = await server.ssrLoadModule("/src/app/DeviceConnectionModal.jsx");
     const { resolveRoute } = await server.ssrLoadModule("/src/app/routes.js");
 
@@ -338,10 +338,6 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     assert.match(cardGridHtml, /data-testid="test-burn-dims-meta"/);
     assert.match(cardGridHtml, /81 × 84 mm/);
     assert.equal((cardGridHtml.match(/data-testid="test-burn-cell"/g) || []).length, 25);
-    const summary = formatTestCardPreviewSummary(preview);
-    assert.match(summary, /二极管 20W 以上/);
-    assert.match(summary, /10 级抖动灰阶条/);
-    assert.match(summary, /四角定位标记/);
 
     // 4) 设备连接面板只保留结果与「去机器体检测一下」入口，不再内置测量逻辑
     const modalHtml = renderToStaticMarkup(

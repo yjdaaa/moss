@@ -4,7 +4,6 @@ import {
   LAST_ACCEPTED_FINGERPRINT_KEY,
   LAST_SENT_SHA_KEY,
   applyPreviewFingerprintSuccess,
-  canSubmitConfirmSend,
   createRepeatSendState,
   freezeLaunchedDesign,
   isFullContentFingerprint,
@@ -47,16 +46,14 @@ test("new preview sets current fingerprint and clears acknowledgement only", () 
   assert.equal(state.lastAcceptedFingerprint, FP_A);
   assert.equal(state.movedMaterialAcknowledged, false);
   assert.equal(requiresMovedMaterialAcknowledgement(state), false);
-  assert.equal(canSubmitConfirmSend(state), true);
 });
 
 test("same fingerprint requires moved-material acknowledgement before submit", () => {
   let state = createRepeatSendState(memoryStorage({ [LAST_ACCEPTED_FINGERPRINT_KEY]: FP_A }));
   state = applyPreviewFingerprintSuccess(state, FP_A);
   assert.equal(requiresMovedMaterialAcknowledgement(state), true);
-  assert.equal(canSubmitConfirmSend(state), false);
   state = setMovedMaterialAcknowledged(state, true);
-  assert.equal(canSubmitConfirmSend(state), true);
+  assert.equal(state.movedMaterialAcknowledged, true);
 });
 
 test("nested sender acceptance requires send_result.success and sending/completed", () => {

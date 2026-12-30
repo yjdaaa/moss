@@ -16,8 +16,6 @@ import {
   readSchemeLatencies,
   schemeCardView,
   schemeComboKey,
-  schemeMeasuredText,
-  syncSchemeLatenciesFromStatus,
   writeSchemeLatency,
 } from "../src/shared/voice/voiceState.js";
 
@@ -168,8 +166,8 @@ test("n199 / n231 三档耗时优先级：真机实测（取最近窗口中位�
   const mapAfterEstimate = writeSchemeLatency(comboKey, 860, fakeStorage);
   assert.ok(store.has(SCHEME_LATENCY_STORAGE_KEY));
   assert.equal(readSchemeLatencies(fakeStorage)[comboKey].estimateMs, 860);
-  assert.equal(schemeMeasuredText(860), "本机试跑：约 0.9 秒（估算，不含小智收发音）");
-  assert.equal(schemeMeasuredText(null), "本机耗时：还没测");
+  assert.equal(comboLatencyView(860).cardText, "本机试跑：约 0.9 秒（估算，不含小智收发音）");
+  assert.equal(comboLatencyView(null).cardText, "本机耗时：还没测");
 
   const activeStatus = {
     models: { llm: { model: "deepseek-chat" } },
@@ -198,68 +196,41 @@ test("n199 / n231 三档耗时优先级：真机实测（取最近窗口中位�
     "大模型：沿用当前",
   ]);
 
-  // 5) 真机对话轮次到达后：自动替换估算，取最近窗口内的中位数作主显示（悬停保留最快/最慢与估算），再点试跑也不冲掉真机实测
-  const statusWithRealTurns = {
-    ...activeStatus,
-    timings: [
-      // timings 在后端按新 → 旧排列；模拟轮次必须忽略
-      {
-        session_id: "s1",
-        turn: 4,
-        at_ms: 4000,
-        simulated: true,
-        voice_to_voice_ms: 4500,
-        models: ["VAD:ten_vad", "LLM:deepseek-chat", "ASR:x_asr_streaming", "TTS:kokoro"],
+  // 5) 后端下发真机对话实测样本后：自动替换估算，取最近窗口内的中位数作主显示（悬停保留最快/最慢与估算），再点试跑也不冲掉真机实测
+  const afterRetest = writeSchemeLatency(comboKey, 720, fakeStorage, mapAfterEstimate);
+  const v5 = schemeCardView(
+    ten,
+    {
+      ...activeStatus,
+      scheme_latencies: {
+        [comboKey]: {
+          real_samples_ms: [1280, 1940, 1420],
+          real_updated_at_ms: 3000,
+        },
       },
-      {
-        session_id: "s1",
-        turn: 3,
-        at_ms: 3000,
-        voice_to_voice_ms: 1420,
-        models: ["VAD:ten_vad", "LLM:deepseek-chat", "ASR:x_asr_streaming", "TTS:kokoro"],
-      },
-      {
-        session_id: "s1",
-        turn: 2,
-        at_ms: 2000,
-        voice_to_voice_ms: 1940,
-        models: ["VAD:ten_vad", "LLM:deepseek-chat", "ASR:x_asr_streaming", "TTS:kokoro"],
-      },
-      {
-        session_id: "s1",
-        turn: 1,
-        at_ms: 1000,
-        voice_to_voice_ms: 1280,
-        models: ["VAD:ten_vad", "LLM:deepseek-chat", "ASR:x_asr_streaming", "TTS:kokoro"],
-      },
-    ],
-  };
-  const syncedMap = syncSchemeLatenciesFromStatus(mapAfterEstimate, statusWithRealTurns, fakeStorage);
-  assert.equal(
-    syncSchemeLatenciesFromStatus(syncedMap, statusWithRealTurns, fakeStorage),
-    syncedMap,
-    "相同轮次重复轮询不产生新对象引用，避免无谓重渲染",
+    },
+    { latencies: afterRetest },
   );
-  const afterRetest = writeSchemeLatency(comboKey, 720, fakeStorage, syncedMap);
-  const v5 = schemeCardView(ten, activeStatus, { latencies: afterRetest });
   assert.equal(v5.measuredSource, "real");
   assert.equal(v5.measuredMs, 1420, "取最近 3 轮真机对话中位数（1280 / 1420 / 1940 → 1420）作主显示");
   assert.equal(v5.measuredText, "真机实测：约 1.4 秒开口（最近 3 轮中位数）");
   assert.match(v5.measuredHint, /最快约 1\.3 秒.*最慢约 1\.9 秒.*本机试跑估算约 0\.7 秒/);
 
-  // 6) 动态滑动窗口：再新增 10 轮 1.32～1.50s 真机对话后，早先的 1.94s 自动滑出窗口，中位数更新为 1410ms (1.4s)
-  const newerTimings = [];
-  for (let i = SCHEME_REAL_WINDOW; i >= 1; i -= 1) {
-    newerTimings.push({
-      session_id: "s2",
-      turn: i,
-      at_ms: 10_000 + i * 100,
-      voice_to_voice_ms: 1300 + i * 20, // 1320..1500, median = (1400+1420)/2 = 1410
-      models: ["VAD:ten_vad", "LLM:deepseek-chat", "ASR:x_asr_streaming", "TTS:kokoro"],
-    });
+  // 6) 动态滑动窗口：后端提供最新 SCHEME_REAL_WINDOW 条 1.32～1.50s 真机样本后，中位数更新为 1410ms (1.4s)
+  const newerSamples = [];
+  for (let i = 1; i <= SCHEME_REAL_WINDOW; i += 1) {
+    newerSamples.push(1300 + i * 20); // 1320..1500, median = (1400+1420)/2 = 1410
   }
-  const slidMap = syncSchemeLatenciesFromStatus(afterRetest, { ...activeStatus, timings: newerTimings }, fakeStorage);
-  const v6 = schemeCardView(ten, activeStatus, { latencies: slidMap });
+  const v6 = schemeCardView(
+    ten,
+    {
+      ...activeStatus,
+      scheme_latencies: {
+        [comboKey]: { real_samples_ms: newerSamples, real_updated_at_ms: 11_000 },
+      },
+    },
+    { latencies: afterRetest },
+  );
   assert.equal(v6.measuredMs, 1410);
   assert.equal(v6.measuredText, `真机实测：约 1.4 秒开口（最近 ${SCHEME_REAL_WINDOW} 轮中位数）`);
   assert.match(v6.measuredHint, /最慢约 1\.5 秒/);
@@ -267,7 +238,7 @@ test("n199 / n231 三档耗时优先级：真机实测（取最近窗口中位�
   // 7) 切换到另一家大模型后，旧大模型的耗时与旧版 v1 裸 scheme.id 键均不会串过去冒充新大模型
   fakeStorage.setItem(
     SCHEME_LATENCY_STORAGE_KEY,
-    JSON.stringify({ ...slidMap, ten: 650, "ten_vad|-|x_asr_streaming|kokoro": 700 }),
+    JSON.stringify({ ...afterRetest, ten: 650, "ten_vad|-|x_asr_streaming|kokoro": 700 }),
   );
   const cleanedFromStorage = readSchemeLatencies(fakeStorage);
   assert.equal("ten" in cleanedFromStorage, false, "读取时自动剔除无模型结构的旧版 v1 裸键");
@@ -279,32 +250,36 @@ test("n199 / n231 三档耗时优先级：真机实测（取最近窗口中位�
   assert.equal(otherLlmView.measuredSource, "none");
   assert.equal(otherLlmView.measuredText, "本机耗时：还没测");
 
-  // 7b) 满 50 轮 status.timings 连续轮询时：不发生第 1 轮倒灌与重复写盘，且误填密钥/URL 的 model 字段不落缓存
-  const fiftyTurns = [];
+  // 7b) 缺 scheme_latencies 时回退读取 status.timings：忽略模拟轮次、仅取最新窗口防旧峰值倒灌、拦截密钥前缀与 fallback 标签
+  const fiftyTurns = [
+    {
+      session_id: "s-sim",
+      turn: 99,
+      at_ms: 99_900,
+      simulated: true,
+      voice_to_voice_ms: 8800,
+      models: ["VAD:ten_vad", "LLM:qwen3.6-flash", "ASR:x_asr_streaming", "TTS:kokoro"],
+    },
+  ];
   for (let i = 50; i >= 1; i -= 1) {
     fiftyTurns.push({
       session_id: "s50",
       turn: i,
       at_ms: 50_000 + i * 100,
-      // 第 1 轮设极端峰值 9900ms，最新 10 轮（41..50）最高 1600ms
       voice_to_voice_ms: i === 1 ? 9900 : 1400 + (i % 10) * 20,
       models: ["VAD:ten_vad", "LLM:qwen3.6-flash", "ASR:x_asr_streaming", "TTS:kokoro"],
     });
   }
-  const map50 = syncSchemeLatenciesFromStatus({}, { ...activeStatus, timings: fiftyTurns }, fakeStorage);
-  assert.equal(
-    syncSchemeLatenciesFromStatus(map50, { ...activeStatus, timings: fiftyTurns }, fakeStorage),
-    map50,
-    "50 轮满窗下再次轮询引用严格不变，无旧轮次倒灌",
-  );
   const v50 = schemeCardView(
     ten,
     { ...activeStatus, models: { llm: { model: "qwen3.6-flash" } }, timings: fiftyTurns },
-    { latencies: map50 },
+    { latencies: {} },
   );
-  assert.ok(v50.measuredMs < 2000, `第 1 轮 9900ms 峰值不得倒灌进最近 10 轮窗口：${v50.measuredMs}`);
-  const badLlmMap = syncSchemeLatenciesFromStatus(
-    {},
+  assert.equal(v50.measuredSource, "real");
+  assert.ok(v50.measuredMs < 2000, `模拟轮次与第 1 轮 9900ms 峰值不得倒灌进最近 10 轮窗口：${v50.measuredMs}`);
+
+  const badTimingView = schemeCardView(
+    ten,
     {
       ...activeStatus,
       timings: [
@@ -331,9 +306,9 @@ test("n199 / n231 三档耗时优先级：真机实测（取最近窗口中位�
         },
       ],
     },
-    fakeStorage,
+    { latencies: {} },
   );
-  assert.deepEqual(badLlmMap, {}, "含密钥前缀或运行期降级 fallback 的轮次均不写入方案实测缓存");
+  assert.equal(badTimingView.measuredSource, "none", "含密钥前缀或运行期降级 fallback 的轮次均不计入实测");
 
   // 8) SSR 静态渲染校验
   const React = (await import("react")).default;

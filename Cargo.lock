@@ -2998,7 +2998,6 @@ version = "0.7.0"
 dependencies = [
  "laser-api",
  "laser-contracts",
- "laser-core",
  "laser-device",
  "laser-mcp",
  "laser-runtime",
@@ -3022,7 +3021,6 @@ dependencies = [
  "laser-runtime",
  "laser-tools",
  "rustls",
- "serde",
  "serde_json",
  "tungstenite",
 ]
@@ -3051,9 +3049,7 @@ name = "laser-tools"
 version = "0.7.0"
 dependencies = [
  "laser-contracts",
- "laser-core",
  "laser-device",
- "tempfile",
 ]
 
 [[package]]
@@ -3602,7 +3598,6 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
- "flate2",
  "getrandom 0.3.4",
  "image",
  "laser-api",
@@ -3621,8 +3616,6 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sha2 0.10.9",
- "tar",
  "tempfile",
  "tokio",
 ]

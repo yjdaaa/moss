@@ -58,7 +58,6 @@ import {
   validateRecognizerOutput,
 } from "./asr-bench.mjs";
 
-export const REGRESSION_DIR_REL = "voice-bench/regression";
 export const EMPTY_REGRESSION_MESSAGE =
   "回归集为空：请先在 MOSS 桌面端「语音中心 › 记录与诊断 › 对话记录与排障」对保存了录音的问题轮次点击“这轮有问题”标记，标记后会自动加入回归集。";
 export const NO_ONLINE_DEVICE_REPLAY_MESSAGE =

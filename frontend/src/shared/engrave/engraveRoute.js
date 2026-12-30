@@ -11,22 +11,11 @@ export const DEFAULT_ENGRAVE_ROUTE = "vector";
 /** 本页内广播路线变化的 window 事件名（detail: `{ route }`）。 */
 export const ENGRAVE_ROUTE_EVENT = "moss:engrave-route";
 
-const ENGRAVE_ROUTE_OPTIONS = Object.freeze([
-  { value: "vector", label: "矢量", hint: "直接用文字 / 图形的矢量规划路线（线条准、细）" },
-  { value: "image", label: "转图片", hint: "先渲染成黑白图再逐行扫描（实心、适合要深浅效果）" },
-]);
-
 export const ENGRAVE_ROUTE_READONLY_HINT = "连接电脑时只能查看雕刻路线，请在电脑上的 MOSS 里切换";
 
 /** 没设置过或值无效时按矢量。 */
 export function normalizeEngraveRoute(value) {
   return ENGRAVE_ROUTES.includes(value) ? value : DEFAULT_ENGRAVE_ROUTE;
-}
-
-/** 当前路线的一句说明。 */
-export function engraveRouteHint(route) {
-  const value = normalizeEngraveRoute(route);
-  return ENGRAVE_ROUTE_OPTIONS.find((opt) => opt.value === value).hint;
 }
 
 /** `/api/engrave-route` 响应（client.js `{ ok, data }`）→ 路线；失败或值无效时返回 null（保留界面原值）。 */
@@ -46,13 +35,6 @@ export function engraveRouteSaveOutcome(res, previous) {
   if (res?.status === 403) return { route: fallback, error: ENGRAVE_ROUTE_READONLY_HINT };
   const reason = (typeof res?.data?.result === "string" && res.data.result) || res?.error || "后端无响应";
   return { route: fallback, error: `雕刻路线没有保存：${reason}` };
-}
-
-/** 文字刻法在当前路线与材料下能不能用：转图片时只有实心（扫描）；仅表面通用条目的材料无切割参数，不列出外框切割。 */
-export function textStyleAvailable(style, route, { surfaceOnly = false } = {}) {
-  if (normalizeEngraveRoute(route) === "image") return style === "fill";
-  if (surfaceOnly && style === "cut") return false;
-  return true;
 }
 
 /**
