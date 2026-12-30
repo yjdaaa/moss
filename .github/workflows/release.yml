@@ -90,6 +90,14 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: node release-tools/scripts/release-prebuilt.mjs check-version --root . --version "$VERSION"
 
+      # 直接用 git 推标签也绕不过。手动重发旧标签由人判断，不受此限制。
+      - name: Require the full CI of this commit to have passed
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.commit.outputs.commit }}
+        run: node release-tools/scripts/release-prebuilt.mjs check-ci --repo "$GITHUB_REPOSITORY" --commit "$COMMIT"
+
       - name: Evaluate native-license release gate for voice sidecar
         id: license_gate
         run: |

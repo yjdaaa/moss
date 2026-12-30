@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 全量 CI 没通过时不能打标签发版
+
+- **现象**：发版只检查安装包是否打好，全量 CI 变红的提交也能打标签发布。
+- **根因与修复**：新增 `release-prebuilt.mjs check-ci`，核对同一提交在 main 上的 `ci.yml` 已成功。`release-tag.ps1` 没通过就不打标签，`-AllowSourceBuild` 也不能跳过；直接推标签时，`release.yml` 在编译和签名前停止。**行为变更**：CI 仍在跑或失败时不能发版，在 Actions 手动重发旧标签不受限制。
+- **验证**：新增 1 项门禁测试，并在 PowerShell 7.4 下实跑打标签脚本场景。标签流程未在 GitHub 实跑。
+- **关联**：`scripts/release-prebuilt.mjs::ciProblems`、`scripts/release-tag.ps1`、`.github/workflows/release.yml`。
+
 ### 修正急停尾音、停用凭据与背压急停三项云端误报
 
 - **现象**：main 全量 CI 偶发三项失败：背压急停超 15 毫秒、同音“急停”执行两次、停用供应商后旧凭据多一次请求。

@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { isNextVersion, planBump } from "../bump-version.mjs";
 import { classifyChangedFiles } from "../ci-changes.mjs";
 import {
-  createManifest, expectedFiles, findPrebuilt, manifestArtifactName, readProjectVersion, verifyManifest,
+  ciProblems, createManifest, expectedFiles, findPrebuilt, manifestArtifactName, readProjectVersion, verifyManifest,
 } from "../release-prebuilt.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -61,10 +61,13 @@ function run(command, args, options) {
   });
 }
 
-async function fakeGithub(t, { runs = [], artifacts = goodArtifacts(), status = 200 }) {
+const ciRun = (over = {}) => goodRun({ id: 8, path: ".github/workflows/ci.yml", ...over });
+
+async function fakeGithub(t, { runs = [], ciRuns = [], artifacts = goodArtifacts(), status = 200 }) {
   const server = createServer((req, res) => {
     res.writeHead(status, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(req.url.includes("/artifacts") ? { artifacts } : { workflow_runs: runs }));
+    res.end(JSON.stringify(req.url.includes("/artifacts") ? { artifacts }
+      : { workflow_runs: req.url.includes("/workflows/ci.yml/") ? ciRuns : runs }));
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   t.after(() => server.close());
@@ -90,13 +93,40 @@ test("未命中、仍在运行、失败、提交不符、PR、fork、别的工�
     [[goodRun({ head_branch: "feature" })], /不是 main 分支的推送/],
     [[goodRun({ head_repository: { full_name: "fork/moss" } })], /来自其他仓库/],
     [[goodRun({ head_repository: null })], /来自其他仓库/],
-    [[goodRun({ path: ".github/workflows/ci.yml" })], /不是预打包工作流/],
+    [[goodRun({ path: ".github/workflows/ci.yml" })], /不是指定的工作流/],
   ];
   for (const [runs, reason] of cases) {
     const result = await lookup(runs);
     assert.equal(result.runId, "", String(reason));
     assert.match(result.reasons.join("\n"), reason);
   }
+});
+
+test("发版门禁：同一提交在 main 上的全量 CI 成功才放行，接口报错不当作通过", async (t) => {
+  const problems = (runs) => ciProblems({ repo: REPO, commit: COMMIT }, async () => ({ workflow_runs: runs }));
+  assert.deepEqual(await problems([ciRun()]), []);
+  assert.deepEqual(await problems([ciRun({ id: 9, conclusion: "failure" }), ciRun()]), [], "重跑成功即放行");
+  for (const [runs, reason] of [
+    [[], /没有全量 CI 记录/],
+    [[ciRun({ status: "in_progress", conclusion: null })], /仍在运行或排队/],
+    [[ciRun({ conclusion: "failure" })], /未成功（failure）/],
+    [[ciRun({ head_sha: "b".repeat(40) })], /提交与标签不同/],
+    [[ciRun({ event: "pull_request" })], /不是 main 分支的推送/],
+    [[goodRun()], /不是指定的工作流/],
+  ]) assert.match((await problems(runs)).join("\n"), reason);
+
+  const check = async (github) => run(process.execPath, [join(ROOT, "scripts/release-prebuilt.mjs"), "check-ci", "--repo", REPO, "--commit", COMMIT], {
+    env: { ...process.env, GITHUB_API_URL: await fakeGithub(t, github), GH_TOKEN: "", GITHUB_ACTIONS: "" },
+  });
+  const [passed, failed, broken] = await Promise.all([
+    check({ ciRuns: [ciRun()] }), check({ ciRuns: [ciRun({ conclusion: "failure" })] }), check({ status: 500 }),
+  ]);
+  assert.deepEqual([passed.status, failed.status, broken.status], [0, 3, 1], failed.out + broken.out);
+
+  const prepare = readRepo(".github/workflows/release.yml").split("\n  build:\n")[0];
+  const gate = prepare.split("\n      - ").find((step) => step.includes("release-prebuilt.mjs check-ci"));
+  assert.match(gate, /if: github\.event_name == 'push'\n/);
+  assert.doesNotMatch(gate, /continue-on-error|\|\|/);
 });
 
 test("版本不符、产物过期、缺少某个平台的包都回退到从源码编译", async () => {
@@ -407,7 +437,7 @@ test("提升版本：只接受更大的 X.Y.Z，四个版本文件各恰好改�
 const powershell = ["pwsh", ...(process.platform === "win32" ? ["powershell"] : [])]
   .find((name) => spawnSync(name, ["-NoProfile", "-Command", "exit 0"]).status === 0);
 
-test("release-tag.ps1：就绪才打标签，未就绪须显式放行，版本不一致与重复标签报错", { skip: !powershell && "未安装 PowerShell" }, async (t) => {
+test("release-tag.ps1：CI 通过且就绪才打标签，未就绪须显式放行，版本不一致与重复标签报错", { skip: !powershell && "未安装 PowerShell" }, async (t) => {
   const dir = tempDir(t);
   const work = join(dir, "work");
   const origin = join(dir, "origin.git");
@@ -439,8 +469,10 @@ test("release-tag.ps1：就绪才打标签，未就绪须显式放行，版本�
   });
   const tags = () => spawnSync("git", ["tag"], { cwd: origin, encoding: "utf8" }).stdout.trim();
 
-  const ready = await fakeGithub(t, { runs: [goodRun({ head_sha: head })] });
-  const pending = await fakeGithub(t, { runs: [goodRun({ head_sha: head, status: "in_progress" })] });
+  const ciRuns = [ciRun({ head_sha: head })];
+  const ready = await fakeGithub(t, { runs: [goodRun({ head_sha: head })], ciRuns });
+  const pending = await fakeGithub(t, { runs: [goodRun({ head_sha: head, status: "in_progress" })], ciRuns });
+  const red = await fakeGithub(t, { runs: [goodRun({ head_sha: head })], ciRuns: [ciRun({ head_sha: head, conclusion: "failure" })] });
 
   // 三个只读调用互不影响，并行执行
   const [mismatch, dry, next] = await Promise.all([
@@ -458,6 +490,11 @@ test("release-tag.ps1：就绪才打标签，未就绪须显式放行，版本�
   assert.notEqual(waiting.status, 0);
   assert.match(waiting.out, /NOT READY[\s\S]*was NOT created/);
   assert.equal(tags(), "");
+
+  const blocked = await release(red, "-AllowSourceBuild");
+  assert.notEqual(blocked.status, 0);
+  assert.match(blocked.out, /Full CI has NOT passed[\s\S]*was NOT created/);
+  assert.equal(tags(), "", "CI 没通过时，放行源码编译也不能打标签");
 
   const tagged = await release(ready);
   assert.equal(tagged.status, 0, tagged.out);

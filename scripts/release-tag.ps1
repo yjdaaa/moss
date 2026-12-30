@@ -1,7 +1,7 @@
 # Release trigger (pure ASCII for Windows PowerShell 5.1+ compatibility).
 # Every push to main is packaged ahead of time by .github/workflows/prebuild-release.yml. Pushing a `vX.Y.Z` tag
 # makes release.yml verify, sign and publish the packages of that exact commit, or compile from source when
-# no usable packages exist.
+# no usable packages exist. The full CI of that commit must have passed; no switch skips this check.
 #
 #   release-tag.ps1                      push the branch, check the packages, then tag the version in tauri.conf.json
 #   release-tag.ps1 -AllowSourceBuild    tag even if the packages are not ready (release compiles from source)
@@ -83,6 +83,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Failed to push branch '$branch'" }
   }
 
+  & node scripts/release-prebuilt.mjs check-ci --repo $repoSlug --commit $commit
+  $ciStatus = $LASTEXITCODE
+  if ($ciStatus -eq 0) {
+    Write-Output "[MOSS Release] Full CI PASSED at $commit."
+  } else {
+    Write-Output "[MOSS Release] Full CI has NOT passed at $commit (reason above)."
+    Write-Output "[MOSS Release] Progress: https://github.com/$repoSlug/actions/workflows/ci.yml"
+  }
+
   $sidecarReady = 'false'
   & node scripts/voice-helper/check-sidecar-license-gate.mjs --platform macos --require-complete | Out-Null
   if ($LASTEXITCODE -eq 0) { $sidecarReady = 'true' }
@@ -102,6 +111,9 @@ try {
   if ($DryRun) {
     Write-Output "[MOSS Release] DRY RUN: branch=$branch tag=$tag version=$cleanVer"
     exit 0
+  }
+  if ($ciStatus -ne 0) {
+    throw "Tag '$tag' was NOT created. The full CI of this commit must pass first."
   }
   if ($status -ne 0 -and -not $AllowSourceBuild) {
     throw "Tag '$tag' was NOT created. Wait for the prebuild and run this again, or pass -AllowSourceBuild to compile from source (about 30 minutes)."

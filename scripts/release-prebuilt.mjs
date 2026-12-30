@@ -2,6 +2,7 @@
 // 预打包产物的查找、清单与核验（发布流程见 docs/developer/packaging-install.md §7）。
 //   version                                   从 tauri.conf.json 读取预打包版本
 //   check-version --root --version            标签源码的版本必须等于标签版本
+//   check-ci --repo --commit                  该提交在 main 上的全量 CI 必须已通过（没通过退出码 3）
 //   find     --repo --commit --version [--sidecar-ready]        查找可直接发布的预打包
 //   manifest --dir --out --commit --version [--sidecar-ready]   为未签名产物写清单
 //   verify   --dir --manifest --commit --version [--sidecar-ready]
@@ -15,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 export const PREBUILD_WORKFLOW = "prebuild-release.yml";
+const CI_WORKFLOW = "ci.yml";
 const NOT_READY_EXIT = 3;
 const REPO_ROOT = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const VERSION_RE = /^\d+\.\d+\.\d+([.-][0-9A-Za-z.-]+)?$/;
@@ -45,9 +47,9 @@ function requiredArtifacts(version, sidecarReady) {
 }
 
 /** 返回未通过的原因，null 表示这次运行的来源可信且已成功。 */
-export function rejectRun(run, { repo, commit }) {
+export function rejectRun(run, { repo, commit, workflow = PREBUILD_WORKFLOW }) {
   // path 可能带 @分支 后缀
-  if (run.path?.split("@")[0] !== `.github/workflows/${PREBUILD_WORKFLOW}`) return "不是预打包工作流";
+  if (run.path?.split("@")[0] !== `.github/workflows/${workflow}`) return "不是指定的工作流";
   if (run.repository?.full_name !== repo || run.head_repository?.full_name !== repo) return "来自其他仓库";
   if (run.event !== "push" || run.head_branch !== "main") return "不是 main 分支的推送";
   if (run.head_sha !== commit) return "提交与标签不同";
@@ -69,10 +71,22 @@ export function rejectArtifacts(artifacts, { version, sidecarReady }) {
   return `缺少产物：${missing.join("、")}`;
 }
 
+async function mainPushRuns({ repo, commit }, workflow, getJson) {
+  const query = new URLSearchParams({ head_sha: commit, event: "push", branch: "main", per_page: "100" });
+  return (await getJson(`/repos/${repo}/actions/workflows/${workflow}/runs?${query}`)).workflow_runs;
+}
+
+/** 全量 CI 没通过的原因，空数组表示已通过；接口错误直接向外抛。 */
+export async function ciProblems({ repo, commit }, getJson) {
+  const runs = await mainPushRuns({ repo, commit }, CI_WORKFLOW, getJson);
+  if (runs.length === 0) return ["该提交在 main 上没有全量 CI 记录"];
+  const reasons = runs.map((run) => [run.id, rejectRun(run, { repo, commit, workflow: CI_WORKFLOW })]);
+  return reasons.some(([, reason]) => !reason) ? [] : reasons.map(([id, reason]) => `运行 ${id}：${reason}`);
+}
+
 /** 查找可用的预打包；getJson(path) 由调用方提供，接口错误直接向外抛。 */
 export async function findPrebuilt({ repo, commit, version, sidecarReady }, getJson) {
-  const query = new URLSearchParams({ head_sha: commit, event: "push", branch: "main", per_page: "100" });
-  const { workflow_runs: runs } = await getJson(`/repos/${repo}/actions/workflows/${PREBUILD_WORKFLOW}/runs?${query}`);
+  const runs = await mainPushRuns({ repo, commit }, PREBUILD_WORKFLOW, getJson);
   const reasons = [];
   for (const run of runs) {
     let reason = rejectRun(run, { repo, commit });
@@ -97,7 +111,7 @@ async function githubJson(path) {
     },
     signal: AbortSignal.timeout(20_000),
   });
-  if (!response.ok) throw new Error(`查询预打包失败：HTTP ${response.status} ${path}`);
+  if (!response.ok) throw new Error(`查询 GitHub 失败：HTTP ${response.status} ${path}`);
   return response.json();
 }
 
@@ -174,6 +188,17 @@ async function main() {
   if (command === "check-version") {
     if (!values.root || !values.version) throw new Error("缺少参数 --root 或 --version");
     return assertTagVersion(values.root, values.version);
+  }
+
+  if (command === "check-ci") {
+    if (!values.repo || !/^[0-9a-f]{40}$/.test(values.commit ?? "")) throw new Error("缺少参数 --repo 或有效的 --commit");
+    const problems = await ciProblems(values, githubJson);
+    for (const problem of problems) console.log(`[ci] ${problem}`);
+    if (problems.length > 0) {
+      console.error(`${process.env.GITHUB_ACTIONS ? "::error::" : ""}全量 CI 没有通过，不能发版。通过后再打标签，或在 Actions 里重跑本次发布`);
+      process.exitCode = NOT_READY_EXIT;
+    } else console.log("[ci] 全量 CI 已通过");
+    return undefined;
   }
 
   const need = { find: ["repo"], manifest: ["dir", "out"], verify: ["dir", "manifest"] }[command];

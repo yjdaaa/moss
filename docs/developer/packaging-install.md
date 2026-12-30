@@ -252,6 +252,7 @@ flowchart LR
 1. **发版步骤（`scripts/release-tag.ps1`）**：版本号编进程序，预打包后不能改名，因此版本以 `tauri.conf.json` 为准，标签必须与它一致。
    1. 整理 `CHANGELOG.md` 与 README 版本徽章，提交到 main。
    2. 运行 `powershell -File scripts/release-tag.ps1`。它推送分支并检查该提交的预打包，未就绪时说明原因并停下，不打标签。等预打包完成后再运行一次即可。急着发版可加 `-AllowSourceBuild`，由标签流程从源码编译（约 30 分钟）。`-DryRun` 只查看状态。
+   - **全量 CI 必须通过（2026-12-30 用户确认）**：同一提交在 main 上的 `ci.yml` 没有成功时，脚本不打标签，`-AllowSourceBuild` 也不能跳过。直接用 git 推标签时，`release.yml` 会在编译和签名前做同样检查并停止，CI 通过后重跑那次发布即可。在 Actions 手动重发旧标签不受此限制。
    3. 发布完成后立刻运行 `powershell -File scripts/release-tag.ps1 -BumpNext`（默认补丁号加 1，可加 `-Version X.Y.0`），检查后提交并推送到 main。它调用 `scripts/bump-version.mjs` 更新版本文件和两份 `Cargo.lock`。漏做这一步时，下次打标签会因标签已存在而报错。
    - **预打包（`prebuild-release.yml`）**：每次推送 main 触发。正在跑的不取消，排队的只保留最新一个，被顶掉的提交没有产物，需要时可在 Actions 里重跑那次记录。纯文档改动不触发，`CHANGELOG.md` 与 `docs/changelog/` 例外，因为发版前最后一个提交常常只改它们。不读取任何 secrets，权限只有 `contents: read`。
    - **复用条件（`scripts/release-prebuilt.mjs find`）**：同仓库、指定工作流、main 的 push 事件、结论 success、提交等于标签提交、预打包版本等于标签、所需产物齐全且未过期。任一项不满足就调用同一份 `build-release.yml` 从源码编译。查询接口报错时停止，重跑发布任务即可。
