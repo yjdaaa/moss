@@ -1,0 +1,140 @@
+name: CI fix recheck
+
+# 只在出问题的平台重复跑相关用例，几分钟出结论。不替代 main 的全量检查。
+# 推送命令由 node scripts/ci-fix.mjs 打印，复验内容写在最后一次提交的 CI-Fix-* 尾注里。
+on:
+  push:
+    branches: ['ci-fix/**']
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 平台
+        type: choice
+        options: [all, macos, windows]
+        default: all
+      tests:
+        description: '用例，格式为「测试程序名 测试名」，逗号分隔。用例、包、浏览器都留空时压测整个工作区'
+        type: string
+        default: ''
+      packages:
+        description: 包名，逗号分隔
+        type: string
+        default: ''
+      browser:
+        description: 浏览器测试文件名，逗号分隔
+        type: string
+        default: ''
+      count:
+        description: 重复次数，优先于秒数
+        type: string
+        default: ''
+      seconds:
+        description: 重复秒数，默认 120。压测整个工作区时默认改为 3 轮
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-fix-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      rust: ${{ steps.plan.outputs.rust }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      browser: ${{ steps.plan.outputs.browser }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Validate recheck plan
+        id: plan
+        env:
+          CI_FIX_INPUTS: ${{ toJSON(inputs) }}
+        run: node scripts/ci-fix.mjs plan
+
+  rust:
+    name: rust (${{ matrix.platform }} ${{ matrix.runner }}/${{ matrix.total }})
+    needs: plan
+    if: needs.plan.outputs.rust == 'true'
+    runs-on: ${{ matrix.platform }}-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Set Windows linker
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '"CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld.exe" >> $env:GITHUB_ENV'
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: dtolnay/rust-toolchain@stable
+      # 只读 main 的依赖缓存，不写入，避免复验分支挤占配额。
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust
+          shared-key: ${{ matrix.platform }}-test
+          save-if: 'false'
+          workspaces: |
+            . -> target
+            apps/moss-voice-local -> target
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: ${{ runner.os == 'macOS' && matrix.frontend && 'nextest,tauri-cli' || 'nextest' }}
+      - name: Prepare frontend dist
+        shell: bash
+        env:
+          NEED_FRONTEND: ${{ matrix.frontend }}
+        run: |
+          mkdir -p frontend/dist
+          if [[ "$NEED_FRONTEND" == true ]]; then
+            npm --prefix frontend ci
+            npm --prefix frontend run build
+          fi
+      - name: Repeat selected tests
+        env:
+          CI_FIX_PLAN: ${{ needs.plan.outputs.plan }}
+          CI_FIX_TARGET: ${{ toJSON(matrix) }}
+        run: node scripts/ci-fix.mjs run
+
+  browser:
+    needs: plan
+    if: needs.plan.outputs.browser == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright:v1.62.1-resolute
+      options: --shm-size=2g
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Repeat selected browser tests
+        env:
+          CI_FIX_PLAN: ${{ needs.plan.outputs.plan }}
+          MOSS_BROWSER_JOBS: "2"
+        run: node scripts/ci-fix.mjs browser

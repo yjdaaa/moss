@@ -12,8 +12,8 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MAX_RUST_ANNOTATIONS = 20;
 const MAX_CAPTURE_CHARS = 4 * 1024 * 1024;
 const ANSI_RE = /\u001b\[[0-9;?]*[A-Za-z]/g;
-const NEXTEST_FAIL_RE = /^\s*(FAIL|TIMEOUT|LEAK-FAIL|EXECFAIL|ABORT|SIG[A-Z0-9]+)\s+\[[^\]]+\]\s+(?:\(\s*\d+\/\d+\)\s+)?(\S+)\s+(.+?)\s*$/;
-const NEXTEST_STOP_RE = /^\s*(?:PASS|SKIP|FAIL|TIMEOUT|LEAK-FAIL|EXECFAIL|ABORT|SIG[A-Z0-9]+|SLOW|LEAK)\s+\[|^\s*(?:Cancelling|Summary)\b|^─{4,}\s*$/;
+const NEXTEST_FAIL_RE = /^\s*(FAIL|TIMEOUT|LEAK-FAIL|EXECFAIL|ABORT|SIG[A-Z0-9]+)\s+\[[^\]]+\]\s+(?:\[\s*\d+(?:\/\d+)?\]\s+)?(?:\(\s*\d+\/\d+\)\s+)?(\S+)\s+(.+?)\s*$/;
+const NEXTEST_STOP_RE = /^\s*(?:PASS|SKIP|FAIL|TIMEOUT|LEAK-FAIL|EXECFAIL|ABORT|SIG[A-Z0-9]+|SLOW|LEAK)\s+\[|^\s*(?:Cancelling|Summary|Stress test)\b|^─{4,}\s*$/;
 const PANIC_LOC_RE = /panicked at\s+([^\r\n:]+?):(\d+):\d+:/;
 const RUSTC_ARROW_RE = /^\s*-->\s+([^\r\n:]+?):(\d+):\d+/m;
 const DOCTEST_LOC_RE = /^([^\s]+?\.rs)\s+-\s+.*?\(line\s+(\d+)\)/;
@@ -95,11 +95,13 @@ export function parseRustTestFailures(rawOutput, { cwd = "" } = {}) {
     if (failMatch) {
       const [, status, pkg, testName] = failMatch;
       const key = `${pkg} ${testName}`;
-      if (!nextestMap.has(key)) {
+      // 重复运行（--stress-*）会多次报告同一用例，只留首次的断言输出。
+      const repeated = nextestMap.has(key);
+      if (!repeated) {
         nextestMap.set(key, { status, title: key, stdout: [], stderr: [] });
       }
       if (!inSummary) {
-        active = nextestMap.get(key);
+        active = repeated ? null : nextestMap.get(key);
         stream = null;
       }
       continue;
@@ -253,7 +255,7 @@ export function parseRustCliArgs(argv) {
   return { cwd, command, args };
 }
 
-export async function runRustWithAnnotations(argv) {
+export async function runRustWithAnnotations(argv, { annotate = true, onOutput = () => {} } = {}) {
   const { cwd, command, args } = parseRustCliArgs(argv);
   const workdir = cwd ? resolve(REPO_ROOT, cwd) : process.cwd();
   let capturedOut = "";
@@ -271,17 +273,19 @@ export async function runRustWithAnnotations(argv) {
     child.stdout.on("data", (chunk) => {
       process.stdout.write(chunk);
       capturedOut = appendTail(capturedOut, chunk);
+      onOutput(chunk.toString("utf8"));
     });
     child.stderr.on("data", (chunk) => {
       process.stderr.write(chunk);
       capturedErr = appendTail(capturedErr, chunk);
+      onOutput(chunk.toString("utf8"));
     });
     child.on("error", reject);
     child.on("close", (code) => {
       resolveExit(typeof code === "number" ? code : 1);
     });
   });
-  if (exitCode !== 0) {
+  if (exitCode !== 0 && annotate) {
     const commandLabel = [command, ...args.slice(0, 2)].join(" ");
     const combined = [capturedErr, capturedOut].filter(Boolean).join("\n");
     const lines = formatRustTestAnnotations(combined, { cwd, commandLabel, exitCode });
