@@ -1,0 +1,48 @@
+name: Prebuild release packages
+
+# main 每次推送后提前编好三端未签名安装包。打 v* 标签时，release.yml 只复用提交与版本都相同的结果。
+# 不读取任何 secrets，不签名，不发布。
+on:
+  push:
+    branches: [main]
+    # 纯文档改动不打包，与 scripts/ci-changes.mjs 的文档判断一致；
+    # 更新记录例外：发版前的最后一个提交常常只整理它，跳过会让标签回退到完整编译。
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!*.md'
+      - '!.gitignore'
+      - '!.editorconfig'
+      - '!LICENSE'
+      - '!LICENSE.*'
+      - 'CHANGELOG.md'
+      - 'docs/changelog/**'
+
+permissions:
+  contents: read
+
+# 正在跑的不取消，排队的只留最新一个，否则推送频繁时永远打不完包。
+concurrency:
+  group: prebuild-release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: 0. Resolve Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: version
+        run: node scripts/release-prebuilt.mjs version
+
+  build:
+    needs: version
+    uses: ./.github/workflows/build-release.yml
+    with:
+      commit: ${{ github.sha }}
+      version: ${{ needs.version.outputs.version }}

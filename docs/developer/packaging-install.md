@@ -164,11 +164,11 @@
 - **应用内更新与默认启动自动检查（2026-11-07 用户决定）**：`settings.json` 未显式设置 `auto_check_update` 时默认开启启动自动检查，发现新版后在顶栏右侧显示不打断操作的“新版本”小胶囊（2026-11-07 r22 起由整行提示条收进顶栏），点“立即更新”直接打开“偏好设置 → 软件更新”并填入检查结果；桌面版（Windows 安装版、macOS）可点“下载并重启更新”，Android 版可点“下载并安装更新”。实现见 `apps/desktop/src-tauri/src/app_update.rs` 与 `gen/android/app/src/main/java/com/moss/laser/MainActivity.kt`（`ApkInstaller`）：
   - 更新清单固定取 `https://github.com/yjdaaa/moss/releases/download/<标签>/latest.json`，标签只接受版本号字符；清单中的 `platforms` 键严格对应当次实际构建并签名的发布产物（未通过原生许可门禁时扣留 `windows-x86_64-offline-voice` 与 `darwin-aarch64` / `darwin-x86_64`——见下与 §7——仅生成 `windows-x86_64-lite` 与 `android-aarch64`）；下载后用 `apps/desktop/src-tauri/updater-pubkey.txt` 里的公钥校验 minisign 签名，并强制核对签名 `trusted comment` 里记录的 `version:` 字段（`requireSignedVersion`，签名内版本必须与清单一致，防止旧版合法签名冒充新版）。
   - Windows 按主程序目录判断安装形态：有 `uninstall.exe` 且有 `moss-voice-local.exe` 取 `windows-x86_64-offline-voice`，只有 `uninstall.exe` 取 `windows-x86_64-lite`；没有 `uninstall.exe` 的免安装便携版不支持应用内更新。安装器以 `/P /UPDATE` 被动模式运行、完成后自动重启 MOSS；插件结束进程前先调用 `shutdown_desktop_services`（急停 → 停语音服务，与“完全退出”同序）。`installer/hooks.nsh` 在 `/UPDATE` 模式下最多等 15 秒让旧进程自己退出，仍未退出才提示并取消，绝不强杀。
-  - macOS 用通用版 `MOSS.app.tar.gz` 原地替换整个 `.app`（`darwin-aarch64` / `darwin-x86_64` 两个键指向同一个包），安装后按完全退出的顺序收尾并重启。因旧版 macOS 客户端默认使用通用 `darwin-*` 键且会整包覆盖 `.app`，在 sidecar 原生许可门禁通过之前，`release.yml` 仅发布普通 `.dmg`，不生成也不发布 `.app.tar.gz` 与 `darwin-*` 更新键，防止已有含 `moss-voice-local` 的安装升级后丢失离线语音；待门禁闭环后再恢复 `darwin-*` 更新目标。安装、停服务与重启在阻塞线程执行（与“完全退出”的 `exit_application` 相同）；收尾若失败，进度转为错误并提示手动完全退出后重开，不会停在“正在重启”（2026-11-08，0.3.10 及更早版本开着内置语音时会卡在这一步，见 CHANGELOG）。
+  - macOS 用通用版 `MOSS.app.tar.gz` 原地替换整个 `.app`（`darwin-aarch64` / `darwin-x86_64` 两个键指向同一个包），安装后按完全退出的顺序收尾并重启。因旧版 macOS 客户端默认使用通用 `darwin-*` 键且会整包覆盖 `.app`，在 sidecar 原生许可门禁通过之前，发布流程仅构建并发布普通 `.dmg`，不生成也不发布 `.app.tar.gz` 与 `darwin-*` 更新键，防止已有含 `moss-voice-local` 的安装升级后丢失离线语音；待门禁闭环后再恢复 `darwin-*` 更新目标。安装、停服务与重启在阻塞线程执行（与“完全退出”的 `exit_application` 相同）；收尾若失败，进度转为错误并提示手动完全退出后重开，不会停在“正在重启”（2026-11-08，0.3.10 及更早版本开着内置语音时会卡在这一步，见 CHANGELOG）。
   - Android 取 `android-aarch64`，下载上限 512 MiB，先把 APK 流式写入应用私有缓存目录 `cacheDir/updates/` 临时文件，在 Rust 侧完成带版本绑定的 minisign 签名校验后原子重命名为正式缓存文件，再经 JNI 调用 `ApkInstaller.installApk` 使用 `FileProvider` 拉起系统安装界面由用户确认覆盖升级（Android 8+ 首次未授权“安装未知应用”时自动打开本应用授权页，返回后再次点击直接复用已校验缓存包拉起安装器，无需重下）。
   - 设备正在下发、启动或停机待确认（`ApiService::device_work_in_progress`）时拒绝开始；下载完成、安装前再检查一次。命令 `app_update_status / app_update_install` 只认受信任主窗口（桌面回环后端来源或 Android 打包主窗口），updater 插件自带的前端命令不授权给任何页面。
   - **签名密钥**：正式 minisign 公钥已写入 `apps/desktop/src-tauri/updater-pubkey.txt`，并且必须同时写进 `tauri.conf.json` 的 `plugins.updater.pubkey`（同一行；tauri-cli 打更新包时用它核对签名私钥，为空会让三个桌面安装包全部失败，`app_update` 单测强制两处一致，2026-11-07）；私钥与密码仅保存在维护者本机 `~/.tauri/moss-updater.{key,pass}` 并注入 GitHub 仓库密钥 `TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，绝不入库。丢失私钥后已安装的版本无法再应用内更新，只能手动安装一次带新公钥的版本。
-  - 只有配置了上述仓库密钥的发版才生成更新包（`createUpdaterArtifacts` 只在流水线覆盖配置里开启，本机快更与普通构建不生成），见 §7。在此之前发布的旧版本尚未内置该公钥，需手动覆盖安装一次首个带公钥的版本后，后续版本即可在软件内直接更新。
+  - 只有配置了上述仓库密钥的发版才签名并发布更新清单，签名只在标签发布流程里由 `scripts/sign-release-assets.sh` 生成，构建阶段不接触私钥，见 §7。在此之前发布的旧版本尚未内置该公钥，需手动覆盖安装一次首个带公钥的版本后，后续版本即可在软件内直接更新。
 
 ### 3.7 签名
 
@@ -177,8 +177,8 @@
 ### 3.8 Android
 
 - 保持 APK：首次从下载页获取安装，后续可在 App 内直接下载校验签名后的新版 APK 并拉起系统安装界面覆盖升级；系统卸载即删除应用与其私有数据；Android 不提供自定义安装目录。
-- 正式分发与覆盖升级必须使用同一固定签名证书（Android 系统要求覆盖安装的 APK 签名证书一致）：维护者本机保存 `~/.tauri/moss-android-release.jks`（及 `.pass`），仓库密钥配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`，本机调试通过已 gitignore 的 `gen/android/keystore.properties` 引用。`.github/workflows/release.yml` 强制要求三项固定签名密钥齐全并通过 `keytool` 与 `MOSS_REQUIRE_ANDROID_RELEASE_SIGNING=true` 校验及 `apksigner` 验签。APK 唯一签名证书的 SHA-256 必须等于配置的证书，否则失败。缺工具、缺密钥或无效都失败（不再生成临时 PKCS12 证书上传正式 APK）；CI 仅跑不上传产物的 `release` 烟测。此前由临时证书签名的旧版 APK 首次切换到固定正式证书时，需先卸载旧版再安装一次，之后所有新版均可原地保留数据覆盖升级。
-- 发布流程固定使用 Android Build Tools 36.0.0 验签。37.0.0 把 `--print-certs` 的输出改为按签名方案分组，旧格式的解析器会漏读证书。比对失败时日志会显示期望与实际证书的 SHA-256。
+- 正式分发与覆盖升级必须使用同一固定签名证书（Android 系统要求覆盖安装的 APK 签名证书一致）：维护者本机保存 `~/.tauri/moss-android-release.jks`（及 `.pass`），仓库密钥配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`，本机调试通过已 gitignore 的 `gen/android/keystore.properties` 引用。云端只编译未签名 APK，`release.yml` 发布时由 `scripts/sign-release-assets.sh` 依次用 `keytool` 核对固定证书、`zipalign` 按 16 KB 页对齐、`apksigner` 签名并验签，三项签名密钥缺任一项在编译前就失败。本机自行打正式签名包时，可设 `MOSS_REQUIRE_ANDROID_RELEASE_SIGNING=true` 让 Gradle 在缺少 `keystore.properties` 时失败。APK 唯一签名证书的 SHA-256 必须等于配置的证书，否则失败。缺工具、缺密钥或无效都失败（不再生成临时 PKCS12 证书上传正式 APK）；CI 仅跑不上传产物的 `release` 烟测。此前由临时证书签名的旧版 APK 首次切换到固定正式证书时，需先卸载旧版再安装一次，之后所有新版均可原地保留数据覆盖升级。
+- 发布流程固定使用 Android Build Tools 36.0.0 签名和验签。37.0.0 把 `--print-certs` 的输出改为按签名方案分组，旧格式的解析器会漏读证书。比对失败时日志会显示期望与实际证书的 SHA-256。
 - 运行目录位于应用私有数据目录 `app_data_dir`，更新包暂存在 `app_cache_dir/updates/`。
 
 ### 3.9 macOS 本机打包、安装与清理（2026-11-05）
@@ -232,24 +232,41 @@
 
 ## 7. 类 Magpie 云端全自动四端并行发版工作流（2026-11-05）
 
-对齐 `yetone/magpie` 的高频零阻塞发布架构，日常迭代与正式发版彻底解耦：
+2026-12-30 用户确认：main 上提前编好三端安装包，打标签时只核验、签名、发布。做法参考 [`rust-lang/promote-release`](https://github.com/rust-lang/promote-release) 的“先按提交构建，后提升发布”，未引入其代码。
 
-1. **本地 1 秒打标签脱手（`scripts/release-tag.ps1`）**：
-   - 在工作区干净时运行 `powershell -File scripts/release-tag.ps1`（自动将最新 `vX.Y.Z` 补丁号 `+1`，也可显式传 `-Version 0.4.0` 或 `-DryRun` 预览），仅耗时约 1 秒即完成分支与标签推送，无需在本机排队串行编译、无需改 18 个 `Cargo.toml` 版本号使全量缓存失效。
-2. **云端单次前端构建 + 并行编译（`.github/workflows/release.yml`）**：
+```mermaid
+flowchart LR
+  A[推送 main] --> B[prebuild-release.yml<br/>未签名包 + SHA-256 清单]
+  T[推送 v* 标签] --> F{同一提交、同一版本的<br/>预打包已成功且未过期？}
+  B -.保留 14 天.-> F
+  F -->|是| V[核对清单与 SHA-256]
+  F -->|否| C[从源码完整编译]
+  C --> V
+  V -->|一致| S[签名并发布]
+  V -->|不符| X[报错停止]
+```
+
+1. **发版步骤（`scripts/release-tag.ps1`）**：版本号编进程序，预打包后不能改名，因此版本以 `tauri.conf.json` 为准，标签必须与它一致。
+   1. 整理 `CHANGELOG.md` 与 README 版本徽章，提交到 main。
+   2. 运行 `powershell -File scripts/release-tag.ps1`。它推送分支并检查该提交的预打包，未就绪时说明原因并停下，不打标签。等预打包完成后再运行一次即可。急着发版可加 `-AllowSourceBuild`，由标签流程从源码编译（约 30 分钟）。`-DryRun` 只查看状态。
+   3. 发布完成后立刻运行 `powershell -File scripts/release-tag.ps1 -BumpNext`（默认补丁号加 1，可加 `-Version X.Y.0`），检查后提交并推送到 main。它调用 `scripts/bump-version.mjs` 更新版本文件和两份 `Cargo.lock`。漏做这一步时，下次打标签会因标签已存在而报错。
+   - **预打包（`prebuild-release.yml`）**：每次推送 main 触发。正在跑的不取消，排队的只保留最新一个，被顶掉的提交没有产物，需要时可在 Actions 里重跑那次记录。纯文档改动不触发，`CHANGELOG.md` 与 `docs/changelog/` 例外，因为发版前最后一个提交常常只改它们。不读取任何 secrets，权限只有 `contents: read`。
+   - **复用条件（`scripts/release-prebuilt.mjs find`）**：同仓库、指定工作流、main 的 push 事件、结论 success、提交等于标签提交、版本等于标签、所需产物齐全且未过期。任一项不满足就调用同一份 `build-release.yml` 从源码编译。查询接口报错时停止，重跑发布任务即可。
+   - **核验（`release-prebuilt.mjs verify`）**：两条路径都核对提交、版本、许可门禁结论、文件集合与 SHA-256，不符就停止，不会自动改为重新编译。查明原因后，在 Actions 里删除异常的那次预打包，再重跑发布流程的全部任务，就会从源码编译。
+   - 重复发布同一标签会排队执行，覆盖已有 Release 的资产与说明。手动重发旧标签时，发布工具取自当前 main，源码取自标签。
+2. **云端单次前端构建 + 并行编译（`.github/workflows/build-release.yml`，预打包与标签回退共用）**：
    - 主分支每次推送独立排队，避免待执行的增量检查被替换。PR 按累计差异检查，允许取消旧运行。CI 的 `frontend-build` 产出共享资源，`frontend-checks` 将静态检查、lint 与脚本单测放在一组，前端单测另分两组并行，三组均须成功。全量运行共 25 项，含 8 个浏览器分片。分片使用自带 Chromium、字体和系统库的 Playwright 官方镜像。升级 Playwright 时同步更新 `ci.yml` 的镜像版本，与 `frontend/package-lock.json` 一致。
    - Android Debug 与 Release 冒烟构建在独立运行器上并行，两个任务都必须成功。仅上传 Debug APK，Release 仍检查无签名配置及非空未签名 APK。两者分开缓存 Rust 依赖，Release 与正式发布共用 `android-aarch64`。Gradle 缓存键只取 Gradle 脚本、配置和 wrapper，Rust 版本变化不再重复保存 Gradle 缓存。
    - Windows、macOS 各自调用 `rust-tests.yml`。每个平台只构建一次工作区 nextest 归档，按同轮同平台工件分发给 2 个 Windows、3 个 macOS 哈希分片，工件保留 3 天。运行分片解压到工作区的 `target`，使 macOS 看守集成测试能按编译时记录的路径启动桌面程序。过期后需重新跑含归档的完整流程。Clippy、文档测试和独立 helper 仍与归档并行。模拟双机急停补发和摄像头复用帧预算测试在各自分片内独占 nextest 槽位，保留原时限。
    - main/master 的两端测试归档和 Windows CI Release 构建启用 Cargo 增量编译。仅缓存对应 `target/<profile>/incremental`，按系统、架构、构建类型、rustc、锁文件隔离。同一组 Cargo 清单复用首次保存的增量数据，避免每次改源码或前端产物都写入数 GB 缓存。清单变化可按兼容前缀恢复。每轮仍编译当前提交，由 rustc 判断哪些结果可复用。正式发布不读取该增量缓存，PR 只沿用依赖缓存。
    - 推送和 PR 按修改路径合并检查范围。仅改 `frontend/tests/*.test.mjs` 顶层单测不启动浏览器；仅改 `scripts/ci-changes.mjs` 列出的 Rust 独立测试模块仍跑双桌面测试，省去 Windows 打包回环和 Android 编译。内联测试按产品代码处理，未知路径、无法取差异和手动触发均跑全量，标签发布独立执行。
    - 仅改根工作区成员的 `src/**/*.rs`（可带文档）时，`ci-changes.mjs` 读取 Cargo 元数据，两个平台都运行改动包、直接及间接依赖它的包，并保留 `laser-device` 测试。清单、构建脚本、其他混合路径或无法解析范围时，已触发的 Rust 分片全跑。工作区归档、Clippy 和文档测试保持完整。
-   - `warm-release.yml` 在 main 的 Cargo 清单、根锁文件、工具链或发布工作流改变时预热 macOS 双架构依赖，亦可在发标签前运行 `gh workflow run warm-release.yml --ref main` 并等待成功。精确命中跳过编译。首次预热消耗两个 macOS 任务，缓存可能被配额淘汰。它不签名、不发布，标签仍从源码构建并执行许可检查。
    - 自托管默认关闭。当前公开仓库不要注册常驻机。仅限受信私有仓库，限制仓库写权限和工作流来源，不接收不可信 PR。准备独享低权限 Windows x64 或 macOS ARM64 运行器（Git、原生编译工具、Rust 和平台 SDK，Windows 需 Git Bash、PowerShell 7），保留系统默认标签并添加 `moss-ci`。机器在线后按平台设置 Actions 变量 `MOSS_SELF_HOSTED_WINDOWS` 或 `MOSS_SELF_HOSTED_MACOS` 为 `1`。仅 main 推送的 `windows-test` 或 `rust-lint` 可选用，工作区 Clippy 和文档测试复用检出目录旁按仓库 ID 隔离的 `moss-target-*`。每个账号只跑一个运行器，监控磁盘。离线时任务会排队，关闭变量并重新触发即可回到托管机。归档、PR、手动验证和发布始终用 GitHub 托管机。
    - CI 分流与 Release 发布说明保留完整提交和标签历史，使用 `blob:none` 延迟获取旧版本文件内容。
-   - 不同 Git 标签不能互读对方的缓存。标签发布恢复主分支可见的 Rust 和 Gradle 缓存，不回写这两类缓存。Windows 轻量包和 Android 沿用 CI 的缓存键，macOS 双架构发布键独立，不能把 macOS 单测命中视为发布命中。已打包的最终产物上传中间工件时关闭二次压缩。
-   - `prepare` 先执行 `scripts/voice-helper/check-sidecar-license-gate.mjs --platform macos --require-complete` 核验随源码提交的许可回执，产出 `sidecar_release_ready`，再执行 **1 次** `npm ci && npm run build` 产出共享 `release-frontend-dist`，并从 Git 标签提取语义化版本号注入各端 Tauri overlay（避免重复执行多次 4007 模块 Vite 构建）；
-   - `windows-lite`（NSIS 轻量包 + `MOSS_<版本>_windows_x64_portable.exe` 免安装单文件便携版）、`macos-universal`（Apple Silicon + Intel 通用版 `.dmg`；许可门禁未通过时自动 `--without-voice-sidecar`，不打入 `moss-voice-local`）与 `android-apk`（`-Dorg.gradle.daemon=false --ci` + 强制固定密钥签名 `arm64` APK）在云端 **同时并行构建**；`windows-offline-voice`（带 `moss-voice-local.exe` 的瘦身离线语音安装包 + 独立 `moss-voice-local-<版本>-gpl-source.zip`）仅在 `sidecar_release_ready == 'true'` 时执行，未闭环前一律跳过与扣留；
-   - `publish` 复核未通过门禁时 `dist/` 不含 `offline-voice` / `gpl-source` 资产，按真实构建产物生成 `SHA256SUMS.txt`、中文变更说明（注明未包含 sidecar 的普通包范围）与 Release 资产（macOS DMG 描述随是否含离线语音区分）并发布至 GitHub Releases。
-   - **应用内更新包（2026-11-07）**：配置了仓库密钥 `TAURI_SIGNING_PRIVATE_KEY`（及密码）时，`MOSS_<版本>_x64-lite-setup.exe` 与 Android `MOSS_<版本>_android_aarch64.apk` 始终以 `--app-version` 生成带版本绑定的 `.sig`；**仅在原生许可门禁通过（`sidecar_release_ready == 'true'`）时**才为 `MOSS_<版本>_x64-offline-voice-setup.exe` 与 macOS `MOSS_<版本>_macos_universal.app.tar.gz` 生成 `.sig` 并打包/上传 `.app.tar.gz`（未通过门禁时跳过 macOS updater 包与 `darwin-*` 键，防止已有含 helper 的旧版 `.app` 被无 helper 版本整包替换丢失离线语音）。`publish` 确认实际需要发布更新的包签名齐全后写出 `latest.json`（门禁未过时含 `windows-x86_64-lite` / `android-aarch64`；门禁通过后恢复写入 `windows-x86_64-offline-voice` / `darwin-aarch64` / `darwin-x86_64`）并上传（`.app.tar.gz` 仅在门禁通过且存在时上传）；签名只写进清单，不单独上传。未配置签名私钥时跳过清单（流水线提示 notice），普通安装包照常发布；若部分签名缺失则 fail-closed 中止发布。详见 §3.6、§3.8。
+   - 不同 Git 标签不能互读对方的缓存。预打包在 main 上保存 Rust 依赖缓存。标签触发的回退编译只恢复主分支可见的 Rust 和 Gradle 缓存，不回写。Windows 轻量包和 Android 沿用 CI 的缓存键，macOS 双架构发布键独立，不能把 macOS 单测命中视为发布命中。已打包的最终产物上传中间工件时关闭二次压缩。
+   - `prepare` 先执行 `scripts/voice-helper/check-sidecar-license-gate.mjs --platform macos --require-complete` 核验随源码提交的许可回执，产出 `sidecar_release_ready`，再执行 **1 次** `npm ci && npm run build` 产出共享 `release-frontend-dist`，并把调用方给出的版本号（预打包取 `tauri.conf.json`，回退编译取标签）注入各端 Tauri overlay（避免重复执行多次 4007 模块 Vite 构建）；
+   - `windows-lite`（NSIS 轻量包 + `MOSS_<版本>_windows_x64_portable.exe` 免安装单文件便携版）、`macos-universal`（Apple Silicon + Intel 通用版 `.dmg`；许可门禁未通过时自动 `--without-voice-sidecar`，不打入 `moss-voice-local`）与 `android-apk`（`-Dorg.gradle.daemon=false --ci`，产出未签名 `arm64` APK）在云端 **同时并行构建**；`windows-offline-voice`（带 `moss-voice-local.exe` 的瘦身离线语音安装包 + 独立 `moss-voice-local-<版本>-gpl-source.zip`）仅在 `sidecar_release_ready == 'true'` 时执行，未闭环前一律跳过与扣留；
+   - `release.yml` 的 `publish` 是唯一能读签名密钥和写 Release 的任务，先核验再签名。它复核未通过门禁时 `dist/` 不含 `offline-voice` / `gpl-source` 资产，按真实构建产物生成 `SHA256SUMS.txt`、中文变更说明（注明未包含 sidecar 的普通包范围）与 Release 资产（macOS DMG 描述随是否含离线语音区分）并发布至 GitHub Releases。
+   - **应用内更新包（2026-11-07）**：配置了仓库密钥 `TAURI_SIGNING_PRIVATE_KEY`（及密码）时，`MOSS_<版本>_x64-lite-setup.exe` 与 Android `MOSS_<版本>_android_aarch64.apk` 始终以 `--app-version` 生成带版本绑定的 `.sig`；**仅在原生许可门禁通过（`sidecar_release_ready == 'true'`）时**，构建阶段才打包 `.app.tar.gz`，发布时才为 `MOSS_<版本>_x64-offline-voice-setup.exe` 与 macOS `MOSS_<版本>_macos_universal.app.tar.gz` 生成 `.sig` 并上传（未通过门禁时跳过 macOS updater 包与 `darwin-*` 键，防止已有含 helper 的旧版 `.app` 被无 helper 版本整包替换丢失离线语音）。`publish` 确认实际需要发布更新的包签名齐全后写出 `latest.json`（门禁未过时含 `windows-x86_64-lite` / `android-aarch64`；门禁通过后恢复写入 `windows-x86_64-offline-voice` / `darwin-aarch64` / `darwin-x86_64`）并上传（`.app.tar.gz` 仅在门禁通过且存在时上传）；签名只写进清单，不单独上传。未配置签名私钥时跳过清单（流水线提示 notice），普通安装包照常发布；若部分签名缺失则 fail-closed 中止发布。详见 §3.6、§3.8。
 3. **安装包瘦身与门禁（`scripts/voice-helper/build-sidecar-installer.ps1`）**：
    - 默认在 helper 构建取得固定的 Windows 预编译归档后、封装安装包前强制执行 `audit-native-licenses.ps1 -RequireComplete`，未闭环前拒绝产出对外发布包（本地非分发软件验收须显式传 `-AllowUnauditedInternal` 且禁止 `-EmitGplSourceZip`）。门禁通过后将 `moss-voice-local` 与 `moss-voice-local-proto` 完整源码、许可证及上游哈希清单随包打包，并通过 `-EmitGplSourceZip` 导出独立源码压缩包，不再将 759 MB 上游静态库原始归档重复压入 NSIS `.exe`（如需内部审计全量包可显式传 `-IncludeFullNativeEvidence`）。

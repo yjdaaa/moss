@@ -149,14 +149,18 @@ test("Magpie-style cloud parallel release workflow and slimmed sidecar script st
   assert.match(sidecar, /audit-native-licenses\.ps1/);
 
   const releaseYml = readRepoText(".github/workflows/release.yml");
-  assert.match(releaseYml, /name:\s*release-frontend-dist/);
-  for (const job of ["prepare:", "windows-lite:", "windows-offline-voice:", "macos-universal:", "android-apk:", "publish:"]) {
-    assert.ok(releaseYml.includes(job), `release.yml must include parallel job ${job}`);
+  const buildYml = readRepoText(".github/workflows/build-release.yml");
+  assert.match(buildYml, /name:\s*release-frontend-dist/);
+  for (const job of ["prepare:", "windows-lite:", "windows-offline-voice:", "macos-universal:", "android-apk:", "manifest:"]) {
+    assert.ok(buildYml.includes(`\n  ${job}\n`), `build-release.yml must include job ${job}`);
+  }
+  for (const job of ["prepare:", "build:", "publish:"]) {
+    assert.ok(releaseYml.includes(`\n  ${job}\n`), `release.yml must include job ${job}`);
   }
   assert.match(releaseYml, /sidecar_release_ready/);
   assert.match(releaseYml, /desktop_packages\["darwin-aarch64"\]/);
-  assert.match(releaseYml, /-Dorg\.gradle\.daemon=false/);
-  assert.match(releaseYml, /MOSS_RELEASE_VERSION:/);
+  assert.match(buildYml, /-Dorg\.gradle\.daemon=false/);
+  assert.match(buildYml, /MOSS_RELEASE_VERSION:/);
   assert.match(releaseYml, /MOSS_\$\{VERSION\}_windows_x64_portable\.exe/);
   assert.doesNotMatch(releaseYml, /keytool -genkeypair/, "release.yml must require fixed Android signing keystore");
 

@@ -37,78 +37,6 @@ function stripYamlIndent(block) {
   return lines.map((l) => l.slice(minIndent)).join("\n");
 }
 
-test("Android release verification accepts only the configured certificate", {
-  skip: process.platform === "win32",
-}, () => {
-  const yaml = readRepo(".github/workflows/release.yml");
-  assert.match(yaml, /keytool -exportcert -keystore/);
-  assert.match(yaml, /MOSS_ANDROID_EXPECTED_CERT_SHA256=%s/);
-  assert.match(yaml, /ANDROID_RELEASE_BUILD_TOOLS: '36\.0\.0'/);
-  assert.match(yaml, /"\$SDKMGR" --install .*"build-tools;\$ANDROID_RELEASE_BUILD_TOOLS"/);
-  assert.doesNotMatch(yaml, /keytool -printcert -jarfile/);
-  const shell = stripYamlIndent(extractBetweenMarkers(
-    yaml,
-    '          test -s "$APK_SRC"\n',
-    '          cp "$APK_SRC"',
-  ));
-  const root = mkdtempSync(join(tmpdir(), "moss-android-cert-"));
-  try {
-    const tools = join(root, "build-tools", "36.0.0");
-    mkdirSync(tools, { recursive: true });
-    writeFileSync(join(tools, "apksigner"), [
-      "#!/usr/bin/env bash",
-      '[[ "$1" == verify && "$2" == --print-certs && "$3" == synthetic.apk ]] || exit 2',
-      'printf "%s\n" "$MOSS_FIXTURE_APK_CERTS"',
-      'exit "$MOSS_FIXTURE_APKSIGNER_EXIT"',
-      "",
-    ].join("\n"), { mode: 0o755 });
-    const expected = "a".repeat(64);
-    const cert = (id, hash) => "Signer #" + id + " certificate SHA-256 digest: " + hash;
-    const newerTools = join(root, "build-tools", "37.0.0");
-    mkdirSync(newerTools, { recursive: true });
-    writeFileSync(join(newerTools, "apksigner"), [
-      "#!/usr/bin/env bash",
-      'printf "V2 Signer: certificate SHA-256 digest: %s\\n" "$MOSS_ANDROID_EXPECTED_CERT_SHA256"',
-      "",
-    ].join("\n"), { mode: 0o755 });
-    const verify = (certs, exitCode = "0", sdk = root) => spawnSync(
-      "bash",
-      ["-euo", "pipefail", "-c", shell],
-      {
-        cwd: root,
-        encoding: "utf8",
-        env: {
-          PATH: process.env.PATH,
-          ANDROID_HOME: sdk,
-          ANDROID_RELEASE_BUILD_TOOLS: "36.0.0",
-          APK_SRC: "synthetic.apk",
-          MOSS_ANDROID_EXPECTED_CERT_SHA256: expected,
-          MOSS_FIXTURE_APK_CERTS: certs,
-          MOSS_FIXTURE_APKSIGNER_EXIT: exitCode,
-        },
-      },
-    );
-    const good = verify(cert(1, expected.toUpperCase()));
-    assert.equal(good.status, 0, good.stderr);
-    const wrongDigest = "b".repeat(64);
-    const wrongSigner = verify(cert(1, wrongDigest));
-    assert.ok(wrongSigner.stderr.includes(`Expected certificate SHA-256: ${expected}`));
-    assert.ok(wrongSigner.stderr.includes(`APK certificate SHA-256: ${wrongDigest}`));
-    const invalid = [
-      wrongSigner,
-      verify(""),
-      verify(cert(1, expected) + "\n" + cert(2, expected)),
-      verify(cert(1, expected), "1"),
-      verify(cert(1, expected), "0", join(root, "missing-sdk")),
-    ];
-    for (const rejected of invalid) {
-      assert.ok(rejected.status > 0, rejected.stderr);
-    }
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 function createApprovedSidecarFixture(rootDir) {
   const helperDir = join(rootDir, "apps", "moss-voice-local");
   const nativeDir = join(helperDir, "native-license-evidence");
@@ -477,18 +405,27 @@ test("[#21/#22] 打包脚本、许可审计与 Android 正式签名门禁全部 
   assert.equal(bashSyntax.status, 0, bashSyntax.stderr);
 
   const releaseYml = readRepo(".github/workflows/release.yml");
-  assert.doesNotMatch(releaseYml, /keytool -genkeypair/, "正式发布绝不允许临时生成 Android 签名证书");
-  assert.doesNotMatch(releaseYml, /ANDROID_FIXED_SIGNING=false/);
+  const buildYml = readRepo(".github/workflows/build-release.yml");
+  const signSh = readRepo("scripts/sign-release-assets.sh");
+  for (const text of [releaseYml, buildYml, signSh]) {
+    assert.doesNotMatch(text, /keytool -genkeypair|ANDROID_FIXED_SIGNING=false/, "正式发布绝不允许临时生成 Android 签名证书");
+  }
   assert.match(releaseYml, /ANDROID_KEYSTORE_BASE64.*ANDROID_KEY_ALIAS.*ANDROID_KEY_PASSWORD/);
-  assert.match(releaseYml, /keytool -list -keystore/);
-  assert.match(releaseYml, /MOSS_REQUIRE_ANDROID_RELEASE_SIGNING=true/);
-  assert.match(releaseYml, /\$APKSIGNER"?\s+verify/);
-  assert.match(releaseYml, /if:\s*needs\.prepare\.outputs\.sidecar_release_ready == 'true'/);
+  // 缺密钥、错证书等行为由 release-prebuilt.test.mjs 执行真实签名脚本验证
+  assert.match(releaseYml, /ANDROID_RELEASE_BUILD_TOOLS: '36\.0\.0'/);
+  assert.match(releaseYml, /"\$SDKMGR" --install "build-tools;\$ANDROID_RELEASE_BUILD_TOOLS"/);
+  assert.match(buildYml, /keystore\.properties[\s\S]*exit 1[\s\S]*app-universal-release-unsigned\.apk/);
+  assert.match(buildYml, /if:\s*needs\.prepare\.outputs\.sidecar_release_ready == 'true'/);
   assert.match(releaseYml, /不含离线语音/);
-  assert.doesNotMatch(releaseYml, /audit-native-licenses\.ps1|--platform all/);
-  assert.match(releaseYml, /id: license_gate[\s\S]*?--platform macos --require-complete/);
-  assert.match(releaseYml, /TAURI_SIGNING_PRIVATE_KEY="" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""\s*\\\s*\n\s*bash scripts\/build-macos-installer\.sh --without-voice-sidecar/);
-  assert.match(releaseYml, /if \[\[ "\$SIDECAR_READY" == "true" && -n "\$TAURI_SIGNING_PRIVATE_KEY" \]\]/);
+  for (const yaml of [releaseYml, buildYml]) {
+    assert.doesNotMatch(yaml, /audit-native-licenses\.ps1|--platform all/);
+    assert.match(yaml, /id: license_gate[\s\S]*?--platform macos --require-complete/);
+  }
+  assert.match(buildYml, /else\n[^\n]*\n\s*bash scripts\/build-macos-installer\.sh --without-voice-sidecar/);
+  // macOS 更新包只在许可门禁通过时打包；构建阶段与打包脚本都不接触签名私钥
+  assert.match(buildYml, /if \[\[ "\$SIDECAR_READY" == "true" \]\]; then\n[^\n]*\n\s*COPYFILE_DISABLE=1 tar -czf [^\n]*\.app\.tar\.gz"/);
+  assert.equal(buildYml.match(/\.app\.tar\.gz/g).length, 1);
+  assert.doesNotMatch(macosSh + sidecarPs1, /TAURI_SIGNING_PRIVATE_KEY|createUpdaterArtifacts/);
   assert.match(releaseYml, /if \[\[ "\$SIDECAR_READY" == "true" && -f "dist\/MOSS_\$\{VERSION\}_macos_universal\.app\.tar\.gz" \]\]/);
 
   const androidAppGradle = readRepo("apps/desktop/src-tauri/gen/android/app/build.gradle.kts");
@@ -518,7 +455,7 @@ test("[#25] CI 覆盖 Windows UI E2E、helper 编译测试与 Android 无上传 
   assert.match(ciYml, /app-universal-release-unsigned\.apk/);
 
   // CI 与 Release 加速及缓存防锁死契约
-  const releaseYml = readRepo(".github/workflows/release.yml");
+  const releaseYml = readRepo(".github/workflows/build-release.yml");
   const nextestToml = readRepo(".config/nextest.toml");
   assert.doesNotMatch(ciYml, /cache-on-failure:\s*true/, "CI 不得在失败时冻结残缺的不可变 rust-cache");
   assert.match(ciYml, /cancel-in-progress:\s*\$\{\{\s*github\.event_name == 'pull_request'\s*\}\}/, "main 推送不得中途取消避免路径分流漏测");
@@ -562,7 +499,7 @@ test("Android 两种构建并行，只有 Debug 上传，发布只读相同的 G
   const gradleKey = android.match(/key: gradle-.+/)[0];
   assert.doesNotMatch(gradleKey, /Cargo\.lock/);
   assert.match(gradleKey, /gradle-wrapper\.properties.*gradle\.properties/);
-  assert.ok(readRepo(".github/workflows/release.yml").includes(gradleKey));
+  assert.ok(readRepo(".github/workflows/build-release.yml").includes(gradleKey));
 });
 
 test("CI 完整分片，前端检查与生产构建并行，标签发布只读 Rust 和 Gradle 缓存", () => {
@@ -591,10 +528,10 @@ test("CI 完整分片，前端检查与生产构建并行，标签发布只读 R
   }
   assert.equal(ci.match(/cargo test --doc --workspace/g)?.length, 2);
   assert.doesNotMatch(ci, /cargo nextest run/);
-  const release = readRepo(".github/workflows/release.yml");
-  for (const workflow of [ci, release]) {
+  for (const workflow of [ci, readRepo(".github/workflows/release.yml")]) {
     assert.match(workflow, /fetch-depth: 0\s+filter: blob:none/);
   }
+  const release = readRepo(".github/workflows/build-release.yml");
   assert.equal(release.split("save-if: ${{ github.ref_type != 'tag' }}").length - 1, 4);
   assert.match(release, /Cache Gradle wrapper and dependencies\s+uses: actions\/cache\/restore@v4/);
 });
@@ -632,7 +569,9 @@ test("每个平台只归档一次，分片从同轮工件运行，增量数据�
     assert.ok(block.includes("restore-keys: |\n            " + prefix));
     assert.match(block, /CARGO_INCREMENTAL: .*refs\/heads\/main.*&& '1' \|\| '0'/);
   }
-  assert.doesNotMatch(readRepo(".github/workflows/release.yml"), /inc-v1-|tests\.tar\.zst/);
+  for (const name of ["release", "build-release", "prebuild-release"]) {
+    assert.doesNotMatch(readRepo(".github/workflows/" + name + ".yml"), /inc-v1-|tests\.tar\.zst/);
+  }
 });
 
 test("[#26/#21] release-macos.yml 先解析绑定目标标签与版本再 checkout，且默认禁用未闭环 sidecar", () => {
@@ -843,19 +782,18 @@ test("只有私有仓库 main 推送且管理员显式启用时才用专用机",
   ]);
   assert.equal(ci.match(/moss-target-/g).length, 4);
   assert.match(ci, /windows-test:[\s\S]*?Windows Defender\s+if: runner.environment == 'github-hosted'/);
-  for (const name of ["release", "release-macos", "warm-release", "rust-tests"]) {
+  for (const name of ["release", "release-macos", "prebuild-release", "build-release", "rust-tests"]) {
     assert.doesNotMatch(readRepo(".github/workflows/" + name + ".yml"), /self-hosted/);
   }
 });
 
-test("预热与正式 macOS 发布共用双架构缓存，不签名、不发布", () => {
-  const warm = readRepo(".github/workflows/warm-release.yml");
-  const release = extractBetweenMarkers(readRepo(".github/workflows/release.yml"), "  macos-build:", "  macos-universal:");
+test("macOS 两个架构并行编译再合成通用 DMG，全部任务关闭增量编译", () => {
+  const build = readRepo(".github/workflows/build-release.yml");
+  const arch = extractBetweenMarkers(build, "  macos-build:", "  macos-universal:");
   for (const line of ["target: [aarch64-apple-darwin, x86_64-apple-darwin]", "prefix-key: v1-rust",
-    "shared-key: macos-release-$" + "{{ matrix.target }}", 'CARGO_INCREMENTAL: "0"', "cargo tauri build --no-bundle"]) {
-    assert.ok(warm.includes(line) && release.includes(line), line);
+    "shared-key: macos-release-$" + "{{ matrix.target }}", "cargo tauri build --no-bundle"]) {
+    assert.ok(arch.includes(line), line);
   }
-  assert.match(warm, /contents: read[\s\S]*if: github\.ref == 'refs\/heads\/main'/);
-  assert.match(warm, /if: steps.deps.outputs.cache-hit != 'true'[\s\S]*npm --prefix frontend run build/);
-  assert.doesNotMatch(warm, /secrets\.|contents: write|upload-artifact|pull_request|gh release|moss-voice-local/);
+  assert.match(build, /macos-universal:[\s\S]*?needs: \[prepare, macos-build\]/);
+  assert.equal(build.match(/CARGO_INCREMENTAL: "0"/g).length, 4);
 });

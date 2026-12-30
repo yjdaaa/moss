@@ -88,16 +88,13 @@ write_overlay_json() {
   local bin_rel="$2"
   local rel_resource="$3"
   python3 - "$overlay_path" "$bin_rel" "$rel_resource" "${APPLE_SIGNING_IDENTITY:-}" "${MOSS_VERSION_OVERRIDE:-}" <<'PY'
-import json, os, sys
+import json, sys
 
 overlay_path, bin_rel, rel_resource, signing_id, version_override = sys.argv[1:6]
 bundle = {}
 if bin_rel and rel_resource:
     bundle["externalBin"] = [bin_rel]
     bundle["resources"] = {f"{rel_resource}/": "licenses/voice-local/"}
-# 应用内更新（2026-11-07）：只有提供了签名私钥（发布流水线的仓库密钥）才生成 MOSS.app.tar.gz 与 .sig
-if os.environ.get("TAURI_SIGNING_PRIVATE_KEY"):
-    bundle["createUpdaterArtifacts"] = True
 if signing_id:
     bundle["macOS"] = {
         "signingIdentity": signing_id,
@@ -205,10 +202,6 @@ if [[ "$WITH_SIDECAR" -eq 0 ]]; then
   verify_app_version_override "$APP_BUNDLE"
   codesign --verify --deep --strict "$APP_BUNDLE"
   DMG_FILE="$(find_fresh_dmg "$TARGET_DIR/$TRIPLE/release/bundle/dmg" "$STAMP_FILE")"
-  if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
-    UPD_TAR="$TARGET_DIR/$TRIPLE/release/bundle/macos/MOSS.app.tar.gz"
-    test -s "$UPD_TAR" && test -s "$UPD_TAR.sig"
-  fi
   echo "MACOS_BUNDLE_DONE_WITHOUT_SIDECAR target=$TRIPLE app=$APP_BUNDLE dmg=$DMG_FILE"
   exit 0
 fi

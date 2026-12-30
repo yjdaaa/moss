@@ -1,9 +1,17 @@
-# Magpie-style 1-second local release trigger (pure ASCII for Windows PowerShell 5.1+ compatibility).
-# Pushes a `vX.Y.Z` Git tag so `.github/workflows/release.yml` builds Windows / macOS / Android in parallel
-# on GitHub's cloud runners and publishes the GitHub Release automatically without blocking your local PC.
+# Release trigger (pure ASCII for Windows PowerShell 5.1+ compatibility).
+# Every push to main is packaged ahead of time by .github/workflows/prebuild-release.yml. Pushing a `vX.Y.Z` tag
+# makes release.yml verify, sign and publish the packages of that exact commit, or compile from source when
+# no usable packages exist.
+#
+#   release-tag.ps1                      push the branch, check the packages, then tag the version in tauri.conf.json
+#   release-tag.ps1 -AllowSourceBuild    tag even if the packages are not ready (release compiles from source)
+#   release-tag.ps1 -DryRun              only print the version and package status
+#   release-tag.ps1 -BumpNext [-Version X.Y.Z]   after a release, move the repo to the next version (default: patch + 1)
 param(
   [string]$Version = '',
   [switch]$AllowDirty,
+  [switch]$AllowSourceBuild,
+  [switch]$BumpNext,
   [switch]$DryRun
 )
 
@@ -20,66 +28,96 @@ try {
     }
   }
 
+  $confPath = Join-Path $repo 'apps/desktop/src-tauri/tauri.conf.json'
+  $projectVer = [string](Get-Content -LiteralPath $confPath -Raw -Encoding UTF8 | ConvertFrom-Json).version
+  if ($projectVer -notmatch '^\d+\.\d+\.\d+([.-][0-9A-Za-z.-]+)?$') {
+    throw "Invalid version in tauri.conf.json: '$projectVer' (expected X.Y.Z)"
+  }
   $cleanVer = $Version.Trim()
   if ($cleanVer.StartsWith('v')) {
     $cleanVer = $cleanVer.Substring(1)
   }
 
-  if ($cleanVer -eq '') {
-    $latestTag = @(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | Select-Object -First 1)
-    if ($latestTag.Count -eq 0 -or -not $latestTag[0]) {
-      $cleanVer = '0.1.0'
-    } else {
-      $m = [regex]::Match($latestTag[0], '^v(\d+)\.(\d+)\.(\d+)$')
+  if ($BumpNext) {
+    if ($cleanVer -eq '') {
+      $m = [regex]::Match($projectVer, '^(\d+)\.(\d+)\.(\d+)$')
       if (-not $m.Success) {
-        throw ("Cannot auto-increment non-standard tag '" + $latestTag[0] + "'. Pass -Version X.Y.Z explicitly.")
+        throw "Cannot auto-increment non-standard version '$projectVer'. Pass -Version X.Y.Z explicitly."
       }
-      $maj = [int]$m.Groups[1].Value
-      $min = [int]$m.Groups[2].Value
-      $pat = [int]$m.Groups[3].Value + 1
-      $cleanVer = "$maj.$min.$pat"
+      $cleanVer = '{0}.{1}.{2}' -f $m.Groups[1].Value, $m.Groups[2].Value, ([int]$m.Groups[3].Value + 1)
     }
+    if ($DryRun) {
+      Write-Output "[MOSS Release] DRY RUN: next version $projectVer -> $cleanVer"
+      exit 0
+    }
+    & node scripts/bump-version.mjs $cleanVer
+    if ($LASTEXITCODE -ne 0) { throw "Failed to bump version to '$cleanVer'" }
+    Write-Output "[MOSS Release] Version files updated to $cleanVer. Review, commit and push them to main now."
+    exit 0
   }
 
-  if ($cleanVer -notmatch '^\d+\.\d+\.\d+([.-][0-9A-Za-z.-]+)?$') {
-    throw "Invalid semantic version: '$cleanVer' (expected X.Y.Z)"
+  if ($cleanVer -ne '' -and $cleanVer -ne $projectVer) {
+    throw "Version mismatch: -Version '$cleanVer' but tauri.conf.json is '$projectVer'. Packages embed their version, so change the repo first: release-tag.ps1 -BumpNext -Version $cleanVer"
   }
+  $cleanVer = $projectVer
 
   $tag = "v$cleanVer"
   $existing = @(git tag --list $tag)
   if ($existing.Count -gt 0) {
-    throw "Tag '$tag' already exists locally. Choose the next version."
+    throw "Tag '$tag' already exists locally. Run release-tag.ps1 -BumpNext, commit and push, then release the new version."
   }
 
   $branch = (git rev-parse --abbrev-ref HEAD).Trim()
-  $remoteUrl = (git remote get-url origin).Trim()
-  $repoSlug = ''
-  $slugMatch = [regex]::Match($remoteUrl, 'github\.com[:/]([^/]+/[^/.]+?)(?:\.git)?$')
-  if ($slugMatch.Success) {
-    $repoSlug = $slugMatch.Groups[1].Value
+  $commit = (git rev-parse HEAD).Trim()
+  # Read the configured URL: `git remote get-url` would apply local url.insteadOf rewrites.
+  $remoteUrl = (git config --get remote.origin.url).Trim()
+  $slugMatch = [regex]::Match($remoteUrl, 'github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$')
+  if (-not $slugMatch.Success) {
+    throw "Cannot find the GitHub repository in origin URL."
+  }
+  $repoSlug = $slugMatch.Groups[1].Value
+
+  if (-not $DryRun) {
+    Write-Output "[MOSS Release] Pushing branch '$branch' to origin..."
+    & git push origin $branch
+    if ($LASTEXITCODE -ne 0) { throw "Failed to push branch '$branch'" }
+  }
+
+  $sidecarReady = 'false'
+  & node scripts/voice-helper/check-sidecar-license-gate.mjs --platform macos --require-complete | Out-Null
+  if ($LASTEXITCODE -eq 0) { $sidecarReady = 'true' }
+
+  # Exit codes: 0 = ready, 3 = not ready, anything else = the check itself failed.
+  & node scripts/release-prebuilt.mjs find --repo $repoSlug --commit $commit --version $cleanVer --sidecar-ready $sidecarReady
+  $status = $LASTEXITCODE
+  if ($status -eq 0) {
+    Write-Output "[MOSS Release] Prebuilt packages are READY for $tag at $commit. Publishing should take a few minutes."
+  } elseif ($status -eq 3) {
+    Write-Output "[MOSS Release] Prebuilt packages are NOT READY for $tag at $commit (reason above)."
+    Write-Output "[MOSS Release] Progress: https://github.com/$repoSlug/actions/workflows/prebuild-release.yml"
+  } else {
+    Write-Output "[MOSS Release] Could not check prebuilt packages (error above)."
   }
 
   if ($DryRun) {
     Write-Output "[MOSS Release] DRY RUN: branch=$branch tag=$tag version=$cleanVer"
     exit 0
   }
-
-  Write-Output "[MOSS Release] Pushing branch '$branch' to origin..."
-  & git push origin $branch
-  if ($LASTEXITCODE -ne 0) { throw "Failed to push branch '$branch'" }
+  if ($status -ne 0 -and -not $AllowSourceBuild) {
+    throw "Tag '$tag' was NOT created. Wait for the prebuild and run this again, or pass -AllowSourceBuild to compile from source (about 30 minutes)."
+  }
 
   Write-Output "[MOSS Release] Creating and pushing tag '$tag'..."
-  & git tag -a $tag -m "MOSS $tag"
+  & git tag -a $tag -m "MOSS $tag" $commit
   if ($LASTEXITCODE -ne 0) { throw "Failed to create tag '$tag'" }
 
   & git push origin $tag
   if ($LASTEXITCODE -ne 0) { throw "Failed to push tag '$tag'" }
 
-  Write-Output "[MOSS Release] Tag '$tag' pushed in 1 step! Cloud runners are now building Windows + macOS + Android in parallel."
-  if ($repoSlug -ne '') {
-    Write-Output "[MOSS Release] Actions progress : https://github.com/$repoSlug/actions"
-    Write-Output "[MOSS Release] Release page     : https://github.com/$repoSlug/releases/tag/$tag"
-  }
+  Write-Output "[MOSS Release] Tag '$tag' pushed."
+  Write-Output "[MOSS Release] Actions progress : https://github.com/$repoSlug/actions"
+  Write-Output "[MOSS Release] Release page     : https://github.com/$repoSlug/releases/tag/$tag"
+  Write-Output "[MOSS Release] After it is published: run release-tag.ps1 -BumpNext, commit and push to main."
 } finally {
   Pop-Location
 }

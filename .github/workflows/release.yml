@@ -1,10 +1,9 @@
 name: MOSS Parallel Release
 
-# Magpie-style zero-local-wait release pipeline:
-# Push any `v*` tag (e.g. via `powershell -File scripts/release-tag.ps1`) ->
-# Frontend builds ONCE + native-license gate evaluates voice sidecar eligibility ->
-# Eligible targets (incl. macOS arm64 + x86_64 split) compile in PARALLEL with CI-shared caches ->
-# assets + SHA256SUMS publish to GitHub Releases automatically.
+# 推送 v* 标签后：
+# 1. 查找同一提交、同一版本、已成功的 main 预打包（prebuild-release.yml）；
+# 2. 没有可用的预打包时，用同一份 build-release.yml 从源码完整编译；
+# 3. 核对清单与 SHA-256，签名，发布到 GitHub Releases。校验和不符等异常一律停止，不回退。
 
 on:
   push:
@@ -18,18 +17,37 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
-# 标签间不能复用彼此的缓存。发布只恢复依赖，避免在上传产物后再次归档 target。
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   prepare:
-    name: 1. Prepare Version, License Gate & Frontend Dist
+    name: 1. Resolve Version, License Gate & Prebuilt Packages
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.commit.outputs.commit }}
       sidecar_release_ready: ${{ steps.license_gate.outputs.ready }}
+      prebuilt_run_id: ${{ steps.prebuilt.outputs.run_id }}
     steps:
+      - name: Require Android fixed signing secrets
+        env:
+          CONFIGURED: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEY_ALIAS != '' && secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          # 只判断是否配置，尽早失败，不等编译完才发现缺密钥。
+          if [[ "$CONFIGURED" != "true" ]]; then
+            echo "::error::Android release requires fixed signing secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD." >&2
+            exit 1
+          fi
+
       - name: Resolve tag and semantic version
         id: meta
         env:
@@ -51,13 +69,20 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          ref: ${{ steps.meta.outputs.tag }}
+          ref: refs/tags/${{ steps.meta.outputs.tag }}
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - name: Resolve tag commit
+        id: commit
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # 手动重发旧标签时，旧源码里没有发布工具，因此从工作流自身的提交取。
+      - uses: actions/checkout@v4
         with:
-          node-version: '20'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          ref: ${{ github.sha }}
+          path: release-tools
+          persist-credentials: false
+          sparse-checkout: scripts
 
       - name: Evaluate native-license release gate for voice sidecar
         id: license_gate
@@ -70,536 +95,111 @@ jobs:
             echo "::notice::Sidecar native-license audit is incomplete (docs/developer/safety.md); withholding offline-voice sidecar artifacts while ordinary packages continue releasing."
           fi
 
-      - name: Build frontend once
+      - name: Find prebuilt packages for this commit
+        id: prebuilt
         env:
-          MOSS_RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.commit.outputs.commit }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          SIDECAR_READY: ${{ steps.license_gate.outputs.ready }}
         run: |
-          cd frontend
-          npm ci
-          npm run build
+          # BEGIN PREBUILT_LOOKUP
+          status=0
+          node release-tools/scripts/release-prebuilt.mjs find --repo "$GITHUB_REPOSITORY" \
+            --commit "$COMMIT" --version "$VERSION" --sidecar-ready "$SIDECAR_READY" || status=$?
+          if [[ "$status" -eq 3 ]]; then
+            echo "::notice::没有可用的预打包，改为从源码完整编译。"
+          elif [[ "$status" -ne 0 ]]; then
+            exit "$status"
+          fi
+          # END PREBUILT_LOOKUP
 
-      - name: Upload shared frontend dist
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-frontend-dist
-          path: frontend/dist
-          retention-days: 3
-
-  windows-lite:
-    name: 2a. Windows Lite & Portable (x64)
+  build:
+    name: 2. Build From Source
     needs: prepare
-    runs-on: windows-latest
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
-    steps:
-      - name: Exclude workspace and Cargo paths from Windows Defender
-        shell: pwsh
-        run: |
-          try {
-            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", $env:RUNNER_TEMP
-          } catch {
-            Write-Warning "Skipping Windows Defender exclusion: $_"
-          }
-
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.tag }}
-
-      - name: Download shared frontend dist
-        uses: actions/download-artifact@v4
-        with:
-          name: release-frontend-dist
-          path: frontend/dist
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref_type != 'tag' }}
-          prefix-key: v1-rust
-          shared-key: windows-release
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: tauri-cli
-
-      - name: Build Windows Lite NSIS & Portable EXE
-        shell: pwsh
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          MOSS_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          # 应用内更新签名私钥（仓库密钥，未配置时不生成更新包，只发普通安装包）
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          $overlay = Join-Path $env:RUNNER_TEMP "tauri-lite-overlay.json"
-          $bundle = @{}
-          if ($env:TAURI_SIGNING_PRIVATE_KEY) { $bundle.createUpdaterArtifacts = $true }
-          @{
-            version = $env:VERSION
-            build   = @{ beforeBuildCommand = "" }
-            bundle  = $bundle
-          } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $overlay -Encoding utf8
-
-          Push-Location apps/desktop/src-tauri
-          try {
-            cargo tauri build --bundles nsis --config $overlay
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            Pop-Location
-          }
-
-          if (Test-Path -LiteralPath "target/release/moss-voice-local.exe") {
-            throw "Unexpected unaudited voice helper binary in windows-lite target directory"
-          }
-
-          New-Item -ItemType Directory -Path target/release-assets -Force | Out-Null
-          $nsis = Get-ChildItem -LiteralPath target/release/bundle/nsis -Filter "*.exe" -File |
-            Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-          if (-not $nsis) { throw "Missing Windows Lite NSIS installer" }
-
-          Copy-Item -LiteralPath $nsis.FullName -Destination "target/release-assets/MOSS_${env:VERSION}_x64-lite-setup.exe" -Force
-          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
-            Copy-Item -LiteralPath "$($nsis.FullName).sig" -Destination "target/release-assets/MOSS_${env:VERSION}_x64-lite-setup.exe.sig" -Force
-          }
-          Copy-Item -LiteralPath "target/release/moss-desktop.exe" -Destination "target/release-assets/MOSS_${env:VERSION}_windows_x64_portable.exe" -Force
-
-      - uses: actions/upload-artifact@v4
-        with:
-          compression-level: 0
-          name: asset-windows-lite
-          path: target/release-assets/*
-          retention-days: 3
-
-  windows-offline-voice:
-    name: 2b. Windows Offline Voice Bundle (x64, License-Gated)
-    needs: prepare
-    if: needs.prepare.outputs.sidecar_release_ready == 'true'
-    runs-on: windows-latest
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
-    steps:
-      - name: Exclude workspace and Cargo paths from Windows Defender
-        shell: pwsh
-        run: |
-          try {
-            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", $env:RUNNER_TEMP
-          } catch {
-            Write-Warning "Skipping Windows Defender exclusion: $_"
-          }
-
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.tag }}
-
-      - name: Download shared frontend dist
-        uses: actions/download-artifact@v4
-        with:
-          name: release-frontend-dist
-          path: frontend/dist
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref_type != 'tag' }}
-          prefix-key: v1-rust
-          shared-key: windows-offline-voice
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: tauri-cli
-
-      - name: Enforce native-license release gate & build Offline-Voice NSIS
-        shell: pwsh
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          MOSS_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          cargo clean --manifest-path apps/moss-voice-local/Cargo.toml --target-dir target -p moss-voice-local 2>$null
-          New-Item -ItemType Directory -Path target/release-assets -Force | Out-Null
-          $srcZip = (Resolve-Path target/release-assets).Path + "\moss-voice-local-${env:VERSION}-gpl-source.zip"
-          powershell -File scripts/voice-helper/build-sidecar-installer.ps1 `
-            -SkipFrontendBuild `
-            -VersionOverride $env:VERSION `
-            -EmitGplSourceZip $srcZip
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          $nsis = Get-ChildItem -LiteralPath target/x86_64-pc-windows-msvc/release/bundle/nsis -Filter "*.exe" -File |
-            Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-          if (-not $nsis) { throw "Missing Windows Offline-Voice NSIS installer" }
-
-          Copy-Item -LiteralPath $nsis.FullName -Destination "target/release-assets/MOSS_${env:VERSION}_x64-offline-voice-setup.exe" -Force
-          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
-            Copy-Item -LiteralPath "$($nsis.FullName).sig" -Destination "target/release-assets/MOSS_${env:VERSION}_x64-offline-voice-setup.exe.sig" -Force
-          }
-
-      - uses: actions/upload-artifact@v4
-        with:
-          compression-level: 0
-          name: asset-windows-offline-voice
-          path: target/release-assets/*
-          retention-days: 3
-
-  macos-build:
-    name: 2c-1. macOS Binary (${{ matrix.target }})
-    needs: prepare
-    runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    env:
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.tag }}
-
-      - name: Download shared frontend dist
-        uses: actions/download-artifact@v4
-        with:
-          name: release-frontend-dist
-          path: frontend/dist
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref_type != 'tag' }}
-          prefix-key: v1-rust
-          shared-key: macos-release-${{ matrix.target }}
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: tauri-cli
-
-      - name: Build macOS ${{ matrix.target }} release binary
-        env:
-          TARGET_TRIPLE: ${{ matrix.target }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          MOSS_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          SIDECAR_READY: ${{ needs.prepare.outputs.sidecar_release_ready }}
-          CI: 'true'
-        run: |
-          OVERLAY="$RUNNER_TEMP/tauri-macos-arch-overlay.json"
-          python3 - "$OVERLAY" "$VERSION" <<'PY'
-          import json, sys
-          path, ver = sys.argv[1:3]
-          with open(path, "w", encoding="utf-8") as fp:
-              json.dump({
-                  "version": ver,
-                  "build": {"beforeBuildCommand": ""},
-              }, fp)
-          PY
-
-          pushd apps/desktop/src-tauri >/dev/null
-          cargo tauri build --no-bundle --target "$TARGET_TRIPLE" --config "$OVERLAY" --ci
-          popd >/dev/null
-
-          mkdir -p target/macos-arch-out
-          cp "target/$TARGET_TRIPLE/release/moss-desktop" target/macos-arch-out/moss-desktop
-          test -s target/macos-arch-out/moss-desktop
-
-          if [[ "$SIDECAR_READY" == "true" ]]; then
-            node scripts/voice-helper/check-sidecar-license-gate.mjs --platform macos --require-complete
-            cargo build --release --manifest-path apps/moss-voice-local/Cargo.toml --target "$TARGET_TRIPLE" --target-dir target
-            cp "target/$TARGET_TRIPLE/release/moss-voice-local" target/macos-arch-out/moss-voice-local
-            test -s target/macos-arch-out/moss-voice-local
-          fi
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-bin-${{ matrix.target }}
-          path: target/macos-arch-out/*
-          retention-days: 1
-
-  macos-universal:
-    name: 2c-2. macOS Universal DMG (Apple Silicon + Intel)
-    needs: [prepare, macos-build]
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.tag }}
-
-      - name: Download shared frontend dist
-        uses: actions/download-artifact@v4
-        with:
-          name: release-frontend-dist
-          path: frontend/dist
-
-      - name: Download macOS arm64 binary
-        uses: actions/download-artifact@v4
-        with:
-          name: macos-bin-aarch64-apple-darwin
-          path: target/aarch64-apple-darwin/release
-
-      - name: Download macOS x86_64 binary
-        uses: actions/download-artifact@v4
-        with:
-          name: macos-bin-x86_64-apple-darwin
-          path: target/x86_64-apple-darwin/release
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: tauri-cli
-
-      - name: Combine Universal Binary (lipo) & Bundle .app / .dmg
-        env:
-          MOSS_MACOS_TARGET: universal-apple-darwin
-          MOSS_MACOS_PREBUILT_UNIVERSAL: '1'
-          MOSS_SKIP_FRONTEND_BUILD: '1'
-          MOSS_VERSION_OVERRIDE: ${{ needs.prepare.outputs.version }}
-          MOSS_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          SIDECAR_READY: ${{ needs.prepare.outputs.sidecar_release_ready }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          CI: 'true'
-        run: |
-          chmod 755 target/aarch64-apple-darwin/release/moss-desktop target/x86_64-apple-darwin/release/moss-desktop
-          mkdir -p target/universal-apple-darwin/release
-          lipo -create \
-            target/aarch64-apple-darwin/release/moss-desktop \
-            target/x86_64-apple-darwin/release/moss-desktop \
-            -output target/universal-apple-darwin/release/moss-desktop
-          chmod 755 target/universal-apple-darwin/release/moss-desktop
-
-          if [[ "$SIDECAR_READY" == "true" ]]; then
-            node scripts/voice-helper/check-sidecar-license-gate.mjs --platform macos --require-complete
-            chmod 755 target/aarch64-apple-darwin/release/moss-voice-local target/x86_64-apple-darwin/release/moss-voice-local
-            bash scripts/build-macos-installer.sh --with-voice-sidecar
-            test -x "target/universal-apple-darwin/release/bundle/macos/MOSS.app/Contents/MacOS/moss-voice-local"
-          else
-            # 门禁未通过前仅产普通 DMG，不生成/上传 darwin 应用内更新包，防止旧含 helper 安装被整体替换后丢失离线语音
-            TAURI_SIGNING_PRIVATE_KEY="" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" \
-              bash scripts/build-macos-installer.sh --without-voice-sidecar
-            APP_BUNDLE="target/universal-apple-darwin/release/bundle/macos/MOSS.app"
-            if [[ -e "$APP_BUNDLE/Contents/MacOS/moss-voice-local" || -e "$APP_BUNDLE/Contents/Resources/licenses/voice-local" ]]; then
-              echo "::error::Unaudited voice sidecar leaked into ordinary macOS bundle" >&2
-              exit 1
-            fi
-          fi
-          mkdir -p target/release-assets
-          DMG_SRC="$(ls -t target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -n 1)"
-          cp "$DMG_SRC" "target/release-assets/MOSS_${MOSS_VERSION_OVERRIDE}_macos_universal.dmg"
-          if [[ "$SIDECAR_READY" == "true" && -n "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
-            UPD_SRC="target/universal-apple-darwin/release/bundle/macos/MOSS.app.tar.gz"
-            test -s "$UPD_SRC" && test -s "$UPD_SRC.sig"
-            cp "$UPD_SRC" "target/release-assets/MOSS_${MOSS_VERSION_OVERRIDE}_macos_universal.app.tar.gz"
-            cp "$UPD_SRC.sig" "target/release-assets/MOSS_${MOSS_VERSION_OVERRIDE}_macos_universal.app.tar.gz.sig"
-          fi
-
-      - uses: actions/upload-artifact@v4
-        with:
-          compression-level: 0
-          name: asset-macos-universal
-          path: target/release-assets/*
-          retention-days: 3
-
-  android-apk:
-    name: 2d. Android Signed APK (arm64)
-    needs: prepare
-    runs-on: ubuntu-latest
-    env:
-      ANDROID_RELEASE_BUILD_TOOLS: '36.0.0'
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.tag }}
-
-      - name: Download shared frontend dist
-        uses: actions/download-artifact@v4
-        with:
-          name: release-frontend-dist
-          path: frontend/dist
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: 'microsoft'
-          java-version: '17'
-
-      - name: Cache Gradle wrapper and dependencies
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('apps/desktop/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties', 'apps/desktop/src-tauri/gen/android/**/*.gradle*', 'apps/desktop/src-tauri/gen/android/gradle.properties') }}
-          restore-keys: |
-            gradle-${{ runner.os }}-
-
-      - name: Setup Android SDK & NDK
-        run: |
-          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMGR" --licenses > /dev/null || true
-          "$SDKMGR" --install "ndk;27.0.12077973" "build-tools;$ANDROID_RELEASE_BUILD_TOOLS"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref_type != 'tag' }}
-          prefix-key: v1-rust
-          shared-key: android-aarch64
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: tauri-cli
-
-      - name: Configure Android fixed release signing
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          # 正式发布必须使用固定签名证书（docs/developer/packaging-install.md §3.8）；缺任一密钥直接失败，绝不退回临时证书。
-          if [[ -z "${KEYSTORE_B64// }" || -z "${KEY_ALIAS// }" || -z "${KEY_PASSWORD// }" ]]; then
-            echo "::error::Android release requires fixed signing secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD." >&2
-            exit 1
-          fi
-          ANDROID_DIR="apps/desktop/src-tauri/gen/android"
-          KS_FILE="$RUNNER_TEMP/moss-release.jks"
-          echo "$KEYSTORE_B64" | tr -d '\r\n' | base64 --decode > "$KS_FILE"
-          if [[ ! -s "$KS_FILE" ]]; then
-            echo "::error::Decoded ANDROID_KEYSTORE_BASE64 file is empty." >&2
-            exit 1
-          fi
-          chmod 600 "$KS_FILE"
-          if ! keytool -list -keystore "$KS_FILE" -alias "$KEY_ALIAS" -storepass "$KEY_PASSWORD" >/dev/null 2>&1; then
-            echo "::error::Failed to validate ANDROID_KEYSTORE_BASE64 / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD with keytool." >&2
-            exit 1
-          fi
-          CERT_FILE="$RUNNER_TEMP/moss-release-signing-cert.der"
-          keytool -exportcert -keystore "$KS_FILE" -alias "$KEY_ALIAS" -storepass "$KEY_PASSWORD" -file "$CERT_FILE"
-          test -s "$CERT_FILE"
-          CERT_SHA256="$(sha256sum "$CERT_FILE" | awk '{print $1}')"
-          if [[ ! "$CERT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::Cannot derive Android release certificate SHA-256." >&2
-            exit 1
-          fi
-          printf 'MOSS_ANDROID_EXPECTED_CERT_SHA256=%s\n' "$CERT_SHA256" >> "$GITHUB_ENV"
-
-          cat > "$ANDROID_DIR/keystore.properties" <<EOF
-          storeFile=$KS_FILE
-          keyAlias=$KEY_ALIAS
-          password=$KEY_PASSWORD
-          EOF
-          chmod 600 "$ANDROID_DIR/keystore.properties"
-          echo "MOSS_REQUIRE_ANDROID_RELEASE_SIGNING=true" >> "$GITHUB_ENV"
-          echo "Verified repository fixed Android release keystore for alias '$KEY_ALIAS'."
-
-      - name: Build Android arm64 Release APK
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          MOSS_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          GRADLE_OPTS: '-Dorg.gradle.daemon=false'
-        run: |
-          OVERLAY="$RUNNER_TEMP/tauri-android-overlay.json"
-          python3 - "$OVERLAY" "$VERSION" <<'PY'
-          import json, sys
-          path, ver = sys.argv[1:3]
-          parts = [int(x) for x in ver.split("-")[0].split(".")[:3]]
-          while len(parts) < 3:
-              parts.append(0)
-          version_code = max(1, parts[0] * 1000000 + parts[1] * 1000 + parts[2])
-          with open(path, "w", encoding="utf-8") as fp:
-              json.dump({
-                  "version": ver,
-                  "build": {"beforeBuildCommand": ""},
-                  "bundle": {"android": {"versionCode": version_code}},
-              }, fp)
-          PY
-
-          pushd apps/desktop/src-tauri >/dev/null
-          cargo tauri android build --target aarch64 --apk --ci --config "$OVERLAY"
-          popd >/dev/null
-
-          mkdir -p target/release-assets
-          APK_SRC="apps/desktop/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk"
-          test -s "$APK_SRC"
-          # Build Tools 37 changed --print-certs to report signers by signature scheme.
-          APKSIGNER="$ANDROID_HOME/build-tools/$ANDROID_RELEASE_BUILD_TOOLS/apksigner"
-          if [[ ! -x "$APKSIGNER" ]]; then
-            echo "::error::Android apksigner is required for release verification." >&2
-            exit 1
-          fi
-          EXPECTED_SHA256="${MOSS_ANDROID_EXPECTED_CERT_SHA256:-}"
-          SIGNING_INFO="$("$APKSIGNER" verify --print-certs "$APK_SRC")"
-          ACTUAL_SHA256="$(printf '%s\n' "$SIGNING_INFO" | awk -F': ' '/^Signer #[0-9]+ certificate SHA-256 digest: / {print tolower($2)}')"
-          if [[ ! "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ || "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
-            printf 'Expected certificate SHA-256: %s\nAPK certificate SHA-256: %s\n' "$EXPECTED_SHA256" "${ACTUAL_SHA256:-<missing>}" >&2
-            echo "::error::APK signer does not match the configured Android release certificate." >&2
-            exit 1
-          fi
-          cp "$APK_SRC" "target/release-assets/MOSS_${VERSION}_android_aarch64.apk"
-          if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
-            cargo tauri signer sign --app-version "$VERSION" "target/release-assets/MOSS_${VERSION}_android_aarch64.apk"
-            test -s "target/release-assets/MOSS_${VERSION}_android_aarch64.apk.sig"
-          fi
-          rm -f ~/.gradle/caches/modules-2/modules-2.lock ~/.gradle/caches/modules-2/gc.properties
-          find ~/.gradle/caches/ -name "*.lock" -delete || true
-
-      - uses: actions/upload-artifact@v4
-        with:
-          compression-level: 0
-          name: asset-android-apk
-          path: target/release-assets/*
-          retention-days: 3
+    if: needs.prepare.outputs.prebuilt_run_id == ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-release.yml
+    with:
+      commit: ${{ needs.prepare.outputs.commit }}
+      version: ${{ needs.prepare.outputs.version }}
 
   publish:
-    name: 3. Publish GitHub Release
-    needs:
-      - prepare
-      - windows-lite
-      - windows-offline-voice
-      - macos-universal
-      - android-apk
+    name: 3. Verify, Sign & Publish GitHub Release
+    needs: [prepare, build]
     if: >-
-      always() &&
+      !cancelled() &&
       needs.prepare.result == 'success' &&
-      needs.windows-lite.result == 'success' &&
-      needs.macos-universal.result == 'success' &&
-      needs.android-apk.result == 'success' &&
-      (needs.windows-offline-voice.result == 'success' || needs.windows-offline-voice.result == 'skipped')
+      (needs.build.result == 'success' ||
+      (needs.build.result == 'skipped' && needs.prepare.outputs.prebuilt_run_id != ''))
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
     env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ${{ needs.prepare.outputs.tag }}
       VERSION: ${{ needs.prepare.outputs.version }}
+      COMMIT: ${{ needs.prepare.outputs.commit }}
       SIDECAR_READY: ${{ needs.prepare.outputs.sidecar_release_ready }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
           # 发布说明需要标签和提交历史，旧版本的文件内容无需提前下载。
           fetch-depth: 0
           filter: blob:none
 
-      - name: Download all platform release assets
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: release-tools
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Download unsigned packages
         uses: actions/download-artifact@v4
         with:
           pattern: asset-*
           path: dist
           merge-multiple: true
+          run-id: ${{ needs.prepare.outputs.prebuilt_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Download release manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: release-manifest-v${{ needs.prepare.outputs.version }}
+          path: release-manifest
+          run-id: ${{ needs.prepare.outputs.prebuilt_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify commit, version, license gate & SHA-256
+        run: >-
+          node release-tools/scripts/release-prebuilt.mjs verify
+          --dir dist --manifest release-manifest/manifest.json
+          --commit "$COMMIT" --version "$VERSION" --sidecar-ready "$SIDECAR_READY"
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli
+
+      - name: Sign Android APK & in-app update packages
+        env:
+          ANDROID_RELEASE_BUILD_TOOLS: '36.0.0'
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          # 应用内更新签名私钥，未配置时不生成更新签名，只发普通安装包
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMGR" --licenses > /dev/null || true
+          "$SDKMGR" --install "build-tools;$ANDROID_RELEASE_BUILD_TOOLS"
+          bash release-tools/scripts/sign-release-assets.sh dist "$VERSION" "$SIDECAR_READY"
 
       - name: Generate in-app update manifest (latest.json)
         run: |
@@ -741,6 +341,9 @@ jobs:
           # END RELEASE_NOTES_GENERATOR
 
       - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           if [[ "$SIDECAR_READY" == "true" ]]; then
             MAC_LABEL="macOS 通用版安装包 (Apple Silicon + Intel，含离线语音)"

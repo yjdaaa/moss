@@ -80,7 +80,7 @@ Android APK 内 `lib/arm64-v8a/libmoss_desktop_lib.so` 与本次已编译 Rust s
 
 - `scripts/voice-helper/audit-native-licenses.ps1` 在预编译 archive 缺失时同样核查 `native-source-evidence.json`（含 `review_status=approved` 与空 `limitations`）并校验 `rust-source-evidence.json` 审批状态；跨平台校验由 `scripts/voice-helper/check-sidecar-license-gate.mjs` 同步执行（含 macOS 原生 provenance 门禁）。
 - `scripts/voice-helper/build-sidecar-installer.ps1` 默认执行 `-RequireComplete` 失败关闭（仅内部非分发软件验证需显式 `-AllowUnauditedInternal` 且禁止 `-EmitGplSourceZip`）；`scripts/build-macos-installer.sh` 默认产出不含 sidecar 的普通安装包（`--without-voice-sidecar`），传 `--with-voice-sidecar` 时由上述门禁拦截（内部验收需 `MOSS_ALLOW_UNAUDITED_SIDECAR=1`）。
-- `.github/workflows/release.yml` 与 `.github/workflows/release-macos.yml` 在发布阶段自动执行该门禁：未闭环前扣留 `windows-offline-voice`、`gpl-source` 与 macOS sidecar，仅发布普通安装包并按真实产物写出 `latest.json` 与 Release 资产列表。
+- `.github/workflows/build-release.yml`、`release.yml` 与 `release-macos.yml` 自动执行该门禁（预打包与发布各查一次，结论不同就停止）：未闭环前扣留 `windows-offline-voice`、`gpl-source` 与 macOS sidecar，仅发布普通安装包并按真实产物写出 `latest.json` 与 Release 资产列表。
 
 ## 2026-11-18 发布门禁
 
