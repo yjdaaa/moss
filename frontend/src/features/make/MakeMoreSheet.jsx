@@ -1,8 +1,9 @@
-import React, { useState } from "react";
+import React from "react";
 import { Download, RotateCcw, Target } from "lucide-react";
 import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
+import { REGISTRATION_SESSION_KEY } from "../../shared/device/registrationState.js";
+import { DrawRegistration } from "../../shared/engrave/components/DrawRegistration.jsx";
 import { FillFields } from "../../shared/engrave/components/FillFields.jsx";
-import RegistrationPanel from "../../shared/engrave/components/RegistrationPanel.jsx";
 import {
   fillSettingsSummary,
   materialLayerHint,
@@ -54,8 +55,6 @@ export function MakeMoreSheet({
   onLog = null,
   disableRegistration = false,
 }) {
-  const [showRegistration, setShowRegistration] = useState(false);
-
   if (!open || !draft) return null;
 
   const {
@@ -378,30 +377,20 @@ export function MakeMoreSheet({
           />
         ) : null}
         {workflow?.workflow_id ? (
-          <Row
-            tile={<Tile tone="gray" icon={<Target />} />}
-            title="对准两个标记点"
-            subtitle="往印好的东西上补刻"
-            chevron
-            onClick={() => setShowRegistration((v) => !v)}
+          <DrawRegistration
+            idPrefix="wb-reg"
+            rootId="wb-registration"
+            sessionKey={REGISTRATION_SESSION_KEY}
+            workflow={workflow}
+            connectionForm={connectionForm}
+            connectionStatus={connectionStatus}
+            machineMotion={motionPayload?.machine_motion}
+            workArea={{ width_mm: maxWidthMm, height_mm: maxHeightMm }}
+            disabled={disableRegistration}
+            onLog={onLog}
+            onRegistered={(wf) => onAdoptRegistered?.(wf, "对位预览")}
+            leading={<Tile tone="gray" icon={<Target />} />}
           />
-        ) : null}
-        {showRegistration && workflow?.workflow_id ? (
-          <CardBlock>
-            <RegistrationPanel
-              workflow={workflow}
-              connectionForm={connectionForm}
-              connectionStatus={connectionStatus}
-              machineMotion={motionPayload?.machine_motion}
-              workArea={{ width_mm: maxWidthMm, height_mm: maxHeightMm }}
-              disabled={disableRegistration}
-              onLog={onLog}
-              onRegistered={(wf) => {
-                onAdoptRegistered?.(wf, "对位预览");
-                setShowRegistration(false);
-              }}
-            />
-          </CardBlock>
         ) : null}
         <Row
           tile={<Tile tone="gray" icon={<Download />} />}

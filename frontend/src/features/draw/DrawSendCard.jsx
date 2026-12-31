@@ -3,7 +3,7 @@ import { Download } from "lucide-react";
 import { DrawFeedback } from "./DrawFeedback.jsx";
 import { DrawJog } from "./DrawJog.jsx";
 import { DrawLiveOverride } from "./DrawLiveOverride.jsx";
-import { DrawRegistration } from "./DrawRegistration.jsx";
+import { DrawRegistration } from "../../shared/engrave/components/DrawRegistration.jsx";
 import { ORIGIN_LABELS, drawOriginKind } from "./drawFormat.js";
 import { drawTargetMissingText } from "../../shared/engrave/drawConnection.js";
 import {

@@ -112,7 +112,7 @@
 - **空跑断点、外框切不透反馈与两点对位同步（2026-12-13，r112 第一档）**：
   - ① `estopResumeState.js`（`sendProgressFromResult`、`canResumeJob`、`getDryRunResumeBlockedMessage`）同步消费后端 `send_result.dry_run` / `resume_blocked_code` / `resume_blocked_reason` 与系统 `dryRunStatus.enabled`，空跑断点在关闭空跑或到期后在创作会话与画板均隐藏续雕入口并就地显示「这个断点是空跑时记的，请从头重新发送」（`[data-testid="make-hint"]` / `#draw-dry-run-resume-notice`），进度条状态随 `canResume` 区分「已暂停取消（可续雕）」与「已取消（不可续雕）」；
   - ② `FeedbackPanel.jsx` 对 `target_stage === "border_cut"` 标注外框切割并在采用确认框写明内文雕刻不变，`workbenchFeedbackInputs` 不再反向打开左侧内文自定义参数；
-  - ③ `RegistrationPanel.jsx`（`registrationState.js::registrationPreviewPayload`）在调 `/api/registration/preview` 时一并附带当前连接目标 `target` 与有效幅面 `work_area_width_mm` / `work_area_height_mm`。
+  - ③ 统一两点对位组件 `shared/engrave/components/DrawRegistration.jsx`（`registrationState.js::registrationPreviewPayload`）在调 `/api/registration/preview` 时一并附带当前连接目标 `target` 与有效幅面 `work_area_width_mm` / `work_area_height_mm`。
 - **多图层扫描与切缝、跨页填充设置同步、线距签名、材料库轮询与目标键一致（2026-12-13，A2 同步修复）**：
   - ① 画板多图层（`drawLayers.js` / `DrawMaterialCard.jsx` / `useDrawMaterials.js`）在含图片层但无矢量填充层时并入 `rasterScanPayload` 并在界面显示独立扫描设置面板（`#draw-scan-fill-options`），多图层推荐经 `composeLayeredMaterialRecommendation` 合并 `fill_options` / `cut_options` 交给 `applyRecommendationLayer`，未改动默认切割项且未套用材料库切割项时省略 `cut_options` 以保留后端材料库切缝补偿；
   - ② `fillOptions.js` 写入 `moss.fillSettings.v1` 时广播 `moss:fill-settings-updated` 并提供增量合并写入 `mergeWriteFillSettings` 与跨标签 `storage` 订阅 `subscribeFillSettingsUpdated`，创作会话 / 常驻画板（`useLaserMachineCalibration.js`）与材料试刻（`useTestBurn.js`）同步刷新并不再用旧 state 整包覆盖；

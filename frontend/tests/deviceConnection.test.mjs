@@ -927,7 +927,7 @@ test("只点另一张通道卡：连接摘要如实显示后端仍连着的原�
   const registration = readPageSource("shared/device/useRegistration.js");
   assert.match(registration, /const blocked = disabled \|\| Boolean\(working\) \|\| Boolean\(elsewhereKey\);/);
   const monitor = readPageSource("features/make/MakeMoreSheet.jsx");
-  const panel = monitor.slice(monitor.indexOf("<RegistrationPanel"), monitor.indexOf("/>", monitor.indexOf("<RegistrationPanel")));
+  const panel = monitor.slice(monitor.indexOf("<DrawRegistration"), monitor.indexOf("/>", monitor.indexOf("<DrawRegistration")));
   assert.match(panel, /connectionStatus=\{connectionStatus\}/, "工作台要把连接状态交给对位面板");
   const drawSend = readPageSource("features/draw/DrawSendCard.jsx");
   const drawReg = drawSend.slice(drawSend.indexOf("registration={canActOnWorkflow ? {"), drawSend.indexOf("} : null} />"));

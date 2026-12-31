@@ -392,10 +392,9 @@ try {
   assert.equal(apiCalls.lastTextBody?.width_mm, 80);
   assert.equal(apiCalls.lastTextBody?.height_mm, 40);
 
-  // 对位移到「更多设置」里，方向键只在开启点动后显示，记录两点前不可生成对位预览。
+  // 对位移到「更多设置」里，点一次即展开；方向键只在开启点动后显示，记录两点前不可生成对位预览。
   await page.getByTestId("make-row-more").click();
-  await page.getByRole("button", { name: /^对准两个标记点/ }).click();
-  await page.locator("#wb-registration > summary").click();
+  await page.locator("#wb-registration-toggle").click();
   await page.locator("#wb-reg-arm-jog").waitFor();
   assert.equal(await page.getByRole("group", { name: "十字点动方向" }).count(), 0);
   const registration = page.locator("#wb-reg-preview");

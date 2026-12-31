@@ -138,7 +138,7 @@
 - **画板弹层与提示**（2026-12-26，融合技术书 r149）：
   - 弹层一律用 `src/ui` 控件，每个先只露出最常用的几样。
   - ① 「怎么刻」（`DrawCraftPanel.jsx`）：刻法与“这次自定义功率和速度”直接可见，分层、图片怎么转、更多设置收进可展开行；填充、切割与走刀细项 `shared/engrave/components/FillFields.jsx` 与创作弹层共用。
-  - ② 「预览与任务」（`DrawSendCard.jsx`）：有任务时进度最前，其后依次是效果图、起点与走边框、移动激光头（`DrawJog.jsx`）、对准两个标记点（`DrawRegistration.jsx`，逻辑在 `useRegistration.js`，与工作台面板共用），默认收起的原始刀路与导出放最后；材料、大小、功率与设备连接不重复。
+  - ② 「预览与任务」（`DrawSendCard.jsx`）：有任务时进度最前，其后依次是效果图、起点与走边框、移动激光头（`DrawJog.jsx`）、对准两个标记点（`shared/engrave/components/DrawRegistration.jsx`，逻辑在 `useRegistration.js`，与开刻弹层「更多设置」共用），默认收起的原始刀路与导出放最后；材料、大小、功率与设备连接不重复。
   - ③ 开刻确认（`SendConfirmDialog.jsx`）的清单、提醒与措辞取自 `engrave/makeConfirmPrompt.js::buildMakeConfirmDialogOptions`，另加逐层参数、对位说明与 SD 卡开关；按钮为“确认开刻 / 确认空跑 / 存到 SD 卡里刻”，默认焦点、回车不发、重复刻勾选与急停收起不变。
   - ④ 画布提示（`useDrawStatus.js`）按字数停留几秒后消失；没同步、预览失败、状态未知，以及发送被拒、加工没完成等 `{ sticky: true }` 的提示一直留着。导入时有内容没能导入会弹窗说明。
   - ⑤ 尺寸最多一位小数，时间按整秒或“约 1 分 20 秒”。
@@ -163,13 +163,13 @@
   - 展开结果全部再走原白名单清洗，输出不含 `<use>` / `<symbol>`。
   - ② **工作台图片入口支持 `.svg`**：`WorkbenchImageTool` 接受 `.svg`，经 `isSvgFile` 识别后不调用 `/api/upload`、不走位图流程，直接在浏览器本地 `extractSvgVectors` 解析清洗并经内存交接（`offerDrawVector` / `DRAW_VECTOR_EVENT`）跳到 `/draw` 放入画板（与 `CameraPage` 参考底图同模式；桌面、网页与手机局域网共用同一前端本地解析，不经后端中转）。
   - ③ **`<text>` 可见提示与统一摘要**：跳过 `<text>` 时摘录前 3 段非空文本（单段截断 16 字）并附引导“文字请用工作台『矢量文字』重新添加，或在设计软件里先把文字转曲再导出”；`ignoredSummary` 与 `formatSvgImportStatus` 统一区分已展开的复用图形数、因外部链接 / 超限 / 循环丢弃数、跳过文字段数与其他忽略标签。
-- **两点对位**（2026-11-16，对齐 LightBurn Print and Cut，无摄像头，融合技术书 r39）：
-  - 工作台生成预览后，加工监视舱辅助条下方出现默认收起的 `shared/engrave/components/RegistrationPanel.jsx`（`#wb-registration`，复用填充设置的折叠框样式），纯逻辑在 `registrationState.js`（单元测试 `tests/registrationState.test.mjs`）。步骤：
-  - ① 两个设计参考点 `#wb-reg-anchor-1/2` 从任务出光范围（`jobBounds`：优先 `frame_hull_mm` 外接矩形，不含光栅过扫描；否则 `frame_mm`）的左下 / 右下 / 右上 / 左上 / 中心中选，或“自定义（距左下角）”填 mm；
-  - ② 点动：先点 `#wb-reg-arm-jog` 弹 `showConfirm`（说明机器将移动、激光关闭）后才出现方向键 `#wb-reg-jog-{x-,x+,y+,y-}` 与步长 `#wb-reg-step`（0.1 / 1 / 10 mm），每次点击走既有 `/api/safe-action {action:"relative_move", confirmed:true, feed_rate:1000}`（`jogRequest` + `estopTargetArgs`，严格模式下照常按 R3 授权；失败即关闭点动）；
-  - ③ `#wb-reg-record-1` / `#wb-reg-record-2` 依次调 `/api/registration/read-position`（只发状态查询，机器不在 Idle 时后端拒绝），记下坐标与 MPos / WPos 类型；
-  - ④ 可勾选 `#wb-reg-allow-scale`；
-  - ⑤ `#wb-reg-preview` 先再读一次位置，离第 2 个标记点超过 0.1 mm（`START_DRIFT_TOLERANCE_MM`）或坐标类型变了就拒绝，再调 `/api/registration/preview`，成功后经 `adoptDerivedWorkflow`（与“采用调参建议”共用）把新 workflow 设为当前任务、重新加载预览图与 G-code，日志与面板 `#wb-reg-result` 写明旋转、缩放、残差与原起点偏移。
+- **两点对位**（2026-11-16，对齐 LightBurn Print and Cut，无摄像头，融合技术书 r39；2026-12-31 统一为单一共享组件）：
+  - 开刻弹层「更多设置」与画板「预览与任务」共用 `shared/engrave/components/DrawRegistration.jsx`（单层 `Disclosure`，点一次即展开；开刻弹层传 `rootId="wb-registration"` / `idPrefix="wb-reg"`，画板传 `rootId="draw-registration"` / `idPrefix="draw-reg"` 与 `onOpenJog`），纯逻辑在 `registrationState.js` 与 `useRegistration.js`（单元测试 `tests/registrationState.test.mjs`、`tests/drawRegistration.test.mjs`）。步骤：
+  - ① 两个设计参考点 `#*-anchor-1/2` 用 `ui/Picker`（`PickRow`）从任务出光范围（`jobBounds`：优先 `frame_hull_mm` 外接矩形，不含光栅过扫描；否则 `frame_mm`）的左下 / 右下 / 右上 / 左上 / 中心中选（副标题显示设计坐标 mm），或“自定义（距左下角）”填 mm；无相对起点范围时提示先生成轨迹或选自定义；
+  - ② 点动：画板内传 `onOpenJog` 提供「去移动」跳到上方 `DrawJog`；开刻弹层不传 `onOpenJog` 时内置点动——先点 `#wb-reg-arm-jog` 弹 `showConfirm`（说明机器将移动、激光关闭）后才出现步长分段 `#wb-reg-step`（0.1 / 1 / 10 mm）与十字方向键 `#wb-reg-jog-{x-,x+,y+,y-}`，每次点击走既有 `/api/safe-action {action:"relative_move", confirmed:true, feed_rate:1000}`（`jogRequest` + `estopTargetArgs`，严格模式下照常按 R3 授权；失败即关闭点动）；
+  - ③ `#*-record-1` / `#*-record-2` 依次调 `/api/registration/read-position`（只发状态查询，机器不在 Idle 时后端拒绝），记下坐标与 MPOS / WPOS 类型；
+  - ④ 可开启 `#*-allow-scale`（允许跟着放大缩小）；
+  - ⑤ `#*-preview` 先再读一次位置，离第 2 个标记点超过 0.1 mm（`START_DRIFT_TOLERANCE_MM`）或坐标类型变了就拒绝，再调 `/api/registration/preview`，成功后经 `adoptDerivedWorkflow`（画板经 `adoptRegistered`）把新 workflow 设为当前任务、重新加载预览图与 G-code，日志与面板 `#*-result` 写明旋转、缩放、残差与原起点偏移；「重新来」`#*-reset` 清除两点记录并关闭点动与点射。
   - 新任务的 `origin_note`（“开刻前激光头必须停在第 2 个对位标记上”）进入“开始雕刻”确认框的“对刀起点”。
   - 之后照常“先走边框”（范围为变换后的 `frame_mm` / `frame_hull_mm`，相对第 2 个标记点）与“开始雕刻”二次确认。
   - 原任务、设计点、记录点与“允许缩放”存在 `sessionStorage` 的 `moss-registration-v1`（关闭页面即清空；当前任务换成另一个非对位任务时清掉记录点）。加工中、预览过期或忙碌时整块禁用。不读摄像头。

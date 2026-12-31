@@ -21,7 +21,7 @@ import {
   imageModeFields,
   normalizeImageMode,
 } from "../../shared/engrave/workbenchParams.js";
-import { PickRow } from "./PickRow.jsx";
+import { PickRow } from "../../shared/engrave/components/PickRow.jsx";
 
 const STYLE_LABELS = { outline: "只描边", fill: "填满", cut: "切下来" };
 
