@@ -150,14 +150,12 @@ body:has(#draw-keepalive[aria-hidden="true"]) :is([data-draw-overlay], .excalidr
   font-variant-numeric: tabular-nums;
 }
 
-.m-spin,
-.spin {
+.m-spin {
   animation: mSpin 1s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .m-spin,
-  .spin {
+  .m-spin {
     animation: none;
   }
 }

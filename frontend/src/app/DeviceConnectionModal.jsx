@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Button, CardBlock, Field, Group, LinkButton, Row, Sheet, Tile } from "../ui/index.js";
 import "../features/device/laser.css";
-import { AlertTriangle, CheckCircle2, RefreshCw, Usb, Wifi } from "lucide-react";
+import "./deviceConnectionModal.css";
+import { AlertTriangle, CheckCircle2, ChevronDown, RefreshCw, Usb, Wifi } from "lucide-react";
 import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../api/client.js";
 import { showPrompt } from "../ui/appDialog.js";
 import { controllerLabel, discoveryOutcome } from "../shared/device/controllerDiscovery.js";
@@ -320,6 +321,9 @@ function DeviceConnectionModalBody({
             text: `当前状态未知：${connectionStatus.summary || "设备存在运行中或待确认停机任务"}`,
           }
         : connectionStatus?.checkedAt
+          && (!connectionStatus.connected
+            || connectionStatus.liveStatus?.state === "Alarm"
+            || Boolean(connectionStatus.liveStatus?.non_idle))
           ? {
               tone: connectionStatus.connected
                 ? connectionStatus.liveStatus?.state === "Alarm"
@@ -368,66 +372,74 @@ function DeviceConnectionModalBody({
           </CardBlock>
         </Group>
       )}
-      <Group label="连接方式" role="radiogroup" aria-label="选择通信链路">
-        {channelCards.map((card) => (
-          <Row key={card.mode} id={`conn-channel-${card.mode}`} role="radio" aria-checked={card.selected}
-            tile={<Tile tone={card.selected ? "blue" : "gray"} icon={card.mode === "serial" ? <Usb /> : <Wifi />} />}
-            title={card.title} subtitle={card.targetText} value={card.connected ? "已连接" : card.badge}
-            disabled={editLocked} selected={card.selected}
-            onClick={() => {
-              if (effectiveMode !== card.mode) {
-                setConnectionMode(card.mode);
-                setNotice(null);
-              }
-            }} />
-        ))}
-      </Group>
-      {effectiveMode === "serial" ? (
-        <Group label="插 USB 线连接" note={<span id="wb-serial-probe-hint">连接时会打开所选串口。有些 ESP32 或 Arduino 板子会自动重启，加工中不要连接别的串口。</span>}>
-          <CardBlock>
-            <label htmlFor="conn-serial-port">USB 串口</label>
-            <select id="conn-serial-port" value={serialPort} disabled={editLocked}
-              onChange={async (e) => {
-                const selectEl = e.target;
-                const chosen = selectEl.value;
-                if (chosen === "__custom__") {
-                  selectEl.value = serialPort || "";
-                  const serialHint = defaultSerialPortHint();
-                  const custom = await showPrompt(serialHint.prompt, {
-                    title: "手动输入串口号",
-                    defaultValue: serialPort || serialHint.fallback,
-                    placeholder: serialHint.fallback,
-                  });
-                  if (custom && custom.trim()) {
-                    const p = custom.trim();
-                    if (!serialPorts.includes(p)) {
-                      setSerialPorts((prev) => [...prev, p]);
-                    }
-                    setSerialPort(p);
-                    setNotice(null);
-                  }
-                } else {
-                  setSerialPort(chosen);
+      {channelCards.length > 1 && (
+        <Group label="连接方式" role="radiogroup" aria-label="选择通信链路">
+          {channelCards.map((card) => (
+            <Row key={card.mode} id={`conn-channel-${card.mode}`} role="radio" aria-checked={card.selected}
+              tile={<Tile tone={card.selected ? "blue" : "gray"} icon={card.mode === "serial" ? <Usb /> : <Wifi />} />}
+              title={card.title} subtitle={card.targetText} value={card.connected ? "已连接" : card.badge}
+              disabled={editLocked} selected={card.selected}
+              onClick={() => {
+                if (effectiveMode !== card.mode) {
+                  setConnectionMode(card.mode);
                   setNotice(null);
                 }
-              }}
-            >
-              {serialPort && !serialPorts.includes(serialPort) && <option value={serialPort}>{serialPort}</option>}
-              {!serialPorts.length && !serialPort && <option value="" disabled>请先刷新串口或手动输入</option>}
-              {serialPorts.map((port) => <option key={port} value={port}>{port}</option>)}
-              <option value="__custom__">手动输入串口…</option>
-            </select>
+              }} />
+          ))}
+        </Group>
+      )}
+      {effectiveMode === "serial" ? (
+        <Group label="插 USB 线连接" note={<span id="wb-serial-probe-hint">连接时会打开所选串口，部分控制板可能自动重启；请尽量在空闲时连好并保持在线（同机最多 1 串口 + 4 Wi-Fi）。</span>}>
+          <CardBlock>
+            <label htmlFor="conn-serial-port">USB 串口</label>
+            <div className="m-conn-select-wrap">
+              <select id="conn-serial-port" value={serialPort} disabled={editLocked}
+                onChange={async (e) => {
+                  const selectEl = e.target;
+                  const chosen = selectEl.value;
+                  if (chosen === "__custom__") {
+                    selectEl.value = serialPort || "";
+                    const serialHint = defaultSerialPortHint();
+                    const custom = await showPrompt(serialHint.prompt, {
+                      title: "手动输入串口号",
+                      defaultValue: serialPort || serialHint.fallback,
+                      placeholder: serialHint.fallback,
+                    });
+                    if (custom && custom.trim()) {
+                      const p = custom.trim();
+                      if (!serialPorts.includes(p)) {
+                        setSerialPorts((prev) => [...prev, p]);
+                      }
+                      setSerialPort(p);
+                      setNotice(null);
+                    }
+                  } else {
+                    setSerialPort(chosen);
+                    setNotice(null);
+                  }
+                }}
+              >
+                {serialPort && !serialPorts.includes(serialPort) && <option value={serialPort}>{serialPort}</option>}
+                {!serialPorts.length && !serialPort && <option value="" disabled>请先刷新串口或手动输入</option>}
+                {serialPorts.map((port) => <option key={port} value={port}>{port}</option>)}
+                <option value="__custom__">手动输入串口…</option>
+              </select>
+              <ChevronDown className="m-conn-select-chev" aria-hidden="true" />
+            </div>
           </CardBlock>
-          <Row id="conn-refresh-ports" title={portsBusy ? "正在找串口…" : "刷新串口"} leading={<RefreshCw size={18} />}
+          <Row id="conn-refresh-ports" title={portsBusy ? "正在找串口…" : "刷新串口"} tile={<Tile tone="gray" icon={<RefreshCw />} />}
             disabled={portsBusy || editLocked} onClick={refreshSerialPorts} chevron />
           <CardBlock>
             <label htmlFor="conn-baudrate">通信速率（波特率）</label>
-            <select id="conn-baudrate" value={baudrate} disabled={editLocked}
-              onChange={(e) => { setBaudrate(Number(e.target.value)); setNotice(null); }}>
-              {SERIAL_BAUDRATES.map((rate) => (
-                <option key={rate} value={rate}>{rate === 115200 ? "115200（默认）" : rate}</option>
-              ))}
-            </select>
+            <div className="m-conn-select-wrap">
+              <select id="conn-baudrate" value={baudrate} disabled={editLocked}
+                onChange={(e) => { setBaudrate(Number(e.target.value)); setNotice(null); }}>
+                {SERIAL_BAUDRATES.map((rate) => (
+                  <option key={rate} value={rate}>{rate === 115200 ? "115200（默认）" : rate}</option>
+                ))}
+              </select>
+              <ChevronDown className="m-conn-select-chev" aria-hidden="true" />
+            </div>
           </CardBlock>
         </Group>
       ) : (
@@ -439,25 +451,28 @@ function DeviceConnectionModalBody({
             {discoveredChoices.length > 1 && (
               <CardBlock>
                 <label htmlFor="wb-discovered-controllers">选择发现的雕刻机</label>
-                <select id="wb-discovered-controllers" disabled={editLocked}
-                  value={
-                    discoveredChoices.find((c) => c.ip === networkHost && c.telnet_port === telnetPort)
-                      ? `${networkHost}:${telnetPort}`
-                      : ""
-                  }
-                  onChange={(e) => {
-                    const picked = discoveredChoices.find((c) => `${c.ip}:${c.telnet_port}` === e.target.value);
-                    if (picked) {
-                      pickController(picked);
-                      setNotice(null);
+                <div className="m-conn-select-wrap">
+                  <select id="wb-discovered-controllers" disabled={editLocked}
+                    value={
+                      discoveredChoices.find((c) => c.ip === networkHost && c.telnet_port === telnetPort)
+                        ? `${networkHost}:${telnetPort}`
+                        : ""
                     }
-                  }}
-                >
-                  <option value="" disabled>找到 {discoveredChoices.length} 台，请选择…</option>
-                  {discoveredChoices.map((c) => (
-                    <option key={`${c.ip}:${c.telnet_port}`} value={`${c.ip}:${c.telnet_port}`}>{controllerLabel(c)}</option>
-                  ))}
-                </select>
+                    onChange={(e) => {
+                      const picked = discoveredChoices.find((c) => `${c.ip}:${c.telnet_port}` === e.target.value);
+                      if (picked) {
+                        pickController(picked);
+                        setNotice(null);
+                      }
+                    }}
+                  >
+                    <option value="" disabled>找到 {discoveredChoices.length} 台，请选择…</option>
+                    {discoveredChoices.map((c) => (
+                      <option key={`${c.ip}:${c.telnet_port}`} value={`${c.ip}:${c.telnet_port}`}>{controllerLabel(c)}</option>
+                    ))}
+                  </select>
+                  <ChevronDown className="m-conn-select-chev" aria-hidden="true" />
+                </div>
               </CardBlock>
             )}
           </Group>
@@ -482,18 +497,24 @@ function DeviceConnectionModalBody({
           </Group>
         </>
       )}
-      <p className="m-gnote">同一台机器最多可连 1 台 USB 和 4 台 Wi-Fi 设备。USB 请在空闲时连好并保持在线。</p>
       {isCurrentTargetConnected && modalPeripherals && (
         <Group id="conn-machine-peripherals">
-          <Row title="吹气泵" subtitle={modalPeripherals.airAssistLabel || "未知"} />
+          <Row title="气泵" subtitle={modalPeripherals.airAssistLabel || "未知"} />
           <Row title="功率映射" subtitle={modalPeripherals.speedMap || "未知"} />
           {modalPeripherals.speedMapWarning && <CardBlock id="conn-speed-map-warning" role="note">{modalPeripherals.speedMapWarning}</CardBlock>}
         </Group>
       )}
       {isCurrentTargetConnected && linkTarget && (
         <Group id="conn-link-check">
-          <Row title="通信速度" subtitle={<span id="conn-link-check-result">{linkText || "还没测过"}</span>} />
-          <Row title="去机器体检测一下" id="conn-link-check-goto" onClick={handleGotoAiCheckup} disabled={modalBusy} chevron />
+          <Row
+            id="conn-link-check-goto"
+            title="通信速度"
+            subtitle={<span id="conn-link-check-result">{linkText || "还没测过"}</span>}
+            value="去机器体检测一下"
+            onClick={handleGotoAiCheckup}
+            disabled={modalBusy}
+            chevron
+          />
         </Group>
       )}
     </Sheet>

@@ -5,7 +5,7 @@
 ## 3.1 全局“小智 · 雕刻同步”小窗与画板矢量模式（2026-11-16，融合技术书 r33）
 
 - **全局“小智 · 雕刻同步”小窗**：
-  - `app/VoiceActivityDock.jsx` 显示右下角小智活动条，手机避开底栏。任务收回顶栏后，点活动条的进度可重新打开任务面板。活动条只读，不发写请求，不显示对话内容。
+  - `app/VoiceActivityDock.jsx` 显示右下角小智活动条，手机避开底栏；可见时实时测量自身相对主内容区底边的占用高度写入 `--m-voice-dock-safe-bottom`，由外壳单列（`.m-page`）、两栏（`.m-split`）、滚动避让（`.m-main`）与吸底保存栏（`.m-vsave[data-dirty="true"]`）统一预留底部避让空间，确保任何页面滚到底时主按钮与吸底操作条都能完整露在浮条上方且可点。任务收回顶栏后，点活动条的进度可重新打开任务面板。活动条只读，不发写请求，不显示对话内容。
   - 语音部分只在 `isVoiceCenterAvailable()`、`voice.mode === "builtin"` 且 `device_sessions > 0` 时显示：阶段取自 `/api/system/info` 的 `voice.phase`；
   - 工具名只在非空闲时每 1.5 s 读一次 `voiceApi.builtinStatus({lite:true})` 的 `sessions[].active_tool`（n226 / r104 起后端在 `ToolsStarted` 瞬间即写入实时工具名，不再等到工具执行完毕），按 `voiceDockState.js` 的激光工具表译成中文，非激光工具不显示，一轮结束后“刚才调用”保留 20 s；
   - 多台小智同时在线且有会话处于非空闲对话态时，`voice.devicesText` 前置点名当前活跃设备名称（`activeVoiceDeviceTitle`，如 `<设备名> · 2 台小智在线`）。

@@ -5,7 +5,7 @@
 
 .m-split {
   width: 100%;
-  padding: 16px 32px 48px;
+  padding: 16px 32px calc(48px + var(--m-voice-dock-safe-bottom, 0px));
 }
 
 .m-split-in {

@@ -106,7 +106,7 @@
 
 .m-vsave[data-dirty="true"] {
   position: sticky;
-  bottom: 12px;
+  bottom: calc(12px + var(--m-voice-dock-safe-bottom, 0px));
   z-index: 15;
   padding: 10px 14px;
   border: 1px solid var(--m-line-2);
@@ -138,12 +138,11 @@
 }
 
 @media (max-width: 720px) {
-  .m-vgroup-sum:not(.is-warn) {
-    display: none;
-  }
-
-  .m-vgroup-sum.is-warn {
-    white-space: normal;
+  .m-vgroup-sum {
+    max-width: 55%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
 

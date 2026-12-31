@@ -295,7 +295,7 @@ html.is-tablet-portrait .m-tabbar-item {
 
 /* 竖放平板：设备、设置、材料左右两栏（复用 SplitLayout，左栏约 232px，小平板/折叠屏平滑收到 196px） */
 html.is-tablet-portrait .m-split {
-  padding: 8px 20px 32px;
+  padding: 8px 20px calc(32px + var(--m-voice-dock-safe-bottom, 0px));
 }
 
 html.is-tablet-portrait .m-split-in {

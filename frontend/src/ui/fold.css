@@ -65,15 +65,11 @@
   transform: rotate(90deg);
 }
 
-:is(.ob-card, .wb-card-body, .wb-card-content, .ob-fold, .m-card, .m-fold):has(> .m-fold-h[data-open="false"]) > :not(.m-fold-h) {
+:is(.m-card, .m-fold):has(> .m-fold-h[data-open="false"]) > :not(.m-fold-h) {
   display: none !important;
 }
 
-.wb-card-body:has(.m-fold-h[data-open="false"]) {
-  overflow: hidden !important;
-}
-
-:is(.ob-fold, .m-fold):has(> .m-fold-h[data-open="false"]) {
+.m-fold:has(> .m-fold-h[data-open="false"]) {
   padding-bottom: 10px !important;
   margin-bottom: 10px !important;
 }

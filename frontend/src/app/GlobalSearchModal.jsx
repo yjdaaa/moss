@@ -8,6 +8,7 @@ import {
   CircleX,
   Cpu,
   Folder,
+  KeyRound,
   Layers,
   Moon,
   Move,
@@ -16,7 +17,6 @@ import {
   ScrollText,
   Search,
   Smartphone,
-  Sparkles,
   Target,
   Wifi,
   Wrench,
@@ -38,7 +38,7 @@ import "./globalSearch.css";
 const PAGE_ICONS = Object.freeze({
   wifi: Wifi,
   move: Move,
-  sparkles: Sparkles,
+  key: KeyRound,
   moon: Moon,
   target: Target,
   activity: Activity,
@@ -386,7 +386,7 @@ function GlobalSearchPortal({
                         <b>{renderHighlight(item.title, trimmedQuery)}</b>
                         {item.subtitle ? <small>{renderHighlight(item.subtitle, trimmedQuery)}</small> : null}
                       </span>
-                      <em className="m-gsearch-go">{item.goLabel}</em>
+                      {selected ? <em className="m-gsearch-go" aria-hidden="true">↵</em> : null}
                     </li>
                   );
                 })}
