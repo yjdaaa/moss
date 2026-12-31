@@ -3,11 +3,11 @@ import { Activity, ChevronRight, Move, Scan, ScrollText, Target } from "lucide-r
 import { DEFAULT_READ_TIMEOUT_MS, getJson } from "../../api/client.js";
 import { otherActiveJobBusyReason } from "../../engrave/useEngraveSend.js";
 import { connectedTargetMismatch, resolveAirAssistCapability } from "../../shared/device/deviceConnection.js";
-import { findLinkCapacity, linkCapacityText, linkCheckTarget } from "../../shared/device/linkCheck.js";
+import { findLinkCapacity, linkCapacityParts, linkCheckTarget } from "../../shared/device/linkCheck.js";
 import { drawTargetLabel, drawTargetReady } from "../../shared/engrave/drawConnection.js";
 import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
 import { isExternalMachineBusy } from "../../state/hardwareStatus.js";
-import { Button, Group, LinkButton, Row, Sheet, SplitPaneHeader, Tile } from "../../ui/index.js";
+import { Button, Disclosure, Group, LinkButton, Row, Sheet, SplitPaneHeader, Tile } from "../../ui/index.js";
 import {
   LaserAlerts,
   LaserConnectionCard,
@@ -30,8 +30,14 @@ function useLinkResult(target) {
     });
     return () => { alive = false; };
   }, [target]);
-  if (!target || result?.target !== target) return "未知";
-  return linkCapacityText(findLinkCapacity(result.data, target)) || "还没测过";
+  if (!target || result?.target !== target) {
+    return { short: "未知", detail: "刻照片会不会卡，测一下就知道", dim: true };
+  }
+  const parts = linkCapacityParts(findLinkCapacity(result.data, target));
+  if (!parts) {
+    return { short: "还没测过", detail: "刻照片会不会卡，测一下就知道", dim: true };
+  }
+  return { short: parts.shortValue, detail: parts.detailText, dim: false };
 }
 
 const enabledLabel = (value) => typeof value === "boolean" ? (value ? "已开启" : "已关闭") : "未知";
@@ -72,7 +78,7 @@ export function LaserPage({
     ? current.homingEnabled ?? draft.calibration.effectiveWorkspaceLimits?.safety?.homing_enabled ?? null : null;
   const size = hardware?.x && hardware.y ? `${hardware.x} × ${hardware.y} mm` : "未知";
   const air = verified ? resolveAirAssistCapability(connectionForm, current) : null;
-  const pump = air?.state === "present" ? `支持 ${air.command}` : air?.state === "absent" ? "不支持" : "未知";
+  const pump = air?.state === "present" ? "支持" : air?.state === "absent" ? "不支持" : "未知";
   const link = useLinkResult(current ? linkCheckTarget(connectionForm) : "");
   const frameAvailable = draft.hasDraftContent && workflow?.artifacts?.frame_mm && preview.canActOnPreview;
   const frameBusy = send.isJobActive || framing.framingBusy || preview.isUpdatingPreview
@@ -84,15 +90,6 @@ export function LaserPage({
       : draft.activeTool === "gcode" && workflow
         ? "文件没有边框范围，返回作品查看"
         : "先打开作品，生成预览后再走边框";
-  const frameCompactHint = frameBusy
-    ? "等待当前任务结束"
-    : !current
-      ? "先连接雕刻机"
-      : frameAvailable
-        ? "激光不亮"
-        : draft.activeTool === "gcode" && workflow
-          ? "文件无边框范围"
-          : "先打开作品预览";
   const frameAction = () => {
     if (!current) onOpenConnection();
     else if (frameAvailable) void framing.runFraming();
@@ -100,13 +97,14 @@ export function LaserPage({
     else onNavigate("/");
   };
 
+  const rawSummary = String(connectionStatus?.summary || "").trim();
   const headSubtitle = connected
     ? connectionChannelText(connectionStatus, activeJobs)
     : connectionStatus?.connected === null
       ? "连接状态未知"
-      : (connectionStatus?.summary || "还没连接雕刻机");
+      : (rawSummary && rawSummary !== "未连接" ? rawSummary : "还没连接雕刻机");
 
-  const linkDim = link === "未知" || link === "还没测过";
+  const linkDim = link.dim;
   const sizeDim = size === "未知";
   const pumpDim = pump === "未知" || pump === "不支持";
 
@@ -116,7 +114,7 @@ export function LaserPage({
         {embedded ? (
           <>
             <SplitPaneHeader
-              title="激光雕刻机"
+              title="雕刻机"
               subtitle={headSubtitle}
               actions={
                 connected ? (
@@ -162,7 +160,7 @@ export function LaserPage({
             <div className="m-laser-split-grid">
               <section className="m-card m-laser-bed-card" aria-label="激光头位置">
                 <h3 className="m-laser-card-ttl">激光头在哪</h3>
-                <p className="m-laser-card-sub">点一次走一步，激光不亮</p>
+                <p className="m-laser-card-sub">只显示当前位置，移动请点下方按钮</p>
                 <LaserBedMap
                   connectionStatus={connectionStatus}
                   connectionForm={connectionForm}
@@ -172,7 +170,7 @@ export function LaserPage({
                 <div className="m-laser-bed-acts">
                   <Button
                     id="laser-open-jog"
-                    variant="pri"
+                    variant={connected ? "pri" : "sec"}
                     size="big"
                     icon={<Move aria-hidden="true" />}
                     onClick={() => setPanel("jog")}
@@ -188,10 +186,7 @@ export function LaserPage({
                     title={frameBusy ? "请等当前任务或预览结束" : frameSubtitle}
                     onClick={frameAction}
                   >
-                    <span className="m-laser-frame-tx">
-                      <span>先走一圈边框</span>
-                      <span className="m-laser-frame-hint">{frameCompactHint}</span>
-                    </span>
+                    走边框
                   </Button>
                 </div>
               </section>
@@ -215,7 +210,7 @@ export function LaserPage({
                   onClick={() => setPanel("air")}
                 >
                   <span className="m-laser-info-tx">
-                    <b>吹气泵</b>
+                    <b>气泵</b>
                     <small>吹走烟，边缘更干净</small>
                   </span>
                   <span className={`m-laser-info-val${pumpDim ? " is-dim" : ""}`}>{pump}</span>
@@ -228,9 +223,9 @@ export function LaserPage({
                 >
                   <span className="m-laser-info-tx">
                     <b>通信速度</b>
-                    <small>{linkDim ? "刻照片会不会卡，测一下就知道" : "已测通信速度"}</small>
+                    <small>{link.detail}</small>
                   </span>
-                  <span className={`m-laser-info-val m-num${linkDim ? " is-dim" : ""}`}>{link}</span>
+                  <span className={`m-laser-info-val m-num${linkDim ? " is-dim" : ""}`}>{link.short}</span>
                   <ChevronRight className="m-chev" aria-hidden="true" />
                 </button>
               </div>
@@ -299,15 +294,15 @@ export function LaserPage({
             <Group>
               <Row id="laser-open-jog" tile={<Tile tone="gray" icon={<Move />} />} title="移动激光头"
                 subtitle="对准开始的位置" onClick={() => setPanel("jog")} chevron />
-              <Row id="laser-frame" tile={<Tile tone="gray" icon={<Scan />} />} title="先走一圈边框"
+              <Row id="laser-frame" tile={<Tile tone="gray" icon={<Scan />} />} title="走边框"
                 subtitle={frameSubtitle}
                 disabled={frameBusy} disabledReason={frameBusy ? "请等当前任务或预览结束" : ""} onClick={frameAction} chevron />
             </Group>
             <Group label="机器">
               <Row title="能刻多大" subtitle="从机器里读到的" value={size} onClick={() => setPanel("size")} chevron />
-              <Row title="吹气泵" subtitle="吹走烟，边缘更干净" value={pump} onClick={() => setPanel("air")} chevron />
-              <Row title="通信速度" subtitle={linkDim ? "刻照片会不会卡，测一下就知道" : link}
-                value={linkDim ? link : null} onClick={() => onNavigate("/settings/advanced")} chevron />
+              <Row title="气泵" subtitle="吹走烟，边缘更干净" value={pump} onClick={() => setPanel("air")} chevron />
+              <Row title="通信速度" subtitle={link.detail}
+                value={link.short} onClick={() => onNavigate("/settings/advanced")} chevron />
             </Group>
             <Group label="刻得不满意？" note="不做也能正常刻，想更精细时再来。">
               <Row tile={<Tile tone="gray" icon={<Target />} />} title="让它刻得更准"
@@ -330,21 +325,23 @@ export function LaserPage({
         framingBusy={framing.framingBusy} overlayStatus={send.overlayStatus} activeJobs={activeJobs} />
       {panel === "log" && <LaserRecords {...{ engrave, mcpStatus, voiceStatus, onOpenVoice, onOpenMake }} onClose={close} />}
       <Sheet open={["live", "air", "size"].includes(panel)} size="sm" className="m-laser-sheet" onClose={close}
-        title={{ live: "机器实时状态", size: "能刻多大", air: "吹气泵" }[panel]} headerRight={null} closeLabel="完成">
+        title={{ live: "机器实时状态", size: "能刻多大", air: "气泵" }[panel]} headerRight={null} closeLabel="完成">
         {panel === "live" && <Group note="没有读到的数据会显示为未知。">
-          <Row title="状态" subtitle={live?.label_zh || "未知"} />
-          <Row title="机器坐标" subtitle={positionText(live?.mpos)} />
-          <Row title="工作坐标" subtitle={positionText(live?.wpos)} />
+          <Row title="状态" value={live?.label_zh || "未知"} />
+          <Row title="机器坐标" value={positionText(live?.mpos)} />
+          <Row title="工作坐标" value={positionText(live?.wpos)} />
           <Row title="软限位" value={enabledLabel(verified ? current.softLimitsEnabled : null)} />
           <Row title="机械回零" value={enabledLabel(homingEnabled)} />
           <Row title="限位与安全开关信号" value={live?.pins || "未知"} />
-          <Row title="控制器报告" subtitle={live?.raw || "未知"} />
+          <Disclosure title="控制器原始报告" summary={live?.raw ? "查看报文" : "未知"}>
+            <p className="m-laser-raw-report m-num">{live?.raw || "未知"}</p>
+          </Disclosure>
           <Row title="立体看看" onClick={() => onNavigate("/device/twin")} chevron />
         </Group>}
         {panel === "size" && <Group note="这里只列固件报告的行程。发送前还会再核对一次。">
           {["x", "y", "z"].map((axis) => <Row key={axis} title={axis.toUpperCase() + " 轴"} value={mm(hardware?.[axis])} />)}
         </Group>}
-        {panel === "air" && <Group note="在画板里按图层设置吹气。走边框和点射时不会开泵。">
+        {panel === "air" && <Group note="在画板里按图层设置吹气。走边框和点射时不会开气泵。">
           <Row title="固件支持" value={pump} />
           <Row title="打开画板" onClick={() => onNavigate("/draw")} chevron />
         </Group>}

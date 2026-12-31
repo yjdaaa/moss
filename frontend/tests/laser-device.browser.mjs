@@ -81,8 +81,9 @@ try {
     await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
     await page.keyboard.press("Escape");
     await page.getByTestId("make-sheet").waitFor({ state: "detached" });
-    const frame = page.locator("#laser-frame").filter({ hasText: "激光不亮" });
+    const frame = page.locator("#laser-frame").filter({ hasText: "走边框" });
     await frame.click();
+    assert.match(await dialog.innerText(), /激光不亮/, "走边框确认框必须明确提示激光不亮");
     await dialog.locator('[data-dialog-action="cancel"]').click();
     assert.equal(frames().length, 0);
     await frame.click();
@@ -103,7 +104,7 @@ try {
     const { page, open, st } = offline;
     await open("/device/laser");
     await page.getByRole("button", { name: /能刻多大.*未知/ }).waitFor();
-    await page.getByRole("button", { name: /吹气泵.*未知/ }).waitFor();
+    await page.getByRole("button", { name: /气泵.*未知/ }).waitFor();
     await page.locator("#laser-open-jog").click();
     await page.locator("#laser-jog-x-plus:disabled").waitFor();
     await page.keyboard.press("Escape");

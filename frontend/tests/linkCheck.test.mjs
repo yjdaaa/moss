@@ -10,6 +10,7 @@ import {
   findLinkCapacity,
   findRegisteredMachine,
   formatLinkHistoryTime,
+  linkCapacityParts,
   linkCapacityText,
   linkCheckBody,
   linkCheckTarget,
@@ -45,6 +46,11 @@ test("机器体检（r108）：按机器找记录，结果说明写清每秒行�
   );
   assert.equal(linkCapacityText(null), null);
   assert.equal(linkCapacityText({ lines_per_sec: 0 }), null);
+  assert.deepEqual(linkCapacityParts(status.targets[0]), {
+    shortValue: "812 行/秒",
+    detailText: "每秒约能送 812 行 · 照片（0.1 mm 行距）建议不超过 4140 mm/min",
+  });
+  assert.equal(linkCapacityParts(null), null);
 });
 
 test("机器体检（r109）：取机器名优先名册 display_name、无则回退连接描述，历史最多展示最近 5 条", () => {
