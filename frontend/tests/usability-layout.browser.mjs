@@ -747,7 +747,6 @@ try {
     await page.locator("#voice-mode-card").waitFor();
     if (section === "strict") {
       await page.getByRole("button", { name: /^刻东西、查材料、看图/ }).click();
-      await page.getByRole("button", { name: /^严格模式/ }).click();
       await page.locator("#voice-strict-state").waitFor();
     }
     if (section === "mode") await page.locator("#voice-mode-toggle").click();
@@ -802,6 +801,8 @@ try {
   await page.locator("#voice-setup-step-models").click();
   await page.locator('[data-voice-page="model"]').waitFor();
   // ---------- 5c. 有待确认模型草稿时，Esc 先关打开的菜单，不清草稿 ----------
+  const llmHeader = page.locator("#voice-group-builtin-model-llm > [data-voice-group-header]");
+  if (await llmHeader.getAttribute("aria-expanded") !== "true") await llmHeader.click();
   const llmCfg = page.locator('#voice-group-builtin-model-llm [data-slot-configurator="voice_llm"]');
   await llmCfg.locator('[data-open-source="ali"]').click();
   await llmCfg.locator('[data-model-id="qwen-plus"] [data-model-pick]').click();
