@@ -4,6 +4,66 @@ import { formatEstimatedDuration } from "./testBurnDialog.js";
 export const ACTIVE_TEST_BURN_STORAGE_KEY = "moss.activeTestBurn.v1";
 
 export const RUNNING_STATUSES = new Set(["pending", "preparing", "sending", "running", "awaiting_completion"]);
+
+/**
+ * 试刻弹层顶部状态提示显隐判定（纯结构化，默认显示，严禁匹配中文文案）：
+ * - 拿不到明确结构化状态时一律显示；
+ * - 任何停止、断联、失败、未知状态、警告或手工文案一律显示；
+ * - 仅在结构化状态明确是“无需重复展示的正常进行中 / 正常就绪 / 已读卡完成”时隐藏。
+ */
+export function shouldShowTestBurnStatusWarn({
+  step = 0,
+  matrixStatus = "",
+  matrixStatusKind = "",
+  matrixSendState = null,
+  hasCardReading = false,
+} = {}) {
+  const text = String(matrixStatus || "").trim();
+  if (!text || step === 3) return false;
+
+  const sendStatus = String(matrixSendState?.status || "").trim();
+  const hasSendIssue = Boolean(
+    matrixSendState?.connectionLost
+    || matrixSendState?.awaitingLaunch
+    || matrixSendState?.error
+    || matrixSendState?.indeterminate
+    || (Array.isArray(matrixSendState?.warnings) && matrixSendState.warnings.length > 0)
+    || sendStatus === "cancelled"
+    || sendStatus === "failed"
+    || sendStatus === "unknown",
+  );
+  if (hasSendIssue) return true;
+
+  if (step === 1) {
+    const isCleanRunning =
+      matrixStatusKind === "sending_normal"
+      && RUNNING_STATUSES.has(sendStatus);
+    return !isCleanRunning;
+  }
+
+  if (step === 2) {
+    if (matrixStatusKind === "preview_ready" && !sendStatus) return false;
+    if (matrixStatusKind === "completed" && sendStatus === "completed" && hasCardReading) return false;
+  }
+
+  return true;
+}
+
+/** 试刻弹层顶部提示条色调（纯结构化判定，不匹配中文文案）。 */
+export function resolveTestBurnStatusTone({ matrixStatusKind = "", matrixSendState = null } = {}) {
+  const sendStatus = String(matrixSendState?.status || "").trim();
+  const isError = Boolean(
+    matrixSendState?.connectionLost
+    || matrixSendState?.error
+    || matrixSendState?.indeterminate
+    || sendStatus === "cancelled"
+    || sendStatus === "failed"
+    || sendStatus === "unknown"
+    || matrixStatusKind === "error"
+    || matrixStatusKind === "alert",
+  );
+  return isError ? "error" : "info";
+}
 export const DEFAULT_LIMITS = Object.freeze({ x_travel_mm: 100, y_travel_mm: 100 });
 export const EMPTY_OBJ = Object.freeze({});
 

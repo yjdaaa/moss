@@ -775,3 +775,148 @@ test("F6：未连接当前目标时，工作台、画板与材料实验室不带
     "useTestBurn 未连接时预览载荷不附带旧连接目标",
   );
 });
+
+test("试刻顶部状态提示：仅结构化正常进行中/过期就绪态隐藏，未确认停止、断联、未知态与未见过文案一律显示", async () => {
+  const { shouldShowTestBurnStatusWarn, resolveTestBurnStatusTone } = await import(
+    "../src/features/materials/testBurnSession.js"
+  );
+  const { createInitialLabMatrixState, labMatrixReducer } = await import(
+    "../src/features/materials/lab/useLabMatrixState.js"
+  );
+
+  // 1. 正常进行中（step 1 + sending_normal + running 状态 + 无异常标记）不重复显示顶部横幅
+  assert.equal(
+    shouldShowTestBurnStatusWarn({
+      step: 1,
+      matrixStatus: "正在试刻（168 / 400 行）…",
+      matrixStatusKind: "sending_normal",
+      matrixSendState: { status: "sending", lines_sent: 168, total_lines: 400 },
+    }),
+    false,
+    "正常进行中下方已有进度区，顶部不重复显示",
+  );
+
+  // 2. 未确认停止（无论措辞如何变化，如“停止请求未确认”“没收到机器回应”）必须显示
+  for (const msg of ["停止请求未确认", "没收到机器回应", "请到机旁核实当前位置"]) {
+    assert.equal(
+      shouldShowTestBurnStatusWarn({
+        step: 1,
+        matrixStatus: msg,
+        matrixStatusKind: "manual",
+        matrixSendState: { status: "sending", lines_sent: 168, total_lines: 400 },
+      }),
+      true,
+      `未确认停止/手工文案「${msg}」必须显示`,
+    );
+  }
+
+  // 3. 断联必须显示（即使 matrixStatusKind 误传为 sending_normal）
+  assert.equal(
+    shouldShowTestBurnStatusWarn({
+      step: 1,
+      matrixStatus: "正在重新确认设备",
+      matrixStatusKind: "sending_normal",
+      matrixSendState: { status: "sending", lines_sent: 50, total_lines: 400, connectionLost: true },
+    }),
+    true,
+    "断联态必须显示",
+  );
+  assert.equal(
+    resolveTestBurnStatusTone({ matrixStatusKind: "sending_normal", matrixSendState: { connectionLost: true } }),
+    "error",
+  );
+
+  // 4. 未知状态 / 拿不到明确结构化状态时一律默认显示
+  assert.equal(
+    shouldShowTestBurnStatusWarn({
+      step: 1,
+      matrixStatus: "一条从未见过的外部提示文案",
+      matrixStatusKind: "",
+      matrixSendState: null,
+    }),
+    true,
+    "拿不到明确结构化状态时必须默认显示",
+  );
+  assert.equal(
+    shouldShowTestBurnStatusWarn({
+      step: 1,
+      matrixStatus: "当前状态待确认",
+      matrixStatusKind: "sending_normal",
+      matrixSendState: { status: "unknown" },
+    }),
+    true,
+    "sendState.status=unknown 必须显示",
+  );
+  assert.equal(
+    shouldShowTestBurnStatusWarn({
+      step: 2,
+      matrixStatus: "一条从未见过的新提示",
+      matrixStatusKind: "manual",
+      matrixSendState: { status: "completed" },
+      hasCardReading: true,
+    }),
+    true,
+    "第 3 步即使已读卡，非普通完成态的未见过文案也必须显示",
+  );
+  assert.equal(
+    shouldShowTestBurnStatusWarn({
+      step: 2,
+      matrixStatus: "刻好了，挑一格最好看的",
+      matrixStatusKind: "completed",
+      matrixSendState: { status: "completed" },
+      hasCardReading: false,
+    }),
+    true,
+    "第 3 步未读卡时正常完成提示继续显示",
+  );
+  assert.equal(
+    shouldShowTestBurnStatusWarn({
+      step: 2,
+      matrixStatus: "刻好了，挑一格最好看的",
+      matrixStatusKind: "completed",
+      matrixSendState: { status: "completed" },
+      hasCardReading: true,
+    }),
+    false,
+    "第 3 步拍照读卡出结果后隐藏普通完成提示",
+  );
+
+  // 5. 源头清理 CLEAR_READY_STATUS：只清纯就绪态 preview_ready，绝不抹掉停止、断联、失败或手工信息
+  const init = createInitialLabMatrixState();
+  const readyState = labMatrixReducer(init, {
+    type: "APPLY_PREVIEW_GENERATED",
+    calibrationId: "cal-1",
+    preview: { calibration_id: "cal-1", warnings: [] },
+    matrixSignature: "sig-1",
+    status: "综合测试卡准备好了，放好材料就能开始",
+  });
+  assert.equal(readyState.matrixStatusKind, "preview_ready");
+  const clearedReady = labMatrixReducer(readyState, { type: "CLEAR_READY_STATUS" });
+  assert.equal(clearedReady.matrixStatus, "", "纯就绪提示应在切步/开始读卡时从源头清掉");
+
+  const stopState = labMatrixReducer(readyState, {
+    type: "SET_STATUS",
+    status: "停止请求未确认",
+  });
+  assert.equal(labMatrixReducer(stopState, { type: "CLEAR_READY_STATUS" }).matrixStatus, "停止请求未确认", "清理绝不得抹掉停止信息");
+
+  const lostState = labMatrixReducer(readyState, {
+    type: "APPLY_POLL_RESULT",
+    jobState: { status: "sending", connectionLost: true },
+    outcome: {
+      sendState: { status: "sending", lines_sent: 10, total_lines: 100 },
+      status: "没收到机器回应",
+      terminal: false,
+    },
+  });
+  assert.equal(lostState.matrixStatusKind, "alert");
+  assert.equal(lostState.matrixSendState.connectionLost, true);
+  assert.equal(labMatrixReducer(lostState, { type: "CLEAR_READY_STATUS" }).matrixStatus, "没收到机器回应", "清理绝不得抹掉断联信息");
+
+  const failedState = labMatrixReducer(readyState, {
+    type: "APPLY_SEND_OUTCOME",
+    outcome: { kind: "failed", sendState: { status: "failed", error: "door open" }, status: "没能开始试刻：门开了" },
+  });
+  assert.equal(failedState.matrixStatusKind, "error");
+  assert.equal(labMatrixReducer(failedState, { type: "CLEAR_READY_STATUS" }).matrixStatus, "没能开始试刻：门开了", "清理绝不得抹掉失败信息");
+});

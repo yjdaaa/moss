@@ -3,11 +3,27 @@ import React from "react";
 import { Route, RotateCcw, Crosshair, Sun, Box, EyeOff, Eye } from "lucide-react";
 import { CAMERA_PRESETS, DEFAULT_PRESET } from "../../twin/stageVisuals.js";
 
+/**
+ * 格式化三维视口激光出光读数：
+ * - 不假设功率上限；仅当调用方传入可靠正数 `maxPower` 时才换算百分比，否则只显示原始功率值。
+ */
+export function formatTwinLaserHudLabel(pose, maxPower = null) {
+  if (!pose?.laserOn) return "未出光";
+  const powerVal = Math.round(Number(pose?.power) || 0);
+  const maxVal = Number(maxPower);
+  if (Number.isFinite(maxVal) && maxVal > 0) {
+    const pct = Math.max(0, Math.min(100, Math.round((powerVal / maxVal) * 100)));
+    return `出光，功率值 ${powerVal}（${pct}%）`;
+  }
+  return `出光，功率值 ${powerVal}`;
+}
+
 export function TwinStageHudTop({
   hudCollapsed,
   toggleHudCollapsed,
   isDirectHardwareCoord,
   pose,
+  maxPower = null,
   readoutX,
   readoutY,
   showReadoutZ,
@@ -30,7 +46,7 @@ export function TwinStageHudTop({
         <div className="m-twin-readout" aria-label={isDirectHardwareCoord ? "激光头实时坐标" : "刀路推演坐标"}>
           <div className={`m-twin-laser-badge${pose?.laserOn ? " is-firing" : ""}`}>
             <span className="m-twin-laser-dot" />
-            <span>{pose?.laserOn ? `出光 ${Math.round(pose?.power || 0)}` : "未出光"}</span>
+            <span>{formatTwinLaserHudLabel(pose, maxPower)}</span>
           </div>
           <div className="m-twin-readout-coords">
             <span className="m-twin-coord-chip">

@@ -34,6 +34,7 @@ import { CardReadPanel } from "./CardReadPanel.jsx";
 import { TestBurnBoard } from "./TestBurnBoard.jsx";
 import { TestBurnGridCountRows, TestBurnMatrixAxes } from "./TestBurnGridFields.jsx";
 import { formatSavedTestBurnOutcome, sortedThicknessKeys } from "./materialHelpers.js";
+import { resolveTestBurnStatusTone, shouldShowTestBurnStatusWarn } from "./testBurnSession.js";
 import { useCardReading } from "./useCardReading.js";
 import { useCurrentMachine } from "./useCurrentMachine.js";
 import { useMaterialLibrary } from "./useMaterialLibrary.js";
@@ -110,7 +111,6 @@ function TestBurnSheetView({
   const isRunning = testBurn.running;
   const sendStatus = testBurn.matrixSendState?.status || "";
   const isCompleted = Boolean(testBurn.matrixId && sendStatus === "completed");
-  const isStoppedOrFailed = Boolean(testBurn.matrixId && (sendStatus === "cancelled" || sendStatus === "failed"));
 
   // 计算当前所在步骤：运行中强制落在第 2 步（1）；完成后自动落到第 3 步（2）除非用户已保存进第 4 步（3）
   const step = useMemo(() => {
@@ -168,6 +168,7 @@ function TestBurnSheetView({
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    testBurn.clearReadyStatus?.();
     await cardRead.readPhoto(file);
   };
 
@@ -341,22 +342,17 @@ function TestBurnSheetView({
     );
   };
 
-  const showStatusWarn = useMemo(() => {
-    const status = String(testBurn.matrixStatus || "").trim();
-    if (!status || step === 3) return false;
-    if (step === 1) {
-      return Boolean(
-        testBurn.matrixSendState?.connectionLost
-        || isStoppedOrFailed
-        || /失败|急停|停机|异常|未知|报警|断/.test(status),
-      );
-    }
-    if (step === 2) {
-      if (status.includes("放好材料就能开始") || status.includes("准备好了")) return false;
-      if (cardRead.reading && !/失败|异常|报警/.test(status)) return false;
-    }
-    return true;
-  }, [testBurn.matrixStatus, step, testBurn.matrixSendState?.connectionLost, isStoppedOrFailed, cardRead.reading]);
+  const showStatusWarn = shouldShowTestBurnStatusWarn({
+    step,
+    matrixStatus: testBurn.matrixStatus,
+    matrixStatusKind: testBurn.matrixStatusKind,
+    matrixSendState: testBurn.matrixSendState,
+    hasCardReading: Boolean(cardRead.reading),
+  });
+  const statusWarnTone = resolveTestBurnStatusTone({
+    matrixStatusKind: testBurn.matrixStatusKind,
+    matrixSendState: testBurn.matrixSendState,
+  });
 
   return (
     <Sheet
@@ -373,14 +369,7 @@ function TestBurnSheetView({
     >
       <div className="m-mat-stack">
         {showStatusWarn ? (
-          <Warn
-            tone={
-              testBurn.matrixSendState?.connectionLost || isStoppedOrFailed || testBurn.matrixStatus.includes("失败")
-                ? "error"
-                : "info"
-            }
-            data-testid="test-burn-status"
-          >
+          <Warn tone={statusWarnTone} data-testid="test-burn-status">
             {testBurn.matrixStatus}
           </Warn>
         ) : null}
@@ -684,7 +673,10 @@ function TestBurnSheetView({
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={() => setStepOverride(2)}
+                        onClick={() => {
+                          testBurn.clearReadyStatus?.();
+                          setStepOverride(2);
+                        }}
                         data-testid="test-burn-goto-pick-btn"
                       >
                         直接去选格 / 读卡
@@ -695,6 +687,7 @@ function TestBurnSheetView({
                       size="sm"
                       icon={<History aria-hidden="true" />}
                       onClick={() => {
+                        testBurn.clearReadyStatus?.();
                         setHistoryMode(true);
                         void cardRead.loadCalibrations();
                       }}

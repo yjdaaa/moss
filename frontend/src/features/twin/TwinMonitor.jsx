@@ -16,6 +16,45 @@ function mapDotTone(tone) {
   return "neutral";
 }
 
+/** 解析控制器实时报文状态与采样时间展示：区分“从未读取”与“曾收到报文后收不到/离线”。 */
+export function resolveTwinTelemetryStatusView({
+  channelSync = null,
+  effectiveTelemetry = null,
+  lastTelemetryAt = null,
+} = {}) {
+  const canSample = Boolean(channelSync?.canSampleTelemetry);
+  const online = Boolean(effectiveTelemetry?.online);
+  const priorTime = typeof lastTelemetryAt === "string" ? lastTelemetryAt.trim() : "";
+  const hasPrior = Boolean(priorTime);
+
+  if (canSample && online) {
+    return {
+      label: effectiveTelemetry.stateLabel || "在线",
+      tone: mapPillTone(effectiveTelemetry.tone),
+      timeText: hasPrior ? `采样于 ${priorTime}` : "",
+    };
+  }
+  if (hasPrior) {
+    return {
+      label: canSample ? "已收不到机器报文" : "已离线 · 收不到机器报文",
+      tone: "warn",
+      timeText: `最后采样于 ${priorTime}`,
+    };
+  }
+  if (!canSample) {
+    return {
+      label: "所选通道未连接",
+      tone: "neutral",
+      timeText: "",
+    };
+  }
+  return {
+    label: "尚未读取状态",
+    tone: "neutral",
+    timeText: "",
+  };
+}
+
 export function TwinMonitor({
   connectionView,
   onOpenConnection,
@@ -30,21 +69,18 @@ export function TwinMonitor({
   safetySwitchStatus,
   peripherals,
 }) {
-  const telemetryStateLabel = !channelSync.canSampleTelemetry
-    ? "所选通道未连接"
-    : effectiveTelemetry.online
-      ? effectiveTelemetry.stateLabel
-      : "尚未读取状态";
-  const telemetryPillTone = channelSync.canSampleTelemetry && effectiveTelemetry.online
-    ? mapPillTone(effectiveTelemetry.tone)
-    : "neutral";
+  const telemetryStatus = resolveTwinTelemetryStatusView({
+    channelSync,
+    effectiveTelemetry,
+    lastTelemetryAt,
+  });
 
   return (
     <section className="m-twin-card">
       <div className="m-twin-card-head">
         <h3>控制器状态</h3>
-        {channelSync.canSampleTelemetry && lastTelemetryAt ? (
-          <span className="m-twin-telemetry-time m-mono">采样于 {lastTelemetryAt}</span>
+        {telemetryStatus.timeText ? (
+          <span className="m-twin-telemetry-time m-mono">{telemetryStatus.timeText}</span>
         ) : null}
       </div>
 
@@ -77,7 +113,9 @@ export function TwinMonitor({
         <div className="m-twin-telemetry-head">
           <div className="m-twin-telemetry-status">
             <span className="m-twin-source-tag">实时报文</span>
-            <Pill tone={telemetryPillTone}>{telemetryStateLabel}</Pill>
+            <Pill tone={telemetryStatus.tone} id="twin-telemetry-state">
+              {telemetryStatus.label}
+            </Pill>
           </div>
           <div className="m-twin-chip-row">
             <button
