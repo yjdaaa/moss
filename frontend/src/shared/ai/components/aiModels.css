@@ -1150,7 +1150,7 @@ html:is(.is-phone, .is-tablet) .m-ai-mpill-cap-btn {
 /* ---------- 贴底状态条（电脑吸底；手机常态随流不遮挡列表，待确认态吸底并给列表留白） ---------- */
 .m-ai-anchor-bar {
   position: sticky;
-  bottom: 0;
+  bottom: var(--m-voice-dock-safe-bottom, 0px);
   z-index: 4;
   display: flex;
   flex-direction: column;
