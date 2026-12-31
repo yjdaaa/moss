@@ -532,19 +532,81 @@ html.is-phone .m-card-read-top {
   display: block;
 }
 
-/* ---------- 电脑两栏 · 材料左栏 ---------- */
+/* ---------- 电脑两栏 · 材料左栏（搜索置顶、列表独立滚动、底部操作固定） ---------- */
+@media (min-width: 900px) {
+  .m-split-side:has(> .m-mat-side) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding-bottom: 4px;
+  }
+
+  .m-split-side:has(> .m-mat-side) > .m-split-h1 {
+    flex: none;
+  }
+}
+
+html.is-tablet-portrait .m-split-side:has(> .m-mat-side) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 4px;
+}
+
 .m-mat-side {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.m-mat-side-top {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
 .m-mat-side-search {
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 
 .m-mat-side-banner {
-  margin-bottom: 4px;
+  margin-bottom: 2px;
+}
+
+.m-mat-side-nav {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  overflow: hidden;
+}
+
+.m-mat-side-scroll {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 4px 12px 2px;
+  margin: -2px -4px 0 -2px;
+  scrollbar-width: thin;
+}
+
+.m-mat-side-foot {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 4px 2px 2px;
+  margin: 4px -4px 0 -2px;
+  border-top: 1px solid var(--m-line);
 }
 
 .m-mat-side-note {

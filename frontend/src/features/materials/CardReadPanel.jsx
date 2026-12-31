@@ -88,6 +88,7 @@ function CardRectifiedPreview({ imageUrl, overlays = [] }) {
 export function CardReadPanel({
   cardRead,
   showHistoryPicker = false,
+  hideInlineSaveButton = false,
   onOpenConnection = null,
   onSaveComplete = null,
 }) {
@@ -406,15 +407,35 @@ export function CardReadPanel({
                     description="照片参数永远只存给这台机器"
                     data-testid="card-save-library-check"
                   />
-                  <Button
-                    variant="pri"
-                    busy={saving}
-                    disabled={nothingChecked}
-                    onClick={() => void handleSave()}
-                    data-testid="card-read-save-btn"
-                  >
-                    保存到「{registeredMachine?.display_name || machineLabel || "这台机器"}」
-                  </Button>
+                  {hideInlineSaveButton ? (
+                    <p className="m-mat-inline-note" data-testid="card-read-target-note">
+                      保存目标：「{registeredMachine?.display_name || machineLabel || "这台机器"}」
+                      {nothingChecked
+                        ? (!effective.raster && !effective.photo
+                          ? " · 请先在深浅表点选一格作为推荐"
+                          : " · 请至少勾选一项要保存的参数")
+                        : " · 确认勾选后点底部蓝色按钮保存"}
+                    </p>
+                  ) : (
+                    <>
+                      <Button
+                        variant="pri"
+                        busy={saving}
+                        disabled={nothingChecked}
+                        onClick={() => void handleSave()}
+                        data-testid="card-read-save-btn"
+                      >
+                        保存到「{registeredMachine?.display_name || machineLabel || "这台机器"}」
+                      </Button>
+                      {nothingChecked ? (
+                        <p className="m-mat-inline-note">
+                          {!effective.raster && !effective.photo
+                            ? "请先在下方深浅表点选一格作为推荐"
+                            : "请至少勾选一项要保存的参数"}
+                        </p>
+                      ) : null}
+                    </>
+                  )}
                 </>
               )}
 

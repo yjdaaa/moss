@@ -120,120 +120,124 @@ export function MaterialsPage({
         data-testid="materials-page"
         data-library-ready={ready ? "true" : "false"}
       >
-        {showSearch ? (
-          <div className="m-mat-side-search">
-            <Field
-              type="search"
-              value={searchQuery}
-              onChange={setSearchQuery}
-              placeholder="找材料，比如松木、皮革"
-              aria-label="找材料"
-              data-testid="materials-search-input"
-            />
-          </div>
-        ) : null}
+        <div className="m-mat-side-top">
+          {showSearch ? (
+            <div className="m-mat-side-search">
+              <Field
+                type="search"
+                value={searchQuery}
+                onChange={setSearchQuery}
+                placeholder="找材料，比如松木、皮革"
+                aria-label="找材料"
+                data-testid="materials-search-input"
+              />
+            </div>
+          ) : null}
 
-        {readOnly ? (
-          <div className="m-mat-side-banner">
-            <Warn tone="info" data-testid="materials-readonly-note">
-              当前为只读连接：添加或修改请在电脑上进行。
-            </Warn>
-          </div>
-        ) : null}
+          {readOnly ? (
+            <div className="m-mat-side-banner">
+              <Warn tone="info" data-testid="materials-readonly-note">
+                当前为只读连接：添加或修改请在电脑上进行。
+              </Warn>
+            </div>
+          ) : null}
 
-        {error ? (
-          <div className="m-mat-side-banner">
-            <Warn
-              tone="error"
-              title="材料库没读到"
-              data-testid="materials-load-error"
-              action={
-                <Button
-                  variant="sec"
-                  size="sm"
-                  busy={retrying}
-                  onClick={() => void retry()}
-                  data-testid="materials-load-retry"
-                >
-                  重试
+          {error ? (
+            <div className="m-mat-side-banner">
+              <Warn
+                tone="error"
+                title="材料库没读到"
+                data-testid="materials-load-error"
+                action={
+                  <Button
+                    variant="sec"
+                    size="sm"
+                    busy={retrying}
+                    onClick={() => void retry()}
+                    data-testid="materials-load-retry"
+                  >
+                    重试
+                  </Button>
+                }
+              >
+                {error}。读到之前停用新建和导入（仍可导出备份）。
+              </Warn>
+            </div>
+          ) : null}
+
+          {machine.machinesError ? (
+            <div className="m-mat-side-banner">
+              <Warn tone="warn">{machine.machinesError}</Warn>
+            </div>
+          ) : null}
+        </div>
+
+        <SplitNavList label="材料列表" className="m-mat-side-nav" data-testid="materials-list-group">
+          <div className="m-mat-side-scroll" data-testid="materials-side-scroll">
+            {!ready && !loaded && !error ? (
+              <div className="m-mat-side-note" role="status">
+                <Spinner inline label="正在读取材料库…" />
+              </div>
+            ) : error ? null : totalCount === 0 ? (
+              <p className="m-mat-side-note">还没有材料</p>
+            ) : filteredMaterials.length === 0 ? (
+              <div className="m-mat-side-empty">
+                <p className="m-mat-side-note">没找到「{searchQuery.trim()}」</p>
+                <Button variant="sec" size="sm" onClick={() => setSearchQuery("")}>
+                  清空搜索
                 </Button>
-              }
-            >
-              {error}。读到之前停用新建和导入（仍可导出备份）。
-            </Warn>
+              </div>
+            ) : (
+              filteredMaterials.map((matName) => {
+                const matObj = materials[matName];
+                const look = resolveMaterialDetailLook(matName);
+                const source = resolveMaterialListSource(matName, matObj, machine.registeredMachine);
+                return (
+                  <SplitNavItem
+                    key={matName}
+                    swatch={look.hasTexture ? look.swatch : null}
+                    icon={look.hasTexture ? null : <Layers />}
+                    title={matName}
+                    subtitle={formatThicknessSummary(matObj)}
+                    active={!activeFix && activeMaterial === matName}
+                    onClick={() => onSelectMaterial?.(matName)}
+                    data-testid="material-item"
+                    data-material-name={matName}
+                    data-material-source={source.kind}
+                  />
+                );
+              })
+            )}
           </div>
-        ) : null}
 
-        {machine.machinesError ? (
-          <div className="m-mat-side-banner">
-            <Warn tone="warn">{machine.machinesError}</Warn>
-          </div>
-        ) : null}
-
-        <SplitNavList label="材料列表" data-testid="materials-list-group">
-          {!ready && !loaded && !error ? (
-            <div className="m-mat-side-note" role="status">
-              <Spinner inline label="正在读取材料库…" />
-            </div>
-          ) : error ? null : totalCount === 0 ? (
-            <p className="m-mat-side-note">还没有材料</p>
-          ) : filteredMaterials.length === 0 ? (
-            <div className="m-mat-side-empty">
-              <p className="m-mat-side-note">没找到「{searchQuery.trim()}」</p>
-              <Button variant="sec" size="sm" onClick={() => setSearchQuery("")}>
-                清空搜索
-              </Button>
-            </div>
-          ) : (
-            filteredMaterials.map((matName) => {
-              const matObj = materials[matName];
-              const look = resolveMaterialDetailLook(matName);
-              const source = resolveMaterialListSource(matName, matObj, machine.registeredMachine);
-              return (
-                <SplitNavItem
-                  key={matName}
-                  swatch={look.hasTexture ? look.swatch : null}
-                  icon={look.hasTexture ? null : <Layers />}
-                  title={matName}
-                  subtitle={formatThicknessSummary(matObj)}
-                  active={!activeFix && activeMaterial === matName}
-                  onClick={() => onSelectMaterial?.(matName)}
-                  data-testid="material-item"
-                  data-material-name={matName}
-                  data-material-source={source.kind}
-                />
-              );
-            })
-          )}
-
-          <div className="m-split-hr" />
-
-          <SplitNavItem
-            plain
-            icon={<Plus />}
-            title="添加一种材料"
-            disabled={!ready || readOnly}
-            aria-description={!ready || readOnly ? addDisabledReason : undefined}
-            onClick={() => setAddOpen(true)}
-            data-testid="materials-add-btn"
-          />
-          <SplitNavItem
-            plain
-            icon={<FolderInput />}
-            title="导入、导出材料库"
-            onClick={() => setIoOpen(true)}
-            data-testid="materials-io-btn"
-          />
-          {onOpenFineCalibration ? (
+          <div className="m-mat-side-foot" data-testid="materials-side-actions">
             <SplitNavItem
               plain
-              icon={<SlidersHorizontal />}
-              title="让它刻得更准"
-              active={activeFix}
-              onClick={onOpenFineCalibration}
-              data-testid="materials-fine-cal-btn"
+              icon={<Plus />}
+              title="添加一种材料"
+              disabled={!ready || readOnly}
+              aria-description={!ready || readOnly ? addDisabledReason : undefined}
+              onClick={() => setAddOpen(true)}
+              data-testid="materials-add-btn"
             />
-          ) : null}
+            <SplitNavItem
+              plain
+              icon={<FolderInput />}
+              title="导入、导出材料库"
+              onClick={() => setIoOpen(true)}
+              data-testid="materials-io-btn"
+            />
+            {onOpenFineCalibration ? (
+              <SplitNavItem
+                plain
+                icon={<SlidersHorizontal />}
+                title="让它刻得更准"
+                active={activeFix}
+                onClick={onOpenFineCalibration}
+                data-testid="materials-fine-cal-btn"
+              />
+            ) : null}
+          </div>
         </SplitNavList>
 
         {sheets}

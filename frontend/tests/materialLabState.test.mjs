@@ -920,3 +920,89 @@ test("试刻顶部状态提示：仅结构化正常进行中/过期就绪态隐�
   assert.equal(failedState.matrixStatusKind, "error");
   assert.equal(labMatrixReducer(failedState, { type: "CLEAR_READY_STATUS" }).matrixStatus, "没能开始试刻：门开了", "清理绝不得抹掉失败信息");
 });
+
+test("B-08：试刻第 3 步底栏主保存按钮严格区分读卡推荐与手动选格，切换方式绝不混存", async () => {
+  const { resolveTestBurnStep2SaveAction } = await import("../src/features/materials/testBurnSession.js");
+
+  // 1. 读卡未出结果：始终走手动选格，未选格禁用，选格后写明具体格号
+  const manualEmpty = resolveTestBurnStep2SaveAction({
+    isCardTest: true,
+    pickMode: "manual",
+    hasCardReading: false,
+    pickedCellIndex: null,
+  });
+  assert.equal(manualEmpty.mode, "manual");
+  assert.equal(manualEmpty.visible, true);
+  assert.equal(manualEmpty.disabled, true);
+  assert.equal(manualEmpty.label, "保存选中的格子");
+  assert.equal(manualEmpty.testId, "test-burn-save-cell-btn");
+
+  const manualPicked = resolveTestBurnStep2SaveAction({
+    isCardTest: true,
+    pickMode: "manual",
+    hasCardReading: false,
+    pickedCellIndex: 12,
+  });
+  assert.equal(manualPicked.mode, "manual");
+  assert.equal(manualPicked.disabled, false);
+  assert.equal(manualPicked.label, "保存选中的第 #13 格");
+
+  // 2. 读卡出结果且处于读卡方式：只保存读卡推荐并写明保存的项，即使此前手动点过格子也不串
+  const cardReady = resolveTestBurnStep2SaveAction({
+    isCardTest: true,
+    pickMode: "card",
+    hasCardReading: true,
+    cardCanSave: true,
+    cardNothingChecked: false,
+    cardSaveLabels: ["涂满", "照片"],
+    pickedCellIndex: 12,
+  });
+  assert.equal(cardReady.mode, "card");
+  assert.equal(cardReady.visible, true);
+  assert.equal(cardReady.disabled, false);
+  assert.equal(cardReady.label, "保存读卡推荐（涂满、照片）");
+  assert.equal(cardReady.testId, "card-read-save-btn");
+
+  // 3. 切回手动选格方式：即使有读卡结果，按钮立即切回手动格保存且文案明确
+  const switchedManual = resolveTestBurnStep2SaveAction({
+    isCardTest: true,
+    pickMode: "manual",
+    hasCardReading: true,
+    cardCanSave: true,
+    cardSaveLabels: ["涂满", "照片"],
+    pickedCellIndex: 7,
+  });
+  assert.equal(switchedManual.mode, "manual");
+  assert.equal(switchedManual.label, "保存选中的第 #8 格");
+  assert.equal(switchedManual.testId, "test-burn-save-cell-btn");
+
+  // 4. 读卡一项未勾选时禁用保存，未连机/只读时隐藏主保存按钮
+  const cardUnchecked = resolveTestBurnStep2SaveAction({
+    historyMode: true,
+    hasCardReading: true,
+    cardCanSave: true,
+    cardNothingChecked: true,
+    cardSaveLabels: [],
+  });
+  assert.equal(cardUnchecked.mode, "card");
+  assert.equal(cardUnchecked.visible, true);
+  assert.equal(cardUnchecked.disabled, true);
+  assert.equal(cardUnchecked.label, "保存读卡推荐");
+
+  const cardDisconnected = resolveTestBurnStep2SaveAction({
+    historyMode: true,
+    hasCardReading: true,
+    cardCanSave: false,
+  });
+  assert.equal(cardDisconnected.mode, "card");
+  assert.equal(cardDisconnected.visible, false);
+
+  // 5. 只读连接禁止手动选格保存
+  const manualReadOnly = resolveTestBurnStep2SaveAction({
+    isCardTest: false,
+    pickedCellIndex: 3,
+    readOnly: true,
+  });
+  assert.equal(manualReadOnly.mode, "manual");
+  assert.equal(manualReadOnly.disabled, true);
+});
