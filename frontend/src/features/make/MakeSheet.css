@@ -30,6 +30,10 @@
   padding: 0 22px 14px;
 }
 
+.m-make-cols.is-single-stage {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .m-make-form {
   min-height: 0;
   overflow-y: auto;
@@ -511,6 +515,12 @@ html[data-theme="dark"] .m-make-slab-wrap {
 /* ---------- 表单控件细节 ---------- */
 .m-make-txt-wrap {
   padding: 10px 16px 8px;
+  border-radius: var(--m-r-card) var(--m-r-card) 0 0;
+  transition: box-shadow var(--m-dur-fast);
+}
+
+.m-make-txt-wrap:focus-within {
+  box-shadow: inset 0 0 0 2px var(--m-acc);
 }
 
 .m-make-txt {
@@ -534,8 +544,10 @@ html[data-theme="dark"] .m-make-slab-wrap {
   font-weight: 400;
 }
 
-.m-make-txt:focus {
+.m-ui .m-make-txt:focus,
+.m-ui .m-make-txt:focus-visible {
   outline: none;
+  box-shadow: none;
 }
 
 .m-make-txt-meta {

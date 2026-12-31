@@ -119,7 +119,7 @@ try {
   assert.ok(release);
   assert.equal(previews.at(-1).replace_draft_id, "draw-" + previous);
   await page.click("#draw-tab-craft-btn");
-  await page.locator("#draw-vector-style").getByRole("radio", { name: "涂满" }).click();
+  await page.locator("#draw-vector-style").getByRole("radio", { name: "填满" }).click();
   await page.click("#draw-panel-close");
   await blocked();
   release();

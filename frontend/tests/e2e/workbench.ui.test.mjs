@@ -214,7 +214,7 @@ test("[UI-04] 首页写字: 实心扫描填充真实生效 + 先走边框二次�
   try {
     await makeText(page, rec, "OK", 8);
     const preview = page.waitForResponse((r) => r.url().endsWith("/api/text-task/generate") && r.request().postDataJSON()?.text_fill === "fill");
-    await page.getByRole("radio", { name: "填实", exact: true }).click();
+    await page.getByRole("radio", { name: "填满", exact: true }).click();
     const generated = await (await preview).json();
     await fresh(page);
     const fill = generated.result.artifacts.fill_options;

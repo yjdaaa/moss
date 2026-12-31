@@ -27,6 +27,7 @@ import {
   Segmented,
   Sheet,
   Switch,
+  Tile,
 } from "../../ui/index.js";
 
 /**
@@ -143,6 +144,7 @@ export function MakeMoreSheet({
       size="sm"
       layer="sheet-2"
       closeLabel="完成"
+      headerRight={null}
       data-testid="make-more-sheet"
     >
       {previewNotes.length > 0 && <Group label="当前预览" data-testid="make-more-notes">
@@ -180,7 +182,7 @@ export function MakeMoreSheet({
           ) : null}
           <Row
             title="线条画法"
-            subtitle={engraveRouteReadOnly ? "手机只读，请在电脑上修改" : "矢量更细更准，与画板和小智共用"}
+            subtitle={engraveRouteReadOnly ? "手机只读，请在电脑上修改" : "沿线条走更细更准，与画板和小智共用"}
             trailing={
               <Segmented
                 size="sm"
@@ -189,8 +191,8 @@ export function MakeMoreSheet({
                 value={engraveRoute}
                 onChange={setEngraveRoute}
                 options={[
-                  { value: "vector", label: "矢量" },
-                  { value: "image", label: "转图片" },
+                  { value: "vector", label: "沿线条走" },
+                  { value: "image", label: "转成图片" },
                 ]}
               />
             }
@@ -321,7 +323,7 @@ export function MakeMoreSheet({
       ) : null}
 
       {isText || isImage ? (
-        <Group label={scanOnly ? "扫描细节" : "走刀、填充与切割细节"}>
+        <Group>
           <Disclosure title={scanOnly ? "扫描参数" : "走刀与填充细项"} summary={fillSummaryText} keepMounted>
             {matHint || (!readOnly && materialLayer && !scanOnly && (textUsesFill || textIsCut) && onSaveFillToMaterial) ? (
               <Row
@@ -377,7 +379,7 @@ export function MakeMoreSheet({
         ) : null}
         {workflow?.workflow_id ? (
           <Row
-            leading={<Target aria-hidden="true" />}
+            tile={<Tile tone="gray" icon={<Target />} />}
             title="对准两个标记点"
             subtitle="往印好的东西上补刻"
             chevron
@@ -402,7 +404,7 @@ export function MakeMoreSheet({
           </CardBlock>
         ) : null}
         <Row
-          leading={<Download aria-hidden="true" />}
+          tile={<Tile tone="gray" icon={<Download />} />}
           title="导出 G 码文件"
           disabled={!canExportGcode || exporting}
           chevron

@@ -67,6 +67,7 @@ export function MakePreviewStage({
   previewStatus = "idle",
   previewError = "",
   isPhone = false,
+  onPickFile = null,
   onRetry = null,
   onOpenTwin = null,
   notices = null,
@@ -119,18 +120,21 @@ export function MakePreviewStage({
       ? {
           icon: <FileCode />,
           title: "还没选文件",
-          detail: "选好 .gcode / .nc 后，这里会画出它要走的路线；.svg / .dxf 会直接放进画板",
+          detail: "支持 G 码（.gcode、.nc）；SVG / DXF 会自动放进画板",
+          actionLabel: "选择文件",
         }
       : tool === "image"
         ? {
             icon: <ImageIcon />,
             title: "还没选照片",
-            detail: isPhone ? "在下面选一张照片，这里马上看到效果" : "在右边选一张照片，这里马上看到效果",
+            detail: "支持 PNG / JPG / BMP / WebP；SVG 会自动放进画板",
+            actionLabel: "选择照片",
           }
         : {
             icon: <Type />,
             title: "想刻什么字？",
             detail: isPhone ? "在下面输入，这里马上看到效果" : "在右边输入，这里马上看到效果",
+            actionLabel: "",
           };
 
   const hasNoticeChips = Boolean(
@@ -147,7 +151,18 @@ export function MakePreviewStage({
       data-material-kind={look.kind}
     >
       {!hasContent ? (
-        <Empty icon={emptyConfig.icon} title={emptyConfig.title} detail={emptyConfig.detail} />
+        <Empty
+          icon={emptyConfig.icon}
+          title={emptyConfig.title}
+          detail={emptyConfig.detail}
+          actions={
+            emptyConfig.actionLabel && onPickFile ? (
+              <Button variant="pri" data-testid="make-empty-pick-btn" onClick={onPickFile}>
+                {emptyConfig.actionLabel}
+              </Button>
+            ) : null
+          }
+        />
       ) : !showBoard && isUpdating ? (
         <Spinner size="lg" label="正在更新预览…" data-testid="make-preview-status" />
       ) : !showBoard && isError ? (

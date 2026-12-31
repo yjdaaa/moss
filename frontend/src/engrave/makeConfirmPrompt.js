@@ -131,7 +131,7 @@ export function buildMakeConfirmDialogOptions({
     { label: "材料", value: resolveMaterialDisplay(workflow, material, thickness, surfaceOnly) },
     { label: "大小", value: resolveSizeDisplay(workflow, dimensions) },
     { label: "预计时间", value: durationText },
-    { label: "功率和速度", value: paramsDisplay, mono: !isGcode && Boolean(actualLine) },
+    { label: "功率和速度", value: paramsDisplay },
     { label: "激光头位置", value: resolveOriginDisplay(workflow) },
     { label: "目标设备", value: targetLabel || "当前连接设备", mono: true },
   ];
@@ -149,7 +149,7 @@ export function buildMakeConfirmDialogOptions({
         Number(layer.passes) > 0 && row.passesText,
         typeof layer.air === "boolean" && `吹气 ${row.airText}`,
       ].filter(Boolean).join(" · ");
-      if (value) items.push({ label: row.label, value, mono: true });
+      if (value) items.push({ label: row.label, value });
     }
   }
 
@@ -263,8 +263,8 @@ export function buildMakeResumeDialogOptions({
     tone: "warning",
     items: [
       { label: "材料", value: resolveMaterialDisplay(workflow, material, thickness, surfaceOnly) },
-      { label: "从哪里接", value: `第 ${safeStart}${safeTotal > 0 ? ` / ${safeTotal}` : ""} 行`, mono: true },
-      { label: "功率和速度", value: paramsLine, mono: true },
+      { label: "从哪里接", value: `第 ${safeStart}${safeTotal > 0 ? ` / ${safeTotal}` : ""} 行` },
+      { label: "功率和速度", value: paramsLine },
       { label: "目标设备", value: targetLabel || "当前连接设备", mono: true },
     ],
     warning: {

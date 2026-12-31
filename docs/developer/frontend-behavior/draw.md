@@ -16,7 +16,7 @@
   - 浏览器测试 `tests/voice-dock.browser.mjs`，单元测试 `tests/voiceDockState.test.mjs`。
 - **雕刻路线开关“矢量 / 转图片”**（r45，2026-11-17 用户决定）：
   - 一个全局值存在后端（`GET/POST /api/engrave-route`，`settings.json` 的 `laser_engrave_route`），前端只读写它、不存本地。
-  - 创作弹层「更多设置」（`MakeMoreSheet.jsx` 里的“线条画法”，手机只读禁用）与画板「怎么刻 → 更多设置」（`DrawCraftPanel.jsx` 里的“处理方式” `#draw-engrave-route`，写作“沿线条走 / 转成图片”，并写明写字和小智也会跟着改）是同一个值的两处入口；
+  - 创作弹层「更多设置」（`MakeMoreSheet.jsx` 里的“线条画法”，手机只读禁用）与画板「怎么刻 → 更多设置」（`DrawCraftPanel.jsx` 里的“线条画法” `#draw-engrave-route`）均统一写作“沿线条走 / 转成图片”，并写明写字和小智也会跟着改，读写同一个全局值；
   - `useEngraveRoute.js` 在挂载、窗口获得焦点、页面重新可见时重读，并由 `main.jsx` 轮询 `/api/system/info` 的 `laser_engrave_route`（`syncEngraveRouteFromSystemInfo`）跨窗口联动，切换时立即生效并以 window 事件 `moss:engrave-route` 广播给另一页，保存失败回到原值并弹提示（403 时“连接电脑时只能查看雕刻路线，请在电脑上的 MOSS 里切换”）；局域网（手机）模式禁用。
   - 纯逻辑在 `engraveRoute.js`（`normalizeEngraveRoute`、`engraveRouteSaveOutcome`、`effectiveTextStyle` 等，单元测试 `tests/engraveRoute.test.mjs`）。
   - 语音 / AI 生成的文字任务在后端按同一个值生成，AI 预览窗注明“雕刻路线：转图片（文字渲染成位图逐行扫描）”与后端的 `route_note`。
@@ -32,7 +32,7 @@
   - 文字请求不带 `engrave_route`（始终跟开关），开关值计入预览签名；结果的 `route_note` 显示在监控卡 `#wb-route-note`。
   - **工作台照片**：图片工具下方显示同一份扫描设置 `#wb-img-fill-options`（`scanOnly`），上传图片时作为 `fill_options` 发送（`fillOptions.js::rasterScanPayload`，计入图片预览签名 `rasterScanSignature`）。
 - **画板刻法**（r45 去掉“生成策略”里的矢量，r46 统一成“刻法”并按路线只列能用的；r63 补齐位图/表面材料与光栅细项门禁）：
-  - 开关为矢量时“刻法” `#draw-vector-style` 有「只描边」（默认，闭合图形与文字只描边）/「涂满」（闭合图形与文字都填满并描边；白色不刻，盖住的部分留白，r139）/「切下来」（r47，沿闭合图形与文字切穿、先内后外；下面显示切缝、桥位、引线、过切等切割设置与走刀选项，请求带 `laser_mode=cut` 与 `cut_options`，材料推荐查该厚度切割参数，“保存到材料库”写切割条目；画布含插入图片或所选材料仅含 `surface` 表面通用条目时隐藏“切割”并自动回落为轮廓）（`drawConnection.js::DRAW_VECTOR_STYLES`，存 `laserLab.vector_style`，进过期签名，请求带 `vector_style`，材料推荐按 `drawRecommendEngravingMode`：填充用 raster），非切割刻法下手绘、直线与箭头始终刻一笔；
+  - 开关为矢量时“刻法” `#draw-vector-style` 有「只描边」（默认，闭合图形与文字只描边）/「填满」（闭合图形与文字都填满并描边；白色不刻，盖住的部分留白，r139）/「切下来」（r47，沿闭合图形与文字切穿、先内后外；下面显示切缝、桥位、引线、过切等切割设置与走刀选项，请求带 `laser_mode=cut` 与 `cut_options`，材料推荐查该厚度切割参数，“保存到材料库”写切割条目；画布含插入图片或所选材料仅含 `surface` 表面通用条目时隐藏“切割”并自动回落为轮廓）（`drawConnection.js::DRAW_VECTOR_STYLES`，存 `laserLab.vector_style`，进过期签名，请求带 `vector_style`，材料推荐按 `drawRecommendEngravingMode`：填充用 raster），非切割刻法下手绘、直线与箭头始终刻一笔；
   - 轮廓时下面只有走刀选项且不显示“保存到材料库”（无图层字段可存），填充时才显示填充设置与质量预设；无插入图片时另有“只刻选中的图形”，请求 `mode=vector`（场景含插入图片时隐藏“只刻选中的图形”、展示 `#draw-vector-image-note` 扫描提示与 `scanOnly` 扫描设置，后端改光栅并返回 `vector_note`）。
   - 转图片时“刻法” `#draw-image-strategy` 是轮廓（描出深色边缘，`outline`，下面只有轮廓平滑度）/ 填充（逐行扫描，`raster`，默认）；
   - 填充时显示质量预设 `#draw-image-preset`（快速 / 均衡 / 精细，倍数 ≠ 1 时发 `line_interval_scale`）、转换方式 `#draw-image-mode`、行间距倍数 `#draw-image-interval-scale`、按模式动态出现的网点网格/角度（`#draw-image-halftone-cell` / `#draw-image-halftone-angle`）或灰度最小功率（`#draw-image-gray-min`）以及扫描设置 `#draw-scan-fill-options`（`scanOnly`），请求另带 `image_mode` 等图片参数与扫描 `fill_options`；
