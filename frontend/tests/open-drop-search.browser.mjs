@@ -485,7 +485,7 @@ try {
           entryId: "settings-ai",
           verify: async () => {
             await page.waitForFunction(() => location.pathname === "/settings/ai");
-            await page.locator("#settings-open-key-manager-btn").waitFor();
+            await page.getByTestId("key-manager-page").waitFor();
           },
         },
         {
@@ -557,6 +557,7 @@ try {
           entryId: "settings-out",
           verify: async () => {
             await page.waitForFunction(() => location.pathname === "/settings/out");
+            await page.getByTestId("settings-export-location").waitFor();
           },
         },
         {

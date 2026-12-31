@@ -170,7 +170,7 @@ export const CASES = [
   },
   {
     name: "key-drawer", path: "/settings/ai", kinds: ["desktop"], box: '[data-testid="key-manager-drawer-root"]', close: '[aria-label="关闭抽屉"]', after: "keep",
-    open: async (page) => { await page.locator("#settings-open-key-manager-btn").click(); },
+    open: async (page) => { await page.evaluate(async () => (await import("/src/shared/ai/aiRegistryStore.js")).openKeyManagerDrawer()); },
   },
   {
     name: "voice-device-allow", path: "/", kinds: ["desktop"], box: "#voice-device-allow-modal", close: "#voice-device-allow-close", after: "keep",

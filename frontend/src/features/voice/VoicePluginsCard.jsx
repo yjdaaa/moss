@@ -257,7 +257,7 @@ export function useVoicePlugins({ active = true, status = null }) {
   return {
     config, setConfig, llmNativeSearch, systemOffset, searchOpen, setSearchOpen, legacyOpen,
     setLegacyOpen, savedLegacy, keyStatus, keyChanges, sources, setSources, datasets, setDatasets,
-    loading, saving, error, message, set, keyUpdate, save,
+    loading, saving, isDirty, error, message, set, keyUpdate, save,
   };
 }
 
@@ -265,7 +265,7 @@ export default function VoicePluginsCard({ active = true, status = null }) {
   const {
     config, setConfig, llmNativeSearch, systemOffset, searchOpen, setSearchOpen, legacyOpen,
     setLegacyOpen, savedLegacy, keyStatus, keyChanges, sources, setSources, datasets, setDatasets,
-    loading, saving, error, message, set, keyUpdate, save,
+    loading, saving, isDirty, error, message, set, keyUpdate, save,
   } = useVoicePlugins({ active, status });
 
   const field = (name, label, placeholder = "", type = "text") => (
@@ -324,10 +324,6 @@ export default function VoicePluginsCard({ active = true, status = null }) {
 
   return (
     <CardBlock className="m-vc-stack" aria-label="语音信息插件">
-      <div className="m-vc-head">
-        <h3>联网查询插件</h3>
-        <p className="m-vc-muted">所有联网服务默认关闭；开启后查询内容会发给对应服务商并可能产生 API 费用。</p>
-      </div>
       {loading ? <p className="m-vc-muted">正在读取服务设置…</p> : (
         <>
           <div className="m-vc-section">
@@ -476,7 +472,8 @@ export default function VoicePluginsCard({ active = true, status = null }) {
           {error && <Warn tone="error" role="alert">{error}</Warn>}
           {message && <p className="m-vc-ok" role="status">{message}</p>}
           <div>
-            <Button variant="pri" busy={saving} disabled={saving} onClick={save}>
+            <p className="m-vc-muted">联网服务默认关闭。开启后查询内容会发给对应服务商，可能产生 API 费用。</p>
+            <Button variant="pri" busy={saving} disabled={saving || !isDirty} onClick={save}>
               {saving ? "正在保存…" : "保存联网查询插件"}
             </Button>
           </div>

@@ -6,6 +6,11 @@
   outline: none;
 }
 
+/* 窄屏向导滚到底时，末行按钮仍能移到浮动语音条上方。 */
+html.is-phone:has(#voice-dock, #voice-dock-pill) .m-usb {
+  padding-bottom: 88px;
+}
+
 .m-usb-header {
   display: grid;
   gap: 10px;
@@ -94,7 +99,7 @@
 
 .m-usb-select {
   width: 100%;
-  min-height: 44px;
+  min-height: 38px;
   padding: 0 12px;
   border: 0;
   border-radius: var(--m-r-ctl);
@@ -102,6 +107,10 @@
   color: var(--m-ink);
   box-shadow: inset 0 0 0 1px var(--m-line-2);
   font-size: var(--m-fs-14);
+}
+
+html.is-phone .m-usb-select {
+  min-height: 44px;
 }
 
 .m-usb-select:disabled {

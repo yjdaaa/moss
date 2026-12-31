@@ -310,7 +310,7 @@ test("voice: unexpected stop alerts only after the grace period, then resolves w
   const [item] = r.stack.items;
   assert.equal(item.key, "voice-service");
   assert.equal(item.severity, SEVERITY.ACTION);
-  assert.equal(item.actionLabel, "去语音中心");
+  assert.equal(item.actionLabel, "打开小智");
   assert.deepEqual(item.target, TARGETS.voiceService);
   assert.deepEqual(r.notifications.map((n) => n.category), ["voice-stopped"]);
 
@@ -383,6 +383,9 @@ test("voice: never ran this session and last_error recorded means start failed",
   const [item] = r.stack.items;
   assert.equal(item.key, "voice-service");
   assert.equal(item.title, "内置语音服务启动失败");
+  assert.equal(item.actionLabel, "打开小智");
+  assert.equal(item.detail, "请打开小智查看原因。");
+  assert.deepEqual(item.target, TARGETS.voiceService);
   assert.deepEqual(r.notifications.map((n) => n.category), ["voice-start-failed"]);
   r.feed(withError, T0 + 50_000);
   assert.equal(r.notifications.length, 1);

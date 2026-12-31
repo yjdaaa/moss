@@ -90,7 +90,7 @@ test("workflow details are read from the record without inventing values", () =>
   assert.equal(empty.duration, null);
 });
 
-test("家居控制要在语音中心家居审批里批准，全局审批卡只提醒并跳到那里（2026-10-14，n67 起不再开独立窗口）", async () => {
+test("家居控制要在小智的家居审批里批准，全局审批卡只提醒并跳到那里（2026-10-14，n67 起不再开独立窗口）", async () => {
   const { approvedInPrivateWindow, kindLabel } = await import("../src/shared/job/approvalState.js");
   assert.equal(approvedInPrivateWindow("home_control"), true);
   for (const kind of ["workflow_confirm_send", "calibration_send", "safe_action", "framing", "external_tool"]) {
@@ -152,7 +152,7 @@ test("Agent 审批徽标与任务预览字段及家居审批拒绝优先撤销�
     { approval_id: "apr-home-2", kind: "home_control", digest: "beadfeed" },
     {
       cancelHomeApproval: async () => {
-        const err = new Error("语音中心仅在 MOSS 桌面端可用");
+        const err = new Error("小智页面仅在 MOSS 桌面端可用");
         err.code = "voice_desktop_only";
         throw err;
       },

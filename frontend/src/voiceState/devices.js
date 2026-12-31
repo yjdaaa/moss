@@ -113,18 +113,18 @@ export function builtinDeviceLivePhaseView(session) {
 
 // n70（2026-11-08）：小智全屏画风 12 个场景，顺序与 `moss-voice-server::screen_pack::SCENES` 一致。
 export const GOGGLE_BOT_POSES = [
-  { id: "idle", label: "待命眨眼", desc: "护目镜架额头眨眼；固件待命时显示", mossLabel: "太空舱待命红眼", mossDesc: "红色光学眼慢呼吸；固件待命时显示", botLabel: "待命眨眼", botDesc: "护目镜架额头眨眼；固件待命时显示" },
-  { id: "listen", label: "竖耳聆听", desc: "耳罩亮起，手拢在耳边", mossLabel: "太空舱声波聆听", mossDesc: "青色声波圈一圈圈扩散", botLabel: "竖耳聆听", botDesc: "耳罩亮起，手拢在耳边" },
-  { id: "think", label: "托腮思考", desc: "眼睛往右上看，冒思考泡泡", mossLabel: "太空舱扫描思考", mossDesc: "琥珀扫描环转圈", botLabel: "托腮思考", botDesc: "眼睛往右上看，冒思考泡泡" },
-  { id: "talk", label: "张嘴说话", desc: "嘴巴一张一合，小手比划", mossLabel: "太空舱波形说话", mossDesc: "两侧声波柱跟着跳", botLabel: "张嘴说话", botDesc: "嘴巴一张一合，小手比划" },
-  { id: "happy", label: "开心举手", desc: "开心类表情：月牙笑眼、双手举起", mossLabel: "太空舱青色愉悦", mossDesc: "开心类表情：青色光眼 + 上升箭头", botLabel: "开心举手", botDesc: "开心类表情：月牙笑眼、双手举起" },
-  { id: "sad", label: "难过掉泪", desc: "难过类表情：耷拉眼、小乌云下雨", mossLabel: "太空舱蓝色低落", mossDesc: "难过类表情：蓝色光眼 + 雨丝", botLabel: "难过掉泪", botDesc: "难过类表情：耷拉眼、小乌云下雨" },
-  { id: "surprised", label: "惊讶圆眼", desc: "惊讶类表情：圆眼 O 形嘴、感叹号", mossLabel: "太空舱白光惊讶", mossDesc: "惊讶类表情：白光眼 + 闪光环", botLabel: "惊讶圆眼", botDesc: "惊讶类表情：圆眼 O 形嘴、感叹号" },
-  { id: "engrave", label: "戴护目镜雕刻", desc: "开始雕刻后显示；有刀路时中央叠刀路与进度", mossLabel: "太空舱雕刻表盘", mossDesc: "开始雕刻后显示；有刀路时中央叠刀路与进度", botLabel: "戴护目镜雕刻", botDesc: "开始雕刻后显示；有刀路时中央叠刀路与进度" },
-  { id: "approval", label: "待电脑审批提醒", desc: "举牌挥手，倒计时写在字幕", mossLabel: "太空舱审批警戒门禁", mossDesc: "琥珀边框闪烁，倒计时写在字幕", botLabel: "待电脑审批提醒", botDesc: "举牌挥手，倒计时写在字幕" },
-  { id: "music", label: "听歌摇摆", desc: "戴耳机摇摆、音符飘起，停播为止", mossLabel: "太空舱黑胶像素唱机", mossDesc: "唱盘旋转、音符飘起，停播为止", botLabel: "听歌摇摆", botDesc: "戴耳机摇摆、音符飘起，停播为止" },
-  { id: "celebrate", label: "完工欢呼", desc: "竖大拇指、彩纸落下，停留约 10 秒", mossLabel: "太空舱完工徽章", mossDesc: "青色光芒旋转，停留约 10 秒", botLabel: "完工欢呼", botDesc: "竖大拇指、彩纸落下，停留约 10 秒" },
-  { id: "halted", label: "急停护盾", desc: "戴好护目镜举盾，停留约 10 秒", mossLabel: "太空舱安全急停", mossDesc: "红框警示角闪烁，停留约 10 秒", botLabel: "急停护盾", botDesc: "戴好护目镜举盾，停留约 10 秒" },
+  { id: "idle", label: "待命眨眼", desc: "护目镜架额头眨眼；固件待命时显示", mossLabel: "待命", mossDesc: "红色光学眼慢呼吸；固件待命时显示", botLabel: "待命眨眼", botDesc: "护目镜架额头眨眼；固件待命时显示" },
+  { id: "listen", label: "竖耳聆听", desc: "耳罩亮起，手拢在耳边", mossLabel: "聆听", mossDesc: "青色声波圈一圈圈扩散", botLabel: "竖耳聆听", botDesc: "耳罩亮起，手拢在耳边" },
+  { id: "think", label: "托腮思考", desc: "眼睛往右上看，冒思考泡泡", mossLabel: "思考", mossDesc: "琥珀扫描环转圈", botLabel: "托腮思考", botDesc: "眼睛往右上看，冒思考泡泡" },
+  { id: "talk", label: "张嘴说话", desc: "嘴巴一张一合，小手比划", mossLabel: "说话", mossDesc: "两侧声波柱跟着跳", botLabel: "张嘴说话", botDesc: "嘴巴一张一合，小手比划" },
+  { id: "happy", label: "开心举手", desc: "开心类表情：月牙笑眼、双手举起", mossLabel: "开心", mossDesc: "开心类表情：青色光眼 + 上升箭头", botLabel: "开心举手", botDesc: "开心类表情：月牙笑眼、双手举起" },
+  { id: "sad", label: "难过掉泪", desc: "难过类表情：耷拉眼、小乌云下雨", mossLabel: "难过", mossDesc: "难过类表情：蓝色光眼 + 雨丝", botLabel: "难过掉泪", botDesc: "难过类表情：耷拉眼、小乌云下雨" },
+  { id: "surprised", label: "惊讶圆眼", desc: "惊讶类表情：圆眼 O 形嘴、感叹号", mossLabel: "惊讶", mossDesc: "惊讶类表情：白光眼 + 闪光环", botLabel: "惊讶圆眼", botDesc: "惊讶类表情：圆眼 O 形嘴、感叹号" },
+  { id: "engrave", label: "戴护目镜雕刻", desc: "开始雕刻后显示；有刀路时中央叠刀路与进度", mossLabel: "雕刻", mossDesc: "开始雕刻后显示；有刀路时中央叠刀路与进度", botLabel: "戴护目镜雕刻", botDesc: "开始雕刻后显示；有刀路时中央叠刀路与进度" },
+  { id: "approval", label: "待电脑审批提醒", desc: "举牌挥手，倒计时写在字幕", mossLabel: "待批准", mossDesc: "琥珀边框闪烁，倒计时写在字幕", botLabel: "待电脑审批提醒", botDesc: "举牌挥手，倒计时写在字幕" },
+  { id: "music", label: "听歌摇摆", desc: "戴耳机摇摆、音符飘起，停播为止", mossLabel: "听歌", mossDesc: "唱盘旋转、音符飘起，停播为止", botLabel: "听歌摇摆", botDesc: "戴耳机摇摆、音符飘起，停播为止" },
+  { id: "celebrate", label: "完工欢呼", desc: "竖大拇指、彩纸落下，停留约 10 秒", mossLabel: "完工", mossDesc: "青色光芒旋转，停留约 10 秒", botLabel: "完工欢呼", botDesc: "竖大拇指、彩纸落下，停留约 10 秒" },
+  { id: "halted", label: "急停护盾", desc: "戴好护目镜举盾，停留约 10 秒", mossLabel: "急停", mossDesc: "红框警示角闪烁，停留约 10 秒", botLabel: "急停护盾", botDesc: "戴好护目镜举盾，停留约 10 秒" },
 ];
 
 /** 计算单台小智设备的在线快捷控制能力与当前显示值（结合实时快照、会话工具列表与本机记忆偏好）。 */

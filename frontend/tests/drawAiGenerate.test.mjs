@@ -709,8 +709,9 @@ test("JevSettingsSection 与 SettingsHome 接入原地选型与「模型与密�
   assert.doesNotMatch(jevHtml, /去账本绑定|账本/, "JevSettingsSection 不得残留「去账本绑定」旧按钮或「账本」黑话");
 
   const settingsHtml = renderToStaticMarkup(React.createElement(SettingsHome, { section: "ai" }));
-  assert.match(settingsHtml, /管理服务商与密钥/, "偏好设置须包含「模型与密钥」入口区");
-  assert.match(settingsHtml, /id="settings-open-key-manager-btn"/, "偏好设置须提供呼出总管抽屉按钮");
+  assert.match(settingsHtml, /data-testid="key-manager-page"/);
+  assert.match(settingsHtml, /密钥只存在这台电脑/);
+  assert.doesNotMatch(settingsHtml, /settings-open-key-manager-btn/);
   assert.match(settingsHtml, /data-slot-configurator="laser_feedback"/);
   assert.doesNotMatch(settingsHtml, /账本/, "偏好设置不得出现「账本」黑话");
 });

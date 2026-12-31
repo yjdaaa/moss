@@ -132,3 +132,14 @@ html:is(.is-phone, .is-tablet) .m-settings-input {
 html:is(.is-phone, .is-tablet) .m-settings-row .m-btn {
   min-height: 44px;
 }
+
+.m-settings-port {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+}
+
+.m-settings-port > .m-field {
+  width: 160px;
+}

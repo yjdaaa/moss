@@ -468,7 +468,7 @@ test("NV8: 接入点状态、身份、工具开关名单与新增校验", () => 
   assert.deepEqual(toolSwitchPayload(tools, "laser_safe_action_tool", false), ["a_tool"], "停止类工具不进入关闭名单");
   assert.deepEqual(toolSwitchPayload(tools, "unknown_tool", false), ["a_tool"]);
 
-  assert.equal(toolStatText({ calls: 0 }), "本次运行未调用");
+  assert.equal(toolStatText({ calls: 0 }), "");
   assert.equal(toolStatText({ calls: 5, failures: 1, denied: 2 }), "调用 5 次 · 失败 1 · 拒绝 2");
 
   assert.equal(extraEndpointError(""), "请填写接入点地址");
@@ -1256,7 +1256,7 @@ test("n59：内置 MOSS 角色、自建角色的校验与保存载荷", () => {
   const withRoles = (list) => ({ ...base, custom_personas: JSON.stringify(list) });
   assert.match(localSettingsError(withRoles([{ id: "custom_a1", name: "", prompt: "话少" }])), /名字/);
   assert.match(localSettingsError(withRoles([{ id: "custom_a1", name: "老师傅", prompt: "" }])), /人设/);
-  assert.match(localSettingsError(withRoles([{ id: "custom_a1", name: "老师傅", prompt: "收到就发 G1 X10" }])), /G-code/);
+  assert.match(localSettingsError(withRoles([{ id: "custom_a1", name: "老师傅", prompt: "收到就发 G1 X10" }])), /G 码或控制器/);
   assert.match(localSettingsError(withRoles([{ id: "custom_a1", name: "甲", prompt: "a" }, { id: "custom_a2", name: "甲", prompt: "b" }])), /读起来一样/);
   assert.match(localSettingsError(withRoles([{ id: "bad", name: "甲", prompt: "a" }])), /编号/);
   const seven = Array.from({ length: MAX_CUSTOM_PERSONAS + 1 }, (_, i) => ({ id: `custom_${i}`, name: `角色${i}`, prompt: "话少" }));
@@ -1266,7 +1266,7 @@ test("n59：内置 MOSS 角色、自建角色的校验与保存载荷", () => {
   assert.match(localSettingsError(withRoles([{ id: "custom_a1", name: "甲", prompt: "a" }, { id: "custom_a1", name: "乙", prompt: "b" }])), /编号重复/);
   assert.match(localSettingsError({ ...base, custom_personas: "[broken" }), /损坏/, "broken form data never becomes an empty list");
   for (const compact of ["G1X10", "G01X10Y20", "M3S1000", "G28"]) {
-    assert.match(localSettingsError(withRoles([{ id: "custom_a1", name: "老师傅", prompt: compact }])), /G-code/, compact);
+    assert.match(localSettingsError(withRoles([{ id: "custom_a1", name: "老师傅", prompt: compact }])), /G 码或控制器/, compact);
   }
   for (const fine of ["M30 螺丝", "G10 是坐标设置", "G90 绝对坐标"]) {
     assert.equal(localSettingsError(withRoles([{ id: "custom_a1", name: "老师傅", prompt: fine }])), "", fine);
@@ -1294,9 +1294,9 @@ test("n51：助手风格安全校验、同音错词规则与小智硬件在线�
   assert.equal(localSettingsPayload({ ...station, screen_card_style: "goggle_bot" }).screen_card_style, "goggle_bot");
   assert.match(localSettingsError({ ...base, screen_card_style: "invalid_style" }), /画风/);
 
-  assert.match(localSettingsError({ ...base, persona_prompt: "执行 G1 X20 Y20" }), /G-code/);
+  assert.match(localSettingsError({ ...base, persona_prompt: "执行 G1 X20 Y20" }), /G 码或控制器/);
   assert.match(localSettingsError({ ...base, custom_asr_corrections: "急停=继续" }), /安全保护词/);
-  assert.match(localSettingsError({ ...base, custom_asr_corrections: "测试=G0 X10" }), /G-code|控制器/);
+  assert.match(localSettingsError({ ...base, custom_asr_corrections: "测试=G0 X10" }), /G 码或控制器/);
   assert.equal(parseAsrCorrectionLine("亚克立→亚克力").formatted, "亚克立=亚克力");
   // n164 合成读音纠正：同一原文以后填的为准；“急停”不能改；只出现在读音纠正字段
   const readings = localSettingsPayload({ ...station, custom_tts_readings: " G-code = G 代码 \nMOSS->摩斯\nMOSS=莫斯\n" });
@@ -1614,19 +1614,18 @@ test("n162 / n178 等待提示默认轻提示音、下拉三项渲染、兼容�
     assert.match(renderWithSettings({ wait_cue_style: "voice" }), /<option value="voice" selected="">说一句“我想想”<\/option>/);
     assert.match(renderWithSettings({ wait_cue: false }), /<option value="off" selected="">不提示<\/option>/, "旧布尔关闭渲染为不提示");
 
-    // n239：自然插话两档下拉；旧响应缺 barge_in_mode 且 barge_in: false 时默认展示 auto 与插话时长
+    // n239：打断开关；旧响应缺 barge_in_mode 且 barge_in: false 时默认展示 auto 与插话时长
     const legacyBargeHtml = renderWithSettings({ barge_in: false });
     assert.doesNotMatch(legacyBargeHtml, /id="voice-barge-in"/, "已移除旧插话复选框");
     assert.match(legacyBargeHtml, /自动（跟随实时）/, "旧响应缺字段时摘要显示自动（跟随实时）");
-    assert.match(legacyBargeHtml, /<select[^>]*id="voice-barge-in-mode"/, "渲染自然插话模式下拉框");
-    assert.match(legacyBargeHtml, /<option value="auto" selected="">自动（跟随实时模式）<\/option>/, "默认选中自动（跟随实时模式）");
-    assert.match(legacyBargeHtml, /<option value="off">关闭<\/option>/, "渲染关闭选项");
+    assert.match(legacyBargeHtml, /id="voice-barge-in-mode"[^>]+role="switch"[^>]+aria-checked="true"/, "旧响应默认自动");
+    assert.match(legacyBargeHtml, /说话时可以打断它/);
     assert.match(legacyBargeHtml, /实时拾音模式下自动开启；如回声消除不佳会自打断，可改为关闭/, "渲染简洁直白的提示文案");
     assert.match(legacyBargeHtml, /id="voice-barge-in-ms"/, "选中 auto 时显示插话时长输入框");
 
     const offBargeHtml = renderWithSettings({ barge_in_mode: "off", barge_in: false });
     assert.match(offBargeHtml, /插话关/, "关闭时摘要显示插话关");
-    assert.match(offBargeHtml, /<option value="off" selected="">关闭<\/option>/, "显式 off 时选中关闭");
+    assert.match(offBargeHtml, /id="voice-barge-in-mode"[^>]+aria-checked="false"/, "显式 off 时关闭");
     assert.doesNotMatch(offBargeHtml, /id="voice-barge-in-ms"/, "关闭时不显示插话时长输入框");
 
     assert.deepEqual(waitCueStylePatch("voice"), { wait_cue_style: "voice" });
@@ -1845,7 +1844,7 @@ test("整链连贯测试视图与麦克风单声道 WAV 打包编码（2026-11-1
   assert.equal(okView.results.jev.skipped, true);
   assert.equal(okView.chainMeta.firstAudioMs, 880);
   assert.equal(okView.chainMeta.firstAudioText, "首音频约 0.9 秒（估算）");
-  assert.equal(okView.chainMeta.firstAudioHint, "识别 + 想出第一句 + 合成第一段 的大概用时");
+  assert.equal(okView.chainMeta.firstAudioHint, "识别 + 想出第一句 + 合成第一段的大概用时");
   assert.equal(okView.chainMeta.recognizedText, "你好");
   assert.equal(okView.chainMeta.replyText, "我在待命。");
   assert.equal(okView.chainMeta.replyAudioUrl, "data:audio/wav;base64,BB==");
@@ -2305,7 +2304,7 @@ test("VA5 本机 AI 调试注入开关与设备发送测试文字输入框：默
 
   // 4. 组件源码核验：开关已挪到“记录与诊断 › AI 联调与测试”（保留确认弹窗与原 id），服务页不再显示；输入框只在开启时渲染
   const servicePanelSrc = readFileSync(
-    new URL("../src/features/voice/builtin/BuiltinServicePanel.jsx", import.meta.url),
+    new URL("../src/features/voice/DiagnosticPages.jsx", import.meta.url),
     "utf8",
   );
   assert.doesNotMatch(servicePanelSrc, /voice-debug-inject-switch/);
@@ -2318,8 +2317,8 @@ test("VA5 本机 AI 调试注入开关与设备发送测试文字输入框：默
   assert.match(aiHubSrc, /showConfirm\(\s*DEBUG_TEXT_INJECT_CONFIRM_TEXT/);
   assert.match(aiHubSrc, /debug_text_inject_enabled:\s*on/);
 
-  const devicesPanelSrc = readFileSync(new URL("../src/features/voice/builtin/BuiltinDevicesPanel.jsx", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/useVoiceDevice.js", import.meta.url), "utf8");
-  assert.match(devicesPanelSrc, /debugInject\.showDeviceInput\(device,\s*online\)/);
+  const devicesPanelSrc = readFileSync(new URL("../src/features/voice/HardwarePages.jsx", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/useVoiceDevice.js", import.meta.url), "utf8");
+  assert.match(devicesPanelSrc, /debugInject\.showDeviceInput\(device,\s*Boolean\(session\)\)/);
   assert.match(devicesPanelSrc, /voiceApi\.deviceRequest\(device\.device_id,\s*"inject_text"/);
 
   const tracesSrc = readFileSync(new URL("../src/features/voice/builtin/useChatLog.js", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/useTraceTools.js", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/ChatTraceItem.jsx", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/LiveDebugTraces.jsx", import.meta.url), "utf8");
@@ -2679,7 +2678,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   assert.ok(!asrPrompt.includes(fakeToken));
 
   // 4. VD6 组件源码守卫：测试时间窗标记与“立即结束测试”按钮、AI 联调与测试四块顺序与唯一主按钮、对话记录“模拟（整体测试）”
-  const devicesPanelSrc = readFileSync(new URL("../src/features/voice/builtin/BuiltinDevicesPanel.jsx", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/useVoiceDevice.js", import.meta.url), "utf8");
+  const devicesPanelSrc = readFileSync(new URL("../src/features/voice/HardwarePages.jsx", import.meta.url), "utf8") + readFileSync(new URL("../src/features/voice/builtin/useVoiceDevice.js", import.meta.url), "utf8");
   assert.match(devicesPanelSrc, /deviceBenchBadge\(/, "设备行的测试标记走统一判断，到期或刷新失败时改说待确认");
   assert.doesNotMatch(devicesPanelSrc, /物理动作已锁定/, "设备面板不得自己写死「已锁定」");
   assert.match(devicesPanelSrc, /立即结束测试/);

@@ -21,7 +21,6 @@ import {
   localModelView,
   localSettingsForm,
   managedCloneActive,
-  recommendedInstallView,
   resolveFallbackTtsModel,
   selectLocalModel,
   selectedVoices,
@@ -353,11 +352,6 @@ export function useLocalModelsManager(builtin) {
     setVoiceGroupOpen("builtin-model-tts", false);
   };
 
-  const recView = recommendedInstallView(models);
-  const installRecommended = async () => {
-    await Promise.all(recView.toStart.map((m) => modelAct(m.id, "下载模型", () => voiceApi.localDownload(m.id))));
-  };
-
   const layout = localModelLayout(groups, baseline);
   const groupDirty = vadInFlightPrev ? formDirty(baseline, { ...form, ...vadInFlightPrev }, LOCAL_MODEL_KEYS) : dirty;
   const mirrorDirty = form.mirror !== baseline.mirror;
@@ -397,7 +391,6 @@ export function useLocalModelsManager(builtin) {
     groupDirty,
     primaryRows,
     downloadableRows,
-    recView,
     modelLocked,
     modelAct,
     isModelChosen,
@@ -409,6 +402,5 @@ export function useLocalModelsManager(builtin) {
     handleDownloadModel,
     toggleAddon,
     syncDraftAfterSchemeApply,
-    installRecommended,
   };
 }

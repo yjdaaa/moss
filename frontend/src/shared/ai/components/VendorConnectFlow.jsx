@@ -33,6 +33,16 @@ import {
 } from "./slotConfigHelpers.js";
 import "./aiModels.css";
 
+const cardNames = {
+  magpie: "Magpie 本机",
+  ollama: "Ollama 本机",
+  one_api: "One API / New API",
+  gemini: "Google Gemini",
+  edge_tts: "微软 Edge 朗读",
+  doubao: "豆包流式语音",
+  gpt_sovits: "GPT-SoVITS / IndexTTS",
+};
+
 /** 选厂商分组搜索 + 首次接入一行表单（供 InlineSlotConfigurator 与 KeyManagerDrawer 共享）。 */
 export function VendorConnectFlow({
   slotId = "",
@@ -44,6 +54,8 @@ export function VendorConnectFlow({
   onSelectExisting,
   onCreatedProvider,
   onOpenKeyManager,
+  onDirtyChange,
+  onDiscard,
   showFooterLink = false,
 }) {
   const [query, setQuery] = useState("");
@@ -89,6 +101,11 @@ export function VendorConnectFlow({
   );
 
   const isKeyPasteQuery = keyGuessVendors.length === 1;
+  useEffect(() => {
+    if (formState || !onDirtyChange) return;
+    onDirtyChange(isKeyPasteQuery);
+    return () => onDirtyChange(false);
+  }, [isKeyPasteQuery, formState, onDirtyChange]);
   const keyPasteVendor = isKeyPasteQuery ? keyGuessVendors[0] : null;
   const keyPasteUnsupportedForSlot = Boolean(keyPasteVendor && slotId && !slotEligibleVendors.some((v) => v.id === keyPasteVendor.id));
   const keyPasteTokenPlanErr = slotId ? dashscopeTokenPlanKeyError(trimmedQuery, slotId) : "";
@@ -139,6 +156,7 @@ export function VendorConnectFlow({
       || "";
     const defaultUrl = prefillUrl || (v ? pickVendorDefaultBaseUrl(v, preferredRegion) : "");
     setSubmitError("");
+    setQuery("");
     setFormState({
       vendorId,
       nonce: Date.now(),
@@ -216,6 +234,8 @@ export function VendorConnectFlow({
         disabled={disabled}
         busy={busy}
         initialDraft={formState.draft}
+        onDirtyChange={onDirtyChange}
+        onDiscard={onDiscard}
         onOpenVendorForm={openVendorForm}
         onBack={() => { setFormState(null); setSubmitError(""); }}
         onCreatedProvider={async (created, createRes, refreshRes, note) => {
@@ -236,8 +256,8 @@ export function VendorConnectFlow({
         type="search"
         autoComplete="off"
         spellCheck={false}
-        aria-label="搜索厂商或粘贴密钥识别"
-        placeholder="搜索厂商，或直接粘贴 API Key 自动识别（离线不发网）"
+        aria-label="搜索服务商或粘贴密钥识别"
+        placeholder="搜索服务商，或直接粘贴 API Key 自动识别（离线不发网）"
         value={query}
         disabled={disabled}
         onChange={setQuery}
@@ -246,7 +266,7 @@ export function VendorConnectFlow({
       {keyPasteTokenPlanErr ? <p className="m-ai-note is-warn" role="alert">{keyPasteTokenPlanErr}</p> : null}
       {keyPasteUnsupportedForSlot && keyPasteVendor ? (
         <p className="m-ai-note is-warn" role="alert">
-          已离线识别为 {keyPasteVendor.name} 的密钥，但该厂商不支持「{slotDisplayName(slotId)}」。
+          已离线识别为 {keyPasteVendor.name} 的密钥，但该服务商不支持「{slotDisplayName(slotId)}」。
         </p>
       ) : null}
       {urlAnalysis && !urlAnalysis.ok && !urlAnalysis.empty ? (
@@ -303,7 +323,7 @@ export function VendorConnectFlow({
                 >
                   <VendorMark vendorId={v.id} size="lg" />
                   <span className="m-ai-vcard-tx">
-                    <strong>{v.name}</strong>
+                    <strong title={v.name}>{cardNames[v.id] || v.name}</strong>
                     <small>{sub}</small>
                   </span>
                 </button>
@@ -316,7 +336,7 @@ export function VendorConnectFlow({
       {otherCloudVendors.length > 0 ? (
         <div className="m-ai-vgroup">
           <div className="m-ai-vgroup-title">
-            {slotId ? `其他支持「${needCapName}」的厂商` : "常用云端厂商"}
+            {slotId ? `其他支持「${needCapName}」的服务商` : "常用云端服务商"}
           </div>
           <div className="m-ai-vgrid">
             {otherCloudVendors.map((v) => (
@@ -330,8 +350,8 @@ export function VendorConnectFlow({
               >
                 <VendorMark vendorId={v.id} size="lg" />
                 <span className="m-ai-vcard-tx">
-                  <strong>{v.name}</strong>
-                  <small>{isKeyPasteQuery && keyPasteVendor?.id === v.id ? "已识别密钥，点此填入" : "填入密钥后可用"}</small>
+                  <strong title={v.name}>{cardNames[v.id] || v.name}</strong>
+                  {isKeyPasteQuery && keyPasteVendor?.id === v.id && <small>已识别密钥，点此填入</small>}
                 </span>
               </button>
             ))}
@@ -354,8 +374,8 @@ export function VendorConnectFlow({
             >
               <VendorMark vendorId="custom_openai_compat" size="lg" />
               <span className="m-ai-vcard-tx">
-                <strong>自定义 HTTPS 兼容地址</strong>
-                <small>公网 OpenAI 兼容中转（仅限 https://）</small>
+                <strong>自定义 OpenAI 兼容</strong>
+                <small>仅限公网 HTTPS 地址</small>
               </span>
             </button>
           </div>

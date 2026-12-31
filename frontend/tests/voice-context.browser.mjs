@@ -101,7 +101,7 @@ try {
   });
 
   await page.goto(fixtureUrl);
-  await page.getByRole("heading", { name: "对话记忆" }).waitFor();
+  await page.locator('[aria-label="对话记忆"]').waitFor();
   const calls = () => page.evaluate(() => window.__calls);
   const last = async (action) => [...(await calls())].reverse().find((c) => c.action === action);
   const status = (text) => page.getByRole("status").filter({ hasText: text }).first().waitFor();
@@ -195,7 +195,7 @@ try {
   // Reverse half-open state (retrieval=false, extraction=true, rows=[]): must expose active background extraction and 1-click stop button.
   await page.evaluate(() => window.localStorage.setItem("__nv19_init_mode", "extraction_only"));
   await page.reload();
-  await page.getByRole("heading", { name: "对话记忆" }).waitFor();
+  await page.locator('[aria-label="对话记忆"]').waitFor();
   assert.equal(await page.locator("#context-memory-switch").isChecked(), false);
   assert.ok((await page.locator("#context-memory-inactive-hint").innerText()).includes("已开启后台对话提取"));
   await page.locator("#context-memory-stop-extraction").click();
@@ -212,7 +212,7 @@ try {
   // 卸载时立刻提交待删项：用户已看到“已删除”，不能悄悄丢掉。
   await page.evaluate(() => window.localStorage.setItem("__nv19_init_mode", "retrieval_only"));
   await page.reload();
-  await page.getByRole("heading", { name: "对话记忆" }).waitFor();
+  await page.locator('[aria-label="对话记忆"]').waitFor();
   await page.locator("[data-memory-row]").first().getByRole("button", { name: "删除" }).click();
   await page.locator("[data-undo-for]").waitFor();
   assert.equal(await deleteCalls(), 0);

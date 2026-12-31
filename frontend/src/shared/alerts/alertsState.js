@@ -559,8 +559,8 @@ function detectVoiceService(memory, input, now) {
             category: "voice-service",
             severity: SEVERITY.ACTION,
             title: "内置语音服务已停止",
-            detail: "不是你点的停止。小智暂时不能对话，请到语音中心查看原因并重新启动。",
-            actionLabel: "去语音中心",
+            detail: "不是你点的停止。小智暂时不能对话，请打开小智查看原因并重新启动。",
+            actionLabel: "打开小智",
             target: TARGETS.voiceService,
             now,
           }),
@@ -591,8 +591,8 @@ function detectVoiceService(memory, input, now) {
           category: "voice-service",
           severity: SEVERITY.ACTION,
           title: "内置语音服务启动失败",
-          detail: "请到语音中心查看原因。",
-          actionLabel: "去语音中心",
+          detail: "请打开小智查看原因。",
+          actionLabel: "打开小智",
           target: TARGETS.voiceService,
           now,
         }),
@@ -628,7 +628,7 @@ function prepDoneAlert(memory, { title, detail, target, now }) {
       severity: SEVERITY.DONE,
       title,
       detail,
-      actionLabel: "去语音中心",
+      actionLabel: "打开小智",
       target,
       now,
     }),
@@ -644,7 +644,7 @@ function prepFailedAlert({ slot, title, detail, target, now }) {
       severity: SEVERITY.ACTION,
       title,
       detail,
-      actionLabel: "去语音中心",
+      actionLabel: "打开小智",
       target,
       now,
     }),
@@ -663,7 +663,7 @@ function detectPreparations(memory, { cloneEvents = [], status = null } = {}, no
       events.push(
         prepDoneAlert(memory, {
           title: "本机声音克隆已准备好",
-          detail: "请到语音中心试听，满意再启用。",
+          detail: "请打开小智试听，满意再启用。",
           target: TARGETS.voiceClone,
           now,
         }),
@@ -673,7 +673,7 @@ function detectPreparations(memory, { cloneEvents = [], status = null } = {}, no
         prepFailedAlert({
           slot: "clone",
           title: "本机声音克隆准备失败",
-          detail: "原因在语音中心里。",
+          detail: "打开小智查看原因。",
           target: TARGETS.voiceClone,
           now,
         }),
@@ -731,7 +731,7 @@ function detectPreparations(memory, { cloneEvents = [], status = null } = {}, no
       prepFailedAlert({
         slot: "models",
         title: failed > 1 ? `${failed} 个本地模型下载失败` : "本地模型下载失败",
-        detail: "原因在语音中心里。",
+        detail: "打开小智查看原因。",
         target: TARGETS.voiceModels,
         now,
       }),
@@ -750,7 +750,7 @@ function detectPreparations(memory, { cloneEvents = [], status = null } = {}, no
     } else if (laya === "failed") {
       memory.models.laya = "failed";
       events.push(
-        prepFailedAlert({ slot: "laya", title: "Laya 运行环境准备失败", detail: "原因在语音中心里。", target: TARGETS.voiceModels, now }),
+        prepFailedAlert({ slot: "laya", title: "Laya 运行环境准备失败", detail: "打开小智查看原因。", target: TARGETS.voiceModels, now }),
       );
     } else {
       memory.models.laya = "";

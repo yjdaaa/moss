@@ -1,10 +1,6 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { FolderOpen, RefreshCw, Trash2 } from "lucide-react";
-import { Button, Check, Warn } from "../../ui/index.js";
+import { useCallback, useEffect, useState } from "react";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { showConfirm } from "../../ui/appDialog.js";
-import { VoiceGroup } from "../../ui/VoiceLayout.jsx";
-import "./voice-cards.css";
 
 export function useKnowledge() {
   const [roots, setRoots] = useState([]);
@@ -110,73 +106,4 @@ export function useKnowledge() {
   };
 
   return { roots, loaded, busyId, picking, loadError, result, pickFolder, toggleRoot, reindexRoot, removeRoot };
-}
-
-export default function VoiceKnowledgeCard() {
-  const { roots, loaded, busyId, picking, loadError, result, pickFolder, toggleRoot, reindexRoot, removeRoot } = useKnowledge();
-  const enabledCount = roots.filter((r) => r.enabled !== false).length;
-  const summary = loadError
-    ? "读取失败"
-    : !loaded
-      ? "读取中…"
-      : roots.length === 0
-        ? "未添加"
-        : enabledCount > 0
-          ? `已启用 ${enabledCount} / ${roots.length} 个`
-          : `共 ${roots.length} 个 · 未启用`;
-
-  return (
-    <VoiceGroup id="knowledge" title="本地知识库" label="本地知识库" summary={summary} tone={enabledCount > 0 && !loadError ? "ok" : undefined}>
-      <p className="m-vc-muted">
-        把本机电脑文件夹挂载为独立离线知识库（只读 txt / md / csv 文本，本机自动建索引、不上传、无需 API 密钥，勾选即在语音对话中生效）。
-      </p>
-      {loadError && <Warn tone="error" role="alert">{loadError}</Warn>}
-      <div className="m-vc-row">
-        <Button size="sm" variant="sec" id="voice-knowledge-add" icon={<FolderOpen size={14} />} disabled={picking || Boolean(busyId)} onClick={pickFolder}>
-          {picking ? "正在索引…" : "添加资料文件夹…"}
-        </Button>
-        {result && (
-          <span className={result.ok ? "m-vc-ok" : "m-vc-bad"} role={result.ok ? "status" : "alert"}>
-            {result.ok ? "✓ " : ""}
-            {result.text}
-          </span>
-        )}
-      </div>
-      {loaded && roots.length === 0 && <p className="m-vc-muted">尚未添加知识库文件夹。</p>}
-      {roots.length > 0 && (
-        <div className="m-vc-stack" role="list" aria-label="本地知识库列表">
-          {roots.map((root) => {
-            const on = root.enabled !== false;
-            const rowBusy = picking || busyId === root.id;
-            return (
-              <div key={root.id} className="m-vc-item" role="listitem" id={`voice-kb-${root.id}`}>
-                <div className="m-vc-between">
-                  <Check
-                    checked={on}
-                    disabled={rowBusy}
-                    aria-label={`对话时启用 ${root.label}`}
-                    onChange={(checked) => toggleRoot(root, checked)}
-                    label={root.label}
-                    description={`${on ? "已挂载" : "已停用"} · ${root.files ?? 0} 个文件、${root.directories ?? 0} 个目录${
-                      root.indexed_at
-                        ? ` · 更新于 ${new Date(root.indexed_at * 1000).toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}`
-                        : ""
-                    }`}
-                  />
-                  <div className="m-vc-row">
-                    <Button size="sm" variant="sec" disabled={rowBusy} icon={<RefreshCw size={12} />} onClick={() => reindexRoot(root)}>
-                      更新索引
-                    </Button>
-                    <Button size="sm" variant="ghost" disabled={rowBusy} icon={<Trash2 size={12} />} onClick={() => removeRoot(root)}>
-                      移除
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </VoiceGroup>
-  );
 }

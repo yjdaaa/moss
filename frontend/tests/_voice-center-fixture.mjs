@@ -536,6 +536,8 @@ export async function openVoiceCenter({ local, newContext }, hasTouch = false) {
           ok: true,
           total_ms: 1120,
           first_audio_ms: 860,
+          input_audio_data_url: "data:audio/wav;base64,AA==",
+          reply_audio_data_url: "data:audio/wav;base64,BB==",
           first_audio_breakdown: { asr_ms: 140, first_sentence_ms: 490, tts_first_chunk_ms: 230 },
           steps: {
             vad: { ok: true, skipped: false, elapsed_ms: 12, detail: "通过" },

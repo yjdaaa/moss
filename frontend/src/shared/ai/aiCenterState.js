@@ -10,7 +10,7 @@ import { aiOriginLabel, isAiOrigin } from "../job/aiPreviewState.js";
 import { kindLabel, sourceLabel, targetText } from "../job/approvalState.js";
 import { normalizeWorkflowStatus } from "../../state/statusNormalize.js";
 import { stripSecretsAndPaths } from "../../voiceState/aiBench.js";
-import { approvalHistoryStatus, approvalListSummary, approvalOutcomeReason } from "../../voiceState/diagnostics.js";
+import { approvalHistoryStatus, approvalListSummary } from "../../voiceState/diagnostics.js";
 import { recentTaskLabel } from "../engrave/workbenchParams.js";
 
 export const HARDWARE_ACCEPTANCE_STORAGE_KEY = "moss_ai_hardware_acceptance_v1";
@@ -24,25 +24,25 @@ export const HARDWARE_ACCEPTANCE_ITEMS = Object.freeze([
     id: "hw-link-check",
     stage: "阶段 1 · 只读不出光",
     title: "激光机握手与通信速度体检",
-    detail: "连接机器确认行程与软限位读回准确，在「AI 调机 › 机器体检」测完每秒指令行数并记住机器名（r108 / r110）。",
+    detail: "连接机器确认行程与软限位读回准确，在「设置 → 高级 › 机器体检」测完每秒指令行数并记住机器名。",
   }),
   Object.freeze({
     id: "hw-dryrun-estop",
     stage: "阶段 2 · 空跑不出光",
     title: "真机空跑、走边框与急停制动",
-    detail: "开启空跑开关跑走边框和 L2 空跑，核对软限位拦截与顶栏「急停 0x18」即时停机（硬件急停在手边）。",
+    detail: "开启空跑后，测试走边框和真机空跑，核对软限位拦截与顶栏「急停 0x18」即时停机（硬件急停在手边）。",
   }),
   Object.freeze({
     id: "hw-test-card-read",
     stage: "阶段 3 · 实机出光",
     title: "综合测试卡烧制与拍照读卡",
-    detail: "人工确认材料、排风与护目镜后烧制综合测试卡，手机拍照读卡并按当前机器保存实测参数与中间调（r108 / r111）。",
+    detail: "人工确认材料、排风与护目镜后烧制综合测试卡，手机拍照读卡并按当前机器保存实测参数与中间调。",
   }),
   Object.freeze({
     id: "hw-dither-midtone",
     stage: "阶段 3 · 实机出光",
     title: "蛇形抖动与中间调成品效果",
-    detail: "选一张灰阶照片实机雕刻，核对蛇形扫描是否减轻斜纹/竖纹以及中间调滑块深浅表现（r107）。",
+    detail: "选一张灰阶照片实机雕刻，核对蛇形扫描是否减轻斜纹/竖纹以及中间调滑块深浅表现。",
   }),
   Object.freeze({
     id: "hw-voice-laser-chain",
@@ -54,7 +54,7 @@ export const HARDWARE_ACCEPTANCE_ITEMS = Object.freeze([
     id: "hw-draw-ai-cloud",
     stage: "阶段 4 · 云端模型",
     title: "创作画板 AI 生图与一句话改图联调",
-    detail: "填入真实 OpenRouter 密钥（按需计费），验证 6 类工艺预设自动落层、阈值重调与选区改图原位替换（r113 / r114）。",
+    detail: "填入真实 OpenRouter 密钥（按需计费），验证 6 类工艺预设自动落层、阈值重调与选区改图原位替换。",
   }),
 ]);
 
@@ -286,7 +286,14 @@ export function normalizeAiApprovalRecords(approvals) {
   for (const item of approvals) {
     if (!item || typeof item !== "object" || typeof item.approval_id !== "string" || !item.approval_id) continue;
     const statusInfo = approvalHistoryStatus(item);
-    const reason = approvalOutcomeReason(item);
+    const code = String(item.outcome?.error_code || "").trim();
+    const message = String(item.outcome?.message || "").trim();
+    const reason = !item.outcome || item.outcome.success ? ""
+      : message && message !== code ? message
+      : code === "user_rejected" ? "用户已拒绝"
+      : code === "controller_busy" ? "控制器正忙"
+      : code === "result_unknown" ? "执行结果未知，请先核实"
+      : code ? "请展开详情查看错误码" : "";
     const ts = Number(item.updated_at ?? item.decided_at ?? item.created_at) || 0;
     const src = typeof item.source === "string" && item.source ? item.source : "unknown";
     const summaryText = typeof item.summary === "string" && item.summary.trim()
@@ -299,11 +306,15 @@ export function normalizeAiApprovalRecords(approvals) {
       typeLabel: `审批 · ${kindLabel(item.kind)}`,
       source: src,
       sourceLabel: sourceLabel(src, item.session_id || ""),
-      title: summaryText,
+      title: item.kind !== "home_control" ? summaryText
+        : summaryText.includes("/api/services/") ? kindLabel(item.kind)
+        : summaryText.replace(/（[a-z_]+\.[a-z0-9_]+）$/i, "").trim() || kindLabel(item.kind),
+      fullSummary: summaryText,
+      errorCode: sanitizeAcceptanceText(code),
       materialText: "",
       status: { key: String(item.status || "unknown"), label: statusInfo.text, tone: statusInfo.tone },
       timestamp: ts,
-      targetLabel: targetText(item.target),
+      targetLabel: item.target?.label || item.target?.mode ? targetText(item.target) : "",
       targetRecord: typeof item.target_record === "string" ? item.target_record : "",
       detailNote: reason ? sanitizeAcceptanceText(reason) : "",
     });

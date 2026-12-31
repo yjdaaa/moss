@@ -153,7 +153,7 @@ export default function VoiceHomeCard({ active = true, section, go }) {
         </Group>
         {message && <p className="m-vc-ok" role="status">{message}</p>}
         {error && <Warn tone="error">{error}</Warn>}
-        <Group id="home-approvals" label="等我同意的"><VoiceHomeApprovalCard active={active} /></Group>
+        <Group id="home-approvals" label="等我同意的"><VoiceHomeApprovalCard active={active} entities={baselineForm?.entities} /></Group>
       </>
     );
   }
@@ -164,7 +164,6 @@ export default function VoiceHomeCard({ active = true, section, go }) {
         <Group>
           <CardBlock className="m-vc-stack">
             <div className="m-vc-head">
-              <h3>连接 Home Assistant</h3>
               <p className="m-vc-muted">填好令牌和地址，点“连接并读取设备”，再勾选要交给小智的设备。语音控制需要你明确开启，默认每次问你。</p>
             </div>
             {recoveryOnly && (
@@ -325,7 +324,7 @@ export default function VoiceHomeCard({ active = true, section, go }) {
                             label="语音别名（对小智说这个名字）"
                             value={entity.alias}
                             disabled={!loaded || busy}
-                            placeholder="例如 书桌灯"
+                            placeholder="例如书桌灯"
                             onChange={(val) => update(index, { alias: val })}
                           />
                           <Check

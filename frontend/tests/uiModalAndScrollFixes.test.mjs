@@ -1,3 +1,4 @@
+import { voicePageRenderer } from "./_voicePageSsr.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -307,7 +308,7 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
     assert.match(
       builtinDevicesSrc,
       /AUTO_ALLOW_DEVICES_CONFIRM_TEXT/,
-      "BuiltinDevicesPanel 与弹窗须共用同一份自动允许局域网信任确认文案常量",
+      "DevicesPage 与弹窗须共用同一份自动允许局域网信任确认文案常量",
     );
     assert.match(
       AUTO_ALLOW_DEVICES_CONFIRM_TEXT,
@@ -525,9 +526,9 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
     assert.doesNotMatch(n133Css, /#[0-9a-fA-F]{3,8}\b|rgba?\(/, "n133 弹窗样式颜色只使用已有 CSS 变量，兼容深浅主题");
 });
 
-test("n134：BuiltinDevicesPanel 仅在 allowed / pending 设备显示移除按钮，已撤销设备默认折叠在底部并保留重新允许", async () => {
+test("n134：DevicesPage 仅在 allowed / pending 设备显示移除按钮，已撤销设备单列在底部并保留重新允许", async () => {
   const server = await getViteSsrServer();
-  const { BuiltinDevicesPanel } = await server.ssrLoadModule("/src/features/voice/builtin/BuiltinDevicesPanel.jsx");
+  const { DevicesPage, DevicePage } = await server.ssrLoadModule("/src/features/voice/HardwarePages.jsx");
     const status = {
       running: true,
       mode: "chat",
@@ -544,25 +545,14 @@ test("n134：BuiltinDevicesPanel 仅在 allowed / pending 设备显示移除按�
         { device_id: "aa:bb:cc:00:00:04", name: "旧测试机二", model: "box-3", firmware_version: "2.0.0", status: "revoked", last_seen: 1_790_000_040 },
       ],
     };
-    const html = renderToStaticMarkup(
-      React.createElement(BuiltinDevicesPanel, { builtin: { status, busy: "", act: () => {} } }),
-    );
-
-    const removeIds = [...html.matchAll(/data-device-remove="([^"]+)"/g)].map((m) => m[1]);
-    assert.deepEqual(
-      removeIds,
-      ["aa:bb:cc:00:00:01", "aa:bb:cc:00:00:02"],
-      "移除按钮只出现在 allowed 与 pending 设备上，不出现在 revoked 设备上",
-    );
-
-    const foldIdx = html.indexOf('id="voice-revoked-devices"');
-    assert.ok(foldIdx > 0, "存在已撤销设备时须渲染底部折叠分组");
-    const foldTag = html.slice(html.lastIndexOf("<details", foldIdx), html.indexOf(">", foldIdx) + 1);
-    assert.doesNotMatch(foldTag, /\bopen\b/i, "已撤销设备分组须默认折叠收起");
-    const foldHtml = html.slice(foldIdx);
-    assert.match(foldHtml, /<summary>已撤销（2 台）<\/summary>/, "已撤销分组计数须准确");
-    assert.match(foldHtml, /重新允许/, "已撤销分组内须保留重新允许按钮");
-    assert.doesNotMatch(foldHtml, /data-device-remove=/, "已撤销分组内不渲染移除按钮");
+    const renderPage = await voicePageRenderer(server);
+    const list = renderPage(DevicesPage, status);
+    assert.match(list, /书房小智[\s\S]*已撤销[\s\S]*旧测试机一[\s\S]*旧测试机二/);
+    for (const device of status.devices) {
+      const html = renderPage(DevicePage, status, { deviceId: device.device_id });
+      assert.equal(html.includes("移除设备"), device.status !== "revoked");
+      assert.equal(html.includes("重新允许"), device.status === "revoked");
+    }
 });
 
 test("全站基础控件等高对齐与「对话记录与排障」样式回归守卫", () => {
@@ -577,7 +567,7 @@ test("全站基础控件等高对齐与「对话记录与排障」样式回归�
 
   const tracesSrc = fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/LiveDebugTraces.jsx"), "utf8")
     + fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/ChatTraceItem.jsx"), "utf8");
-  assert.match(tracesSrc, /<label className="m-chat-inline-field">[\s\S]*?保留时长/, "保留时长下拉不得套在顶部对齐的勾选行中");
+  assert.match(fs.readFileSync(path.join(SRC_DIR, "features/voice/PrivacyPages.jsx"), "utf8"), /<Row title="保留多久" trailing=\{<select className="m-chat-select"/, "保留时长下拉不得套在顶部对齐的勾选行中");
   assert.match(tracesSrc, /className="m-chat-bubble-text"/, "对话正文须包裹 .m-chat-bubble-text 防长文折行错位");
   assert.match(tracesSrc, /m-chat-tag/, "对话记录标题栏胶囊须使用统一高度 .m-chat-tag");
 });

@@ -158,6 +158,7 @@ await withFixture("完整密钥只在点眼睛后出现，离开、替换、收�
   await cfg.locator("[data-source-back]").click();
   await cfg.locator("[data-manage-keys-btn]").click();
   const card = page.locator('[data-km-provider-id="p_custom"]');
+  await card.locator(".m-ai-km-card-top").click();
   await card.locator("[data-key-reveal-btn]").click();
   await card.locator('[data-key-value="plain"]').waitFor();
   assert.equal(await card.locator("[data-key-value]").innerText(), FAKE_KEYS.p_custom);

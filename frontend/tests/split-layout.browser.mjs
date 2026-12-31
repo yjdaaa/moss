@@ -108,8 +108,21 @@ try {
       assert.equal(new URL(page.url()).pathname, "/device");
 
       // 直接打开深层地址 /device/voice/model、/device/laser/fix
+      // 通用布局夹具对小智命令返回 null，补齐模型页渲染所需的只读状态。
+      await page.addInitScript(() => {
+        const core = window.__TAURI__.core;
+        const invoke = core.invoke;
+        core.invoke = async (command, ...args) => {
+          if (command === "voice_status") return { mode: "builtin", settings: {} };
+          if (command === "voice_builtin_status") return { local: { settings: {}, models: [] }, registry_bindings: {} };
+          return invoke(command, ...args);
+        };
+      });
       await open("/device/voice/model");
       await page.locator('[data-voice-page="model"]').waitFor();
+      await page.locator("#voice-group-schemes").waitFor();
+      assert.ok(await page.locator("#voice-group-schemes").evaluate((el) =>
+        el.clientWidth === el.closest(".m-page-in").clientWidth), "模型页填满小智右栏");
       assert.equal(await page.getByTestId("device-entry-voice").getAttribute("aria-current"), "page", "深层页左栏仍亮小智");
       assert.equal(await page.locator('[data-page="voice"] .m-link-back').count(), 1, "第三层保留返回链接");
       await page.reload({ waitUntil: "domcontentloaded" });
@@ -164,7 +177,11 @@ try {
 
       await open("/settings/out");
       assert.equal(await page.getByTestId("settings-entry-general").getAttribute("aria-current"), "page", "/settings/out 左栏高亮常用");
-      assert.equal(await page.locator('[data-page="settings-sub"] .m-link-back').count(), 1, "/settings/out 保留返回常用");
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.getByTestId("settings-export-location").waitFor();
+      assert.ok(await page.locator('[data-testid="settings-export-location"]').evaluate((el) => parseFloat(getComputedStyle(el).marginTop) > 0), "分组标题与上一组留有间距");
+      assert.equal(await page.getByTestId("settings-entry-out").count(), 0);
+      assert.equal(await page.locator('[data-page="settings"] .m-link-back').count(), 0, "导出位置并入常用");
 
       await open("/settings/advanced/checkup");
       assert.equal(await page.getByTestId("settings-entry-advanced").getAttribute("aria-current"), "page", "深层工具左栏高亮高级");

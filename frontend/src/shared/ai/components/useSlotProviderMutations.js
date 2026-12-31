@@ -135,7 +135,7 @@ export function createSlotProviderMutations({
     await runAction(`delete-${provider.id}`, async () => {
       const res = await deleteAiProvider(provider.id, revision, { unbindInUse: used.length > 0 });
       if (!res.ok || !res.data?.success) {
-        await handleMutationError(res, "删除供应商失败");
+        await handleMutationError(res, "删除服务商失败");
         return;
       }
       setView(LIST_VIEW);
@@ -191,7 +191,7 @@ export function createSlotProviderMutations({
 
   const updateBoundSettings = async (changes, successText) => {
     if (scopeStale) {
-      setErrorMsg("供应商地址改过，请先点「使用这个模型」确认新地址，再改这里的设置");
+      setErrorMsg("服务商地址改过，请先点「使用这个模型」确认新地址，再改这里的设置");
       return false;
     }
     return commitSlotBinding(

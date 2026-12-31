@@ -1,11 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Button, CardBlock, Field, Group, LinkButton, Range, Warn } from "../../ui/index.js";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { showConfirm } from "../../ui/appDialog.js";
-import { WAKE_WORD_PRESETS, applyWakeText, normalizeWakeCommand, wakeWordDraftError } from "../../shared/voice/voiceState.js";
-import { pushWakeWordToDevice, setWakeDraftPending, useWakeWithScreen } from "./builtin/devicePush.js";
-import { gotoVoiceGroup, useVoiceDirty, useVoiceSurfaceVisible } from "../../ui/VoiceLayout.jsx";
-import "./voice-cards.css";
+import { WAKE_WORD_PRESETS, normalizeWakeCommand, wakeWordDraftError } from "../../shared/voice/voiceState.js";
+import { pushWakeWordToDevice, useWakeWithScreen } from "./builtin/devicePush.js";
+import { useVoiceDirty, useVoiceSurfaceVisible } from "../../ui/VoiceLayout.jsx";
 
 export function useWakeWord(deviceId) {
   const [data, setData] = useState(null);
@@ -112,9 +110,6 @@ export function useWakeWord(deviceId) {
   const dirty = Boolean(draft && saved) && (draft.text !== saved.text || normalizeWakeCommand(draft.command) !== saved.command || Number(draft.threshold) !== saved.threshold);
   useVoiceDirty(dirty);
   const draftError = draft ? wakeWordDraftError(draft) : "";
-  useEffect(() => { setWakeDraftPending(dirty); }, [dirty]);
-  useEffect(() => () => setWakeDraftPending(false), []);
-
   const pushToDevices = async (target, word, devicesNow) => {
     const queue = devicesNow.filter((device) => device.supported && (!deviceId || device.device_id === deviceId));
     const pushed = [];
@@ -216,150 +211,4 @@ export function useWakeWord(deviceId) {
     dirty, draftError, apply, restoreDefault, importBase, clearBase, devices, pushable,
     hasColorScreen, base,
   };
-}
-
-export default function VoiceWakeWordCard() {
-  const {
-    data, draft, setDraft, error, message, busy, withScreen, advOpen, setAdvOpen, toPinyin, saved,
-    dirty, draftError, apply, restoreDefault, importBase, clearBase, devices, pushable,
-    hasColorScreen, base,
-  } = useWakeWord();
-  const presetActive = (preset) => draft && normalizeWakeCommand(draft.command) === preset.command;
-  const suggested = draft && toPinyin ? toPinyin(draft.text) : "";
-  const canRegenerate = Boolean(suggested) && suggested !== normalizeWakeCommand(draft?.command);
-  const unsupportedNotes = devices
-    .filter((device) => !device.supported)
-    .map((device) => `${device.name || device.device_id}：${device.tools_loading ? "正在读取设备能力…" : "固件不支持在线更新资源包（需要小智固件 2.0.2 以上、v2 分区表）"}`);
-  let applyHint = "";
-  if (!data?.running) applyHint = "内置语音服务未运行：只能保存，推送要等服务运行、设备在线。";
-  else if (pushable.length === 0) applyHint = dirty ? "没有在线可推送的设备：会只保存，设备上线后在“已连接设备”里推送。" : "没有在线可推送的设备。";
-  else applyHint = `${dirty ? "会先保存，再" : "已保存，会"}逐台确认推送到 ${pushable.length} 台在线设备：${pushable.map((device) => device.name || device.device_id).join("、")}。`;
-
-  return (
-    <section className="m-vc-card" id="voice-wakeword-card">
-      <Group>
-        <CardBlock className="m-vc-stack">
-          <p className="m-vc-muted">
-            唤醒词由小智设备自己识别。选好唤醒词后点「推送到小智」：先保存，再逐台确认推送，设备会重启，开机后自己下载新的唤醒模型写入闪存。随时可以恢复“你好小智”。
-          </p>
-          {error && <Warn tone="error" role="alert">{error}</Warn>}
-          {message && <p className="m-vc-ok" role="status">{message}</p>}
-
-          <div className="m-vc-between">
-            <h3 className="m-vc-subhead">选择唤醒词</h3>
-            {saved && <span className="m-vc-muted">已保存：<b>{saved.text}</b></span>}
-          </div>
-
-          <div className="m-vc-presets" role="group" aria-label="唤醒词预设">
-            {WAKE_WORD_PRESETS.map((preset) => (
-              <button
-                key={preset.command}
-                className="m-vc-preset"
-                type="button"
-                disabled={busy || !draft}
-                aria-pressed={presetActive(preset) ? "true" : "false"}
-                onClick={() => setDraft((old) => ({ ...old, text: preset.text, command: preset.command }))}
-              >
-                <strong>{preset.text}</strong>
-                <small className="m-mono">{preset.command}</small>
-              </button>
-            ))}
-          </div>
-
-          {draft && (
-            <>
-              <details className="m-vc-fold" id="voice-wakeword-advanced" open={advOpen} onToggle={(event) => setAdvOpen(event.currentTarget.open)}>
-                <summary>高级：自定义文字、拼音与灵敏度</summary>
-                <div className="m-vc-fold-body">
-                  <div className="m-vc-grid2">
-                    <Field
-                      id="voice-wakeword-text"
-                      label="显示文字"
-                      maxLength={16}
-                      value={draft.text}
-                      onChange={(text) => setDraft((old) => applyWakeText(old, text, toPinyin))}
-                    />
-                    <div className="m-vc-field-group">
-                      <Field
-                        id="voice-wakeword-command"
-                        label="拼音"
-                        inputClassName="m-mono"
-                        value={draft.command}
-                        placeholder="ni hao mo si"
-                        hint="按显示文字自动生成，读错了直接改；音节用空格隔开，不带声调"
-                        onChange={(val) => setDraft((old) => ({ ...old, command: val }))}
-                      />
-                      {canRegenerate && (
-                        <div>
-                          <LinkButton id="voice-wakeword-regenerate" disabled={busy} onClick={() => setDraft((old) => ({ ...old, command: suggested }))}>
-                            按文字重新生成（<span className="m-mono">{suggested}</span>）
-                          </LinkButton>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  <Range
-                    id="voice-wakeword-threshold"
-                    label="灵敏度阈值"
-                    valueText={Number(draft.threshold).toFixed(2)}
-                    min={0.05}
-                    max={0.95}
-                    step={0.01}
-                    value={draft.threshold}
-                    onChange={(val) => setDraft((old) => ({ ...old, threshold: val }))}
-                  />
-                  <p className="m-vc-muted">MOSS 按中文读作“莫斯”（mo si）。唤醒词 3～6 个音节最好；误唤醒多就把阈值调高一点。</p>
-                </div>
-              </details>
-
-              {draftError && <Warn tone="error" role="alert">{draftError}</Warn>}
-
-              <div className="m-vc-row">
-                <Button variant="pri" id="voice-wakeword-apply" disabled={busy || Boolean(draftError) || (!dirty && pushable.length === 0)} onClick={apply}>
-                  推送到小智
-                </Button>
-                <Button variant="sec" id="voice-wakeword-restore" disabled={busy || pushable.length === 0} onClick={restoreDefault}>
-                  恢复“你好小智”
-                </Button>
-                <span className="m-vc-muted" id="voice-wakeword-apply-hint">{applyHint}</span>
-              </div>
-
-              {unsupportedNotes.length > 0 && (
-                <p className="m-vc-muted" id="voice-wakeword-unsupported">不能推送：{unsupportedNotes.join("；")}</p>
-              )}
-              {hasColorScreen && (
-                <div className="m-vc-row" id="voice-wakeword-screen-note">
-                  <span className="m-vc-muted">彩屏小智{withScreen ? "会同时刷入" : "不会刷入"} MOSS 全屏画风，在“副屏预览”里设置。</span>
-                  <LinkButton onClick={() => gotoVoiceGroup("devices", "screen-preview", "voice-screen-pack-with-wake")}>去设置</LinkButton>
-                </div>
-              )}
-              <p className="m-vc-muted">需要 ESP32-S3、16 MB 闪存、小智固件 2.0.2 以上；推送期间不要断电。</p>
-            </>
-          )}
-        </CardBlock>
-      </Group>
-
-      <details className="m-vc-fold">
-        <summary>高级：基础资源包（可选）{base ? " · 已导入" : ""}</summary>
-        <div className="m-vc-fold-body">
-          {base ? (
-            <p className="m-vc-muted">
-              已导入：{base.files} 个文件，{(base.size / 1048576).toFixed(1)} MB
-              {base.text_font ? ` · 字体 ${base.text_font}` : ""}
-              {base.emoji_count ? ` · ${base.emoji_count} 个表情` : ""}
-              {base.wake_word ? ` · 原唤醒词 ${base.wake_word}` : ""}。推送时保留这些，只换唤醒词。
-            </p>
-          ) : (
-            <p className="m-vc-muted">
-              未导入时，推送会自动附带 MOSS 内置 6,845 常用中文字库。想换自定义字体、表情或背景，可导入 xiaozhi-assets-generator 导出的 assets.bin。
-            </p>
-          )}
-          <div className="m-vc-row">
-            <Button size="sm" variant="sec" disabled={busy} onClick={importBase}>导入资源包…</Button>
-            {base && <Button size="sm" variant="sec" disabled={busy} onClick={clearBase}>移除</Button>}
-          </div>
-        </div>
-      </details>
-    </section>
-  );
 }

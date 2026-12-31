@@ -16,7 +16,6 @@ export function UsbStepBoard({ usb }) {
   return (
     <>
       <Group
-        label="第 1 步 · 插上 USB 线并读取小智"
         note="自动跳过激光机串口；写入前先备份原配置并保留校准参数，写完自动回读校验，失败会恢复原样。读取会让板子重启一下。"
       >
         <CardBlock className="m-usb-block" data-usb-step-panel="board">
@@ -68,7 +67,7 @@ export function UsbStepBoard({ usb }) {
           )}
 
           {laserBusy && (
-            <Warn>激光雕刻机正在执行任务，已暂停 USB 串口配网。</Warn>
+            <Warn>雕刻机正在执行任务，已暂停 USB 串口配网。</Warn>
           )}
 
           {inspectStage && (

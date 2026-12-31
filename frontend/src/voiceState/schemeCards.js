@@ -2,7 +2,7 @@
 
 import { formatVoiceSeconds } from "./diagnostics.js";
 import { localModelView } from "./localModels.js";
-import { RECOMMENDED_LOCAL_MODELS, comboActive, comboMissingModels, comboModelIds, comboPatch } from "./modelSources.js";
+import { comboActive, comboMissingModels, comboModelIds, comboPatch } from "./modelSources.js";
 import { CHAIN_FIRST_AUDIO_HINT } from "./pipelineTest.js";
 
 export const SCHEME_LATENCY_STORAGE_KEY = "moss_voice_scheme_latency_v1";
@@ -515,7 +515,9 @@ export function schemeCardView(scheme, status, opts = {}) {
   const noteText = String(opts.notes?.[scheme.id] || "").trim();
 
   let primaryButton;
-  if (active) {
+  if (!catalogReady) {
+    primaryButton = { state: "loading", label: "等待读取模型清单", disabled: true, percent: null };
+  } else if (active) {
     primaryButton = { state: "active", label: "使用中", disabled: true, percent: null };
   } else if (dl.downloading || isStartingDownload) {
     const percent = dl.downloading ? dl.percent : 0;
@@ -571,35 +573,5 @@ export function schemeCardView(scheme, status, opts = {}) {
     testButton,
     errorText,
     noteText,
-  };
-}
-
-/**
- * 「本地模型」默认视图的一行：推荐搭配（判停 / 识别 / 合成，与顶部「换成推荐模型」同一套）装好了没有。
- * 只管下载——启用在顶部链路栏；下载走本地模型表同一个动作。目录还没读到时 `ready` 为假（不显示“已装好”）。
- */
-export function recommendedInstallView(models = []) {
-  const list = Array.isArray(models) ? models : [];
-  const combo = { vad: RECOMMENDED_LOCAL_MODELS.vad, asr: RECOMMENDED_LOCAL_MODELS.asr, tts: RECOMMENDED_LOCAL_MODELS.tts };
-  if (list.length === 0) return { ready: false, installed: false, missing: [], toStart: [], downloading: false, percent: null, failedText: "", text: "正在读取本地模型清单…", buttonLabel: "" };
-  const missing = comboMissingModels(combo, list);
-  const dl = schemeDownloadProgress(combo, list);
-  const ids = comboModelIds(combo);
-  const failed = list.find((m) => ids.includes(m?.id) && !m?.installed && m?.progress?.state === "failed");
-  const installed = missing.length === 0;
-  return {
-    ready: true,
-    installed,
-    missing,
-    toStart: missing.filter((m) => !m.downloading),
-    downloading: dl.downloading,
-    percent: dl.percent,
-    failedText: failed ? String(failed.progress?.message || `${failed.label || failed.id} 下载失败`).trim() : "",
-    text: installed
-      ? "推荐方案已装好"
-      : dl.downloading
-        ? `推荐方案下载中 ${dl.percent}%`
-        : `推荐方案还缺 ${missing.length} 个模型：${missing.map((m) => m.label).join("、")}`,
-    buttonLabel: installed ? "" : dl.downloading ? `下载中 ${dl.percent}%` : "一键安装推荐方案",
   };
 }

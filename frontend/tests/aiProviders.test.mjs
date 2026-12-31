@@ -2912,9 +2912,9 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
       assert.doesNotMatch(html, /检查账号|data-slot-test-unsupported/, modelId);
     }
 
-    ssrStore.openKeyManagerDrawer({ openAdd: false });
-    const drawerHtml = renderToStaticMarkup(React.createElement(KeyManagerDrawer, { disabled: false }));
     const card = (id) => {
+      const drawerHtml = renderToStaticMarkup(React.createElement(KeyManagerDrawer, { open: true, disabled: false, focusProviderId: id }));
+      assert.doesNotMatch(drawerHtml, /最小决策|可能产生极少量费用/);
       const start = drawerHtml.indexOf(`data-km-provider-id="${id}"`);
       assert.ok(start >= 0, `缺少服务商卡片 ${id}`);
       const next = drawerHtml.indexOf('data-km-provider-id="', start + 10);
@@ -2924,11 +2924,11 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
     assert.match(tsCard, /检查账号/);
     assert.match(tsCard, /仅发 1 次免费只读请求检查账号与密钥，不测试具体模型/);
     assert.doesNotMatch(tsCard, /最小决策|可能产生极少量费用/);
-    assert.doesNotMatch(drawerHtml, /最小决策|可能产生极少量费用/);
+
     for (const id of ["p_db", "p_edge", "p_sv"]) {
       const html = card(id);
       assert.match(html, /data-km-no-probe="true"/);
-      assert.match(html, /无免费账号检查，请在语音中心测试模型/);
+      assert.match(html, /无免费账号检查，请在小智测试模型/);
       assert.doesNotMatch(html, /<button[^>]*>[\s\S]*检查账号/);
     }
   } finally {

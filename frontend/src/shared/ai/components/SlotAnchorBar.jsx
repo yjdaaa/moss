@@ -179,7 +179,7 @@ export function SlotAnchorBar({
     isRuntimeOverride ? runtimeOverride.text : (hasPending && savedModelText ? `当前：${savedModelText}` : ""),
     cloudLocked ? runtimeOverride.lockedReason : "",
     canSwitchToCloud && (hasPending || savedModelText) ? runtimeOverride.impact : "",
-    scopeStale && (!hasPending || pendingProvider.id === boundProvider.id) ? "供应商地址改过，确认后才会用新地址" : "",
+    scopeStale && (!hasPending || pendingProvider.id === boundProvider.id) ? "服务商地址改过，确认后才会用新地址" : "",
     isRuntimeOverride ? "" : idleReason,
     hasPending ? "" : boundState.reason,
     !hasPending && slotId === "draw_text" && isReasoningModelSelected(boundProvider, currentBinding.model_id)
@@ -225,7 +225,7 @@ export function SlotAnchorBar({
     if (!probe && !httpOk) {
       return (
         <span className="m-ai-note" data-slot-test-unsupported="true">
-          该协议暂不支持免费检查，请在语音中心试说或试听验证
+          该协议暂不支持免费检查，请在小智试说或试听验证
         </span>
       );
     }

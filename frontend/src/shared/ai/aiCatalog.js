@@ -94,11 +94,11 @@ export const FALLBACK_AI_CATALOG = Object.freeze({
         },
       ],
       static_models: [
-        { id: "jev-latest", label: "TypeSafe Jev 最新稳定版（仅决策槽位）", capabilities: [] },
-        { id: "jev-preview", label: "TypeSafe Jev 预览版（仅决策槽位）", capabilities: [] },
-        { id: "jev-1.16.0", label: "TypeSafe Jev 1.16.0 LTS（仅决策槽位）", capabilities: [] },
-        { id: "jev-1.14.0", label: "TypeSafe Jev 1.14.0（仅决策槽位）", capabilities: [] },
-        { id: "jev-1.13.0", label: "TypeSafe Jev 1.13.0（仅决策槽位）", capabilities: [] },
+        { id: "jev-latest", label: "TypeSafe Jev 最新稳定版（仅决策功能）", capabilities: [] },
+        { id: "jev-preview", label: "TypeSafe Jev 预览版（仅决策功能）", capabilities: [] },
+        { id: "jev-1.16.0", label: "TypeSafe Jev 1.16.0 LTS（仅决策功能）", capabilities: [] },
+        { id: "jev-1.14.0", label: "TypeSafe Jev 1.14.0（仅决策功能）", capabilities: [] },
+        { id: "jev-1.13.0", label: "TypeSafe Jev 1.13.0（仅决策功能）", capabilities: [] },
       ],
     },
     {
@@ -1236,7 +1236,7 @@ export function analyzePastedProviderUrl(catalog, rawUrl) {
       key_requirement: "required",
       base_url: cleanWsBase,
       suggested_name: "豆包流式语音",
-      summary: "未命中内置厂商，归为「豆包流式语音」（模型列表读取内置预设，不自动发网络请求）",
+      summary: "未命中内置服务商，归为「豆包流式语音」（模型列表读取内置预设，不自动发网络请求）",
     };
   }
 
@@ -1288,6 +1288,6 @@ export function analyzePastedProviderUrl(catalog, rawUrl) {
     key_requirement: "required",
     base_url: cleanBase,
     suggested_name: "",
-    summary: "未命中内置厂商，归为「OpenAI 兼容」（仅发免费 /models 校验，不发计费请求）",
+    summary: "未命中内置服务商，归为「OpenAI 兼容」（仅发免费 /models 校验，不发计费请求）",
   };
 }
