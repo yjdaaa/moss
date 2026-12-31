@@ -1,6 +1,6 @@
 import React from "react";
 import { ArrowUp, History, Laptop, Lock, LockOpen, RefreshCw, ScanSearch, Trash2 } from "lucide-react";
-import { Button, CardBlock, Chip, Field, Group, IconButton, LinkButton, Pill, Row, Warn } from "../../../ui/index.js";
+import { Button, CardBlock, Chip, Field, Group, IconButton, LinkButton, PickerSelect, Pill, Row, Warn } from "../../../ui/index.js";
 import {
   filterScannedWifiForBoard,
   pinSavedWifiSlot,
@@ -48,21 +48,20 @@ export function UsbStepWifi({ usb }) {
             </div>
             <div className="m-usb-actions">
               {ports.length > 1 && (
-                <select
+                <PickerSelect
                   id="xiaozhi-usb-port-select"
-                  className="m-usb-select"
                   style={{ width: "auto" }}
-                  aria-label="USB 串口"
+                  ariaLabel="USB 串口"
+                  title="USB 串口"
                   value={selectedPort}
                   disabled={Boolean(busy)}
-                  onChange={(e) => selectPort(e.target.value)}
-                >
-                  {ports.map((item) => (
-                    <option key={item.port_name} value={item.port_name} disabled={item.is_laser_port}>
-                      {item.port_name}
-                    </option>
-                  ))}
-                </select>
+                  options={ports.map((item) => ({
+                    value: item.port_name,
+                    disabled: item.is_laser_port,
+                    label: item.port_name,
+                  }))}
+                  onSelect={(next) => selectPort(next)}
+                />
               )}
               <LinkButton onClick={() => setStep(0)} disabled={Boolean(busy)}>
                 换板子

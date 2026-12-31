@@ -12,7 +12,7 @@ import { ModelStep, StepContext } from "./ModelStep.jsx";
 import { BuiltinModelGroup } from "./BuiltinModelGroup.jsx";
 import { BuiltinJevGroup } from "./BuiltinJevGroup.jsx";
 import VoiceVisionCard from "../VoiceVisionCard.jsx";
-import { Button, LinkButton, Warn } from "../../../ui/index.js";
+import { Button, LinkButton, PickerSelect, Warn } from "../../../ui/index.js";
 import { openKeyManagerDrawer } from "../../../shared/ai/aiRegistryStore.js";
 import { focusVoiceGroup } from "../../../ui/VoiceLayout.jsx";
 import {
@@ -209,20 +209,14 @@ export function BuiltinFlowOverview({ builtin, flow, section, onNavigate, addons
           const warning = !["off", "energy"].includes(view.source) && !isBuiltinModelSectionReady(key, status);
           const picker = <>
             <span className="m-vm-muted">切换来源立即生效</span>
-            <select
-              className="m-vm-select"
-              value={view.selectValue}
-              disabled={testBlocked}
-              onChange={(e) => void flow.handleSelectSource(key, label, e.target.value)}
+            <PickerSelect
               id={`voice-builtin-mix-select-${key}`}
-              aria-label={`${label}当前使用模型`}
-            >
-              {view.options.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              title={`${label}当前使用模型`}
+              ariaLabel={`${label}当前使用模型`}
+              value={view.selectValue} disabled={testBlocked}
+              options={view.options.map((opt) => ({ value: opt.value, label: opt.label }))}
+              onSelect={(next) => void flow.handleSelectSource(key, label, next)}
+            />
           </>;
           const result = stepResult ? (
             <span

@@ -111,6 +111,105 @@ export async function registerFixtureMount(page, mountFn, arg = undefined) {
 }
 
 /**
+ * PickerSelect 的选项在 body 浮层里，不在按钮子树中。
+ * 浏览器测试仍调用 locator.selectOption / inputValue：原生 select/input 走原实现，按钮则打开浮层再点对应项。
+ */
+function installPickerCompat(page) {
+  if (installPickerCompat.done) return;
+  const proto = Object.getPrototypeOf(page.locator("body"));
+  if (!proto || proto.__mossPickerCompat) {
+    installPickerCompat.done = true;
+    return;
+  }
+  const originalSelect = proto.selectOption;
+  const originalInput = proto.inputValue;
+  proto.selectOption = async function mossSelectOption(values, options) {
+    const tag = await this.evaluate((el) => el?.tagName || "").catch(() => "");
+    if (tag !== "BUTTON") return originalSelect.call(this, values, options);
+    return pickPickerOption(this, values, options);
+  };
+  proto.inputValue = async function mossInputValue(options) {
+    const fromButton = await this.evaluate((el) => {
+      if (!el || el.tagName !== "BUTTON") return null;
+      return el.getAttribute("data-value") ?? el.value ?? "";
+    }).catch(() => null);
+    if (fromButton === null) return originalInput.call(this, options);
+    return fromButton;
+  };
+  proto.__mossPickerCompat = true;
+  installPickerCompat.done = true;
+}
+
+async function pickPickerOption(locator, values, options = {}) {
+  const timeout = options?.timeout;
+  const spec = Array.isArray(values) ? values[0] : values;
+  await locator.click({ timeout });
+  const page = locator.page();
+  const menu = page.locator('[data-modal-layer="picker"]');
+  const optionLoc = menu.locator('[role="option"]');
+  await optionLoc.first().waitFor({ state: "visible", timeout });
+  let index = -1;
+  const count = await optionLoc.count();
+  if (spec && typeof spec === "object" && spec.index != null) {
+    index = spec.index;
+  } else if (spec && typeof spec === "object" && spec.label != null) {
+    const want = String(spec.label).trim();
+    let prefix = -1;
+    for (let i = 0; i < count; i += 1) {
+      const item = optionLoc.nth(i);
+      if (await item.getAttribute("aria-disabled") === "true") continue;
+      const text = (await item.innerText()).replace(/\s+/g, " ").trim();
+      if (text === want) {
+        index = i;
+        break;
+      }
+      if (prefix < 0 && text.startsWith(want)) prefix = i;
+    }
+    if (index < 0) index = prefix;
+    if (index < 0) throw new Error(`没有标签为「${want}」的可选项`);
+  } else {
+    const raw = spec && typeof spec === "object" && spec.value != null ? String(spec.value) : String(spec ?? "");
+    for (let i = 0; i < count; i += 1) {
+      const item = optionLoc.nth(i);
+      if (await item.getAttribute("data-option-value") !== raw) continue;
+      if (await item.getAttribute("aria-disabled") === "true") continue;
+      index = i;
+      break;
+    }
+    if (index < 0) throw new Error(`没有值为「${raw}」的可选项`);
+  }
+  const target = optionLoc.nth(index);
+  if (await target.getAttribute("aria-disabled") === "true") {
+    throw new Error("该选项已禁用");
+  }
+  await target.click({ timeout });
+}
+
+function wrapBrowserForPicker(browser) {
+  if (browser.__mossPickerWrapped) return;
+  const rawNewContext = browser.newContext.bind(browser);
+  browser.newContext = async (...args) => {
+    const context = await rawNewContext(...args);
+    const rawNewPage = context.newPage.bind(context);
+    context.newPage = async (...pageArgs) => {
+      const page = await rawNewPage(...pageArgs);
+      installPickerCompat(page);
+      return page;
+    };
+    return context;
+  };
+  if (typeof browser.newPage === "function") {
+    const rawNewPage = browser.newPage.bind(browser);
+    browser.newPage = async (...args) => {
+      const page = await rawNewPage(...args);
+      installPickerCompat(page);
+      return page;
+    };
+  }
+  browser.__mossPickerWrapped = true;
+}
+
+/**
  * 打开隔离的浏览器测试环境：
  * - 有 MOSS_TEST_VITE_URL（且 viteMode === "dev"）时复用共享 Vite，关闭时不停止共享服务；
  * - 有 MOSS_TEST_BROWSER_WS 时通过 chromium.connect() 接入共享浏览器，关闭时仅销毁本测试创建的
@@ -181,6 +280,7 @@ export async function openTestEnv(options = {}) {
     if (vite) await vite.close().catch(() => {});
     throw err;
   }
+  wrapBrowserForPicker(browser);
 
   const trackedContexts = new Set();
   const newContext = async (contextOptions = {}) => {

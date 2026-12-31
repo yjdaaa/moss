@@ -358,7 +358,7 @@ export async function dropdownCoversEstop(pointer) {
     await dialog(page).filter({ hasText: /急停|停止/ }).waitFor();
     assert.ok(st.posts.some(isEstop), `${pointer}：第一次按下就发出急停`);
     assert.equal(await page.evaluate(() => window.presses), 1, `${pointer}：一次按下只触发一次急停`);
-    assert.equal(await page.locator(".ob-select-popover").count(), 0);
+    assert.equal(await page.locator('[data-modal-layer="picker"]').count(), 0);
     assert.deepEqual(st.errors, []);
   } finally {
     await context.close();

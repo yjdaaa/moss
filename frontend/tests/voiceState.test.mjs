@@ -1604,15 +1604,12 @@ test("n162 / n178 等待提示默认轻提示音、下拉三项渲染、兼容�
 
     const html = renderWithSettings({});
     assert.match(html, /<span>等待提示<\/span>/, "渲染等待提示标题");
-    assert.match(html, /<select[^>]*id="voice-wait-cue"/, "渲染等待提示下拉框");
-    assert.match(html, /<option value="tone" selected="">轻提示音（默认）<\/option>/, "默认选中轻提示音");
-    assert.match(html, /<option value="voice">说一句“我想想”<\/option>/, "渲染语音方式选项");
-    assert.match(html, /<option value="off">不提示<\/option>/, "渲染不提示选项");
+    assert.match(html, /<button[^>]*id="voice-wait-cue"[^>]*data-value="tone"/, "渲染等待提示下拉框");
+    assert.match(html, /轻提示音（默认）/, "默认选中轻提示音");
     assert.match(html, /说完约 3 秒还没开口时提示一次/, "下方一行小字准确");
     assert.match(html, /id="voice-experience-save-hint"/, "r99 ②：渲染等待提示选了立即生效说明");
-
-    assert.match(renderWithSettings({ wait_cue_style: "voice" }), /<option value="voice" selected="">说一句“我想想”<\/option>/);
-    assert.match(renderWithSettings({ wait_cue: false }), /<option value="off" selected="">不提示<\/option>/, "旧布尔关闭渲染为不提示");
+    assert.match(renderWithSettings({ wait_cue_style: "voice" }), /id="voice-wait-cue"[^>]*data-value="voice"[\s\S]*说一句“我想想”/, "渲染语音方式选项");
+    assert.match(renderWithSettings({ wait_cue: false }), /id="voice-wait-cue"[^>]*data-value="off"[\s\S]*不提示/, "旧布尔关闭渲染为不提示");
 
     // n239：打断开关；旧响应缺 barge_in_mode 且 barge_in: false 时默认展示 auto 与插话时长
     const legacyBargeHtml = renderWithSettings({ barge_in: false });

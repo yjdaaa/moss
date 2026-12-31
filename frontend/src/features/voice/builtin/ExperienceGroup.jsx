@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { ChevronRight } from "lucide-react";
-import { Button, Check, Field, Row, Switch, Warn } from "../../../ui/index.js";
+import { Button, Check, Field, PickerSelect, Row, Switch, Warn } from "../../../ui/index.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
 import { SaveBar, VoiceGroup } from "../../../ui/VoiceLayout.jsx";
 import { AdvancedFold } from "./AdvancedFold.jsx";
@@ -129,16 +129,13 @@ export function ExperienceGroup({ builtin }) {
       <div className="m-vb-grid">
         <div className="m-vb-field-group">
           <label htmlFor="voice-persona-style" className="m-vb-field-label">说话角色</label>
-          <select
-            className="m-vb-select"
-            value={form.persona_style || "workshop"}
-            onChange={(e) => update("persona_style", e.target.value)}
+          <PickerSelect
             id="voice-persona-style"
-          >
-            {personaOptions(form.custom_personas).map((opt) => (
-              <option key={opt.id} value={opt.id}>{opt.label}</option>
-            ))}
-          </select>
+            title="说话角色"
+            value={form.persona_style || "workshop"}
+            options={personaOptions(form.custom_personas).map((opt) => ({ value: opt.id, label: opt.label }))}
+            onSelect={(next) => update("persona_style", next)}
+          />
           <small className="m-vb-muted" id="voice-persona-hint">
             {personaOptions(form.custom_personas).find((opt) => opt.id === (form.persona_style || "workshop"))?.hint || ""}
             {" "}只改语气，复述确认与急停对所有角色锁定；声音在“语音合成”里换；也可以对小智说“换成冷面幽默”。
@@ -202,17 +199,14 @@ export function ExperienceGroup({ builtin }) {
           />
           <div className="m-vb-field-group">
             <label htmlFor="voice-wait-cue" className="m-vb-field-label"><span>等待提示</span></label>
-            <select
-              className="m-vb-select"
+            <PickerSelect
+              id="voice-wait-cue"
+              title="等待提示"
               value={normalizeWaitCueStyle(form)}
               disabled={Boolean(busy)}
-              onChange={(e) => void changeWaitCueStyle(e.target.value)}
-              id="voice-wait-cue"
-            >
-              {WAIT_CUE_STYLE_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>{opt.label}</option>
-              ))}
-            </select>
+              options={WAIT_CUE_STYLE_OPTIONS.map((opt) => ({ value: opt.id, label: opt.label }))}
+              onSelect={(next) => void changeWaitCueStyle(next)}
+            />
             <small className="m-vb-muted" id="voice-wait-cue-hint">说完约 3 秒还没开口时提示一次</small>
           </div>
         </div>

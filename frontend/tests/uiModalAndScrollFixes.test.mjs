@@ -127,21 +127,26 @@ test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖�
   assert.match(sheet, /isEscapeKeyEvent\(event\)[\s\S]*isTopmostModalBackdrop\(backdropRef\.current\)/);
   assert.match(sheet, /startedOnBackdrop && endedOnBackdrop && canClose/);
   assert.match(sheet, /aria-modal="true"/);
-  const selectSrc = fs.readFileSync(path.join(SRC_DIR, "app/ObsidianSelectHost.jsx"), "utf8");
+  const pickerSrc = fs.readFileSync(path.join(SRC_DIR, "ui/Picker.jsx"), "utf8");
   assert.match(
-    selectSrc,
-    /createPortal\(popover,\s*document\.body\)/,
-    "ObsidianSelectHost 须通过 createPortal 挂载到 document.body，避免被 Portal 模态框遮罩挡在底下",
+    pickerSrc,
+    /createPortal\(content,\s*document\.body\)/,
+    "Picker 须通过 createPortal 挂载到 document.body，避免被 Portal 模态框遮罩挡在底下",
   );
   assert.match(
-    selectSrc,
-    /if\s*\(event\.key === "Escape"\)\s*\{\s*event\.preventDefault\(\);\s*event\.stopPropagation\(\);\s*closeMenu\(\);/,
-    "ObsidianSelectHost 按 Escape 收起下拉浮层时须阻止事件继续冒泡关闭外层模态框",
+    pickerSrc,
+    /event\.preventDefault\(\);\s*event\.stopPropagation\(\);/,
+    "Picker 按 Escape 收起下拉浮层时须阻止事件继续冒泡关闭外层模态框",
   );
   assert.match(
-    selectSrc,
-    /className="[^"]*\bob-select-group-label\b[^"]*"/,
-    "ObsidianSelectHost 须渲染 <optgroup> 分组小标题，避免本地音色语种与方言分组在浮层中丢失",
+    pickerSrc,
+    /m-pop-group-label/,
+    "Picker 须渲染分组小标题，避免本地音色语种与方言分组在浮层中丢失",
+  );
+  assert.doesNotMatch(
+    fs.readFileSync(path.join(SRC_DIR, "app/ShellAuxiliaryOverlays.jsx"), "utf8"),
+    /ObsidianSelectHost/,
+    "原生 select 增强器已删除，外壳不再挂载",
   );
 
   const shellChromeSrc = fs.readFileSync(path.join(SRC_DIR, "app/ShellChrome.jsx"), "utf8");
@@ -270,19 +275,8 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
       else delete globalThis.localStorage;
     }
 
-    const { buildSelectOptions } = await server.ssrLoadModule("/src/app/ObsidianSelectHost.jsx");
-    const parsedOpts = buildSelectOptions({
-      options: [
-        { value: "45", textContent: "45 · 晓北（女声）", disabled: false, parentElement: { tagName: "OPTGROUP", label: "中文普通话（推荐）" } },
-        { value: "8", textContent: "8 · Eric（男声 · 四川话）", disabled: false, parentElement: { tagName: "OPTGROUP", label: "中文 · 方言 / 口音" } },
-        { value: "0", textContent: "默认项", disabled: false, parentElement: { tagName: "SELECT" } },
-      ],
-    });
-    assert.equal(parsedOpts[0].group, "中文普通话（推荐）");
-    assert.equal(parsedOpts[0].title, "45 · 晓北");
-    assert.equal(parsedOpts[0].badge, "女声");
-    assert.equal(parsedOpts[1].group, "中文 · 方言 / 口音");
-    assert.equal(parsedOpts[2].group, "");
+    const localTtsSrc = fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/LocalTtsSettings.jsx"), "utf8");
+    assert.match(localTtsSrc, /label: group\.label/, "本地音色按语种分组交给 Picker，不再靠原生 optgroup");
 
     const {
       ALLOW_SUCCESS_DETAIL,
@@ -567,7 +561,7 @@ test("全站基础控件等高对齐与「对话记录与排障」样式回归�
 
   const tracesSrc = fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/LiveDebugTraces.jsx"), "utf8")
     + fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/ChatTraceItem.jsx"), "utf8");
-  assert.match(fs.readFileSync(path.join(SRC_DIR, "features/voice/PrivacyPages.jsx"), "utf8"), /<Row title="保留多久" trailing=\{<select className="m-chat-select"/, "保留时长下拉不得套在顶部对齐的勾选行中");
+  assert.match(fs.readFileSync(path.join(SRC_DIR, "features/voice/PrivacyPages.jsx"), "utf8"), /<Row title="保留多久" trailing=\{<PickerSelect id="voice-chat-log-retention"/, "保留时长下拉不得套在顶部对齐的勾选行中");
   assert.match(tracesSrc, /className="m-chat-bubble-text"/, "对话正文须包裹 .m-chat-bubble-text 防长文折行错位");
   assert.match(tracesSrc, /m-chat-tag/, "对话记录标题栏胶囊须使用统一高度 .m-chat-tag");
 });

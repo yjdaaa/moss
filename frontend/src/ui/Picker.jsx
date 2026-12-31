@@ -397,7 +397,7 @@ export function Picker({
  * - 触发按钮自带 `aria-haspopup="listbox"`、`aria-expanded`、`aria-controls`、`data-value`、方向键/空格/回车展开；
  * - 下拉浮层直接复用 `Picker`（Portal 到 body，绝不被弹窗裁切，支持分组、禁用项、长列表滚动与触屏热区）。
  */
-export function PickerSelect({
+export const PickerSelect = React.forwardRef(function PickerSelect({
   id = undefined,
   title = "",
   ariaLabel = "",
@@ -413,10 +413,16 @@ export function PickerSelect({
   pickerClassName = "",
   pickerTestId = undefined,
   ...rest
-}) {
+}, forwardedRef) {
   const [open, setOpen] = useState(false);
   const btnRef = useRef(null);
   const listboxId = useId();
+  // 外部 ref 与浮层锚点必须是同一个按钮，扫描结束后才能把焦点交回来。
+  const setButtonRef = (node) => {
+    btnRef.current = node;
+    if (typeof forwardedRef === "function") forwardedRef(node);
+    else if (forwardedRef) forwardedRef.current = node;
+  };
 
   const normalizedGroups = normalizePickerGroups(options, groups);
   const flatOptions = normalizedGroups.flatMap((g) => g.options);
@@ -431,7 +437,7 @@ export function PickerSelect({
   return (
     <>
       <button
-        ref={btnRef}
+        ref={setButtonRef}
         type="button"
         id={id}
         disabled={Boolean(disabled)}
@@ -472,4 +478,4 @@ export function PickerSelect({
       />
     </>
   );
-}
+});

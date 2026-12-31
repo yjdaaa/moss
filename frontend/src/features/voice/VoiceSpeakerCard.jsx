@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from "react";
 import { ChevronRight } from "lucide-react";
-import { Button, CardBlock, Check, Field, Group, LinkButton, Warn } from "../../ui/index.js";
+import { Button, CardBlock, Check, Field, Group, LinkButton, PickerSelect, Warn } from "../../ui/index.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { speakerCalibrationView } from "../../shared/voice/voiceState.js";
@@ -223,23 +223,24 @@ export default function VoiceSpeakerCard({ active = true }) {
             />
             <div className="m-vc-field-group">
               <label htmlFor="voice-speaker-session" className="m-vc-field-label">采集设备</label>
-              <select
+              <PickerSelect
                 id="voice-speaker-session"
-                className="m-vc-select"
+                title="采集设备"
                 value={session}
-                onChange={(e) => setSession(e.target.value)}
                 disabled={busy || data?.enrollment?.active}
-              >
-                <option value="">选择当前会话</option>
-                {data?.sessions?.map((row) => {
-                  const devName = String(row.name || "").trim();
-                  return (
-                    <option key={JSON.stringify([row.device_id, row.session_id])} value={JSON.stringify([row.device_id, row.session_id])}>
-                      {devName ? `${devName} (${row.device_id})` : row.device_id}
-                    </option>
-                  );
-                })}
-              </select>
+                placeholder="选择当前会话"
+                options={[
+                  { value: "", label: "选择当前会话" },
+                  ...(data?.sessions || []).map((row) => {
+                    const devName = String(row.name || "").trim();
+                    return {
+                      value: JSON.stringify([row.device_id, row.session_id]),
+                      label: devName ? `${devName} (${row.device_id})` : row.device_id,
+                    };
+                  }),
+                ]}
+                onSelect={setSession}
+              />
             </div>
           </div>
           <div className="m-vc-row">

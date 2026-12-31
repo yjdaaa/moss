@@ -1,6 +1,6 @@
 import React from "react";
 import { AlertTriangle, CheckCircle2, Play, RefreshCw } from "lucide-react";
-import { Button, CardBlock, Check, Chip, Disclosure, Field, Group, LinkButton, Row, Spinner, Warn } from "../../../ui/index.js";
+import { Button, CardBlock, Check, Chip, Disclosure, Field, Group, LinkButton, PickerSelect, Row, Spinner, Warn } from "../../../ui/index.js";
 import {
   MAX_TX_POWER_OPTIONS,
   isRevokedInMoss,
@@ -143,17 +143,14 @@ export function UsbStepWrite({ usb, serviceStatus }) {
 
             <div className="m-usb-block">
               <label htmlFor="xiaozhi-max-tx-power" className="m-usb-field-label">最大发射功率</label>
-              <select
+              <PickerSelect
                 id="xiaozhi-max-tx-power"
-                className="m-usb-select"
-                value={draft.maxTxPower}
+                title="最大发射功率"
+                value={String(draft.maxTxPower)}
                 disabled={Boolean(busy)}
-                onChange={(e) => updateDraft((prev) => ({ ...prev, maxTxPower: Number(e.target.value) }))}
-              >
-                {MAX_TX_POWER_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-              </select>
+                options={MAX_TX_POWER_OPTIONS.map((opt) => ({ value: String(opt.value), label: opt.label }))}
+                onSelect={(next) => updateDraft((prev) => ({ ...prev, maxTxPower: Number(next) }))}
+              />
             </div>
 
             <Check

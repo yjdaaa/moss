@@ -1,7 +1,7 @@
 import { listenWindowHidden } from "../../shared/lib/windowHidden.js";
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
-import { Button, CardBlock, Check, Field, Warn } from "../../ui/index.js";
+import { Button, CardBlock, Check, Field, PickerSelect, Warn } from "../../ui/index.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { useVoiceDirty } from "../../ui/VoiceLayout.jsx";
@@ -293,17 +293,18 @@ export default function VoicePluginsCard({ active = true, status = null }) {
   const keyField = (kind, label) => (
     <div className="m-vc-field-group">
       <label className="m-vc-field-label">{label}：{keyStatus[kind] ? "已保存密钥" : "未设置密钥"}</label>
-      <select
-        className="m-vc-select"
-        aria-label={`${label} 密钥操作`}
+      <PickerSelect
+        ariaLabel={`${label} 密钥操作`}
+        title={`${label} 密钥操作`}
         value={keyChanges[kind].action}
         disabled={saving}
-        onChange={(e) => keyUpdate(kind, { action: e.target.value, value: "" })}
-      >
-        <option value="keep">保留原密钥</option>
-        <option value="set">设置新密钥</option>
-        <option value="clear">清除密钥</option>
-      </select>
+        options={[
+          { value: "keep", label: "保留原密钥" },
+          { value: "set", label: "设置新密钥" },
+          { value: "clear", label: "清除密钥" },
+        ]}
+        onSelect={(next) => keyUpdate(kind, { action: next, value: "" })}
+      />
       {keyChanges[kind].action === "set" && (
         <Field
           type="password"
@@ -345,13 +346,17 @@ export default function VoicePluginsCard({ active = true, status = null }) {
               <div className="m-vc-fold-body">
                 <div className="m-vc-field-group">
                   <label className="m-vc-field-label">农历计算时区</label>
-                  <select
-                    className="m-vc-select"
-                    aria-label="农历计算时区"
+                  <PickerSelect
+                    ariaLabel="农历计算时区"
+                    title="农历计算时区"
                     value={config.lunar_timezone_custom ? "custom" : "system"}
                     disabled={saving}
-                    onChange={(e) => {
-                      const isCustom = e.target.value === "custom";
+                    options={[
+                      { value: "system", label: `跟随电脑系统时区（当前 ${formatUtcOffset(systemOffset)}）` },
+                      { value: "custom", label: "手动指定时区" },
+                    ]}
+                    onSelect={(next) => {
+                      const isCustom = next === "custom";
                       setConfig((old) => ({
                         ...old,
                         lunar_timezone_custom: isCustom,
@@ -360,10 +365,7 @@ export default function VoicePluginsCard({ active = true, status = null }) {
                           : old.lunar_utc_offset_minutes,
                       }));
                     }}
-                  >
-                    <option value="system">跟随电脑系统时区（当前 {formatUtcOffset(systemOffset)}）</option>
-                    <option value="custom">手动指定时区</option>
-                  </select>
+                  />
                 </div>
                 {config.lunar_timezone_custom && field("lunar_utc_offset_minutes", "时区 UTC 偏移（分钟，如北京 480、纽约 -300）", String(systemOffset), "number")}
               </div>
@@ -382,12 +384,19 @@ export default function VoicePluginsCard({ active = true, status = null }) {
                 {toggle("search_enabled", "启用联网搜索")}
                 <div className="m-vc-field-group">
                   <label className="m-vc-field-label">搜索服务</label>
-                  <select className="m-vc-select" aria-label="搜索服务" value={config.search_provider} disabled={saving} onChange={(e) => set("search_provider", e.target.value)}>
-                    <option value="tavily">Tavily</option>
-                    <option value="metaso">秘塔 Metaso</option>
-                    <option value="exa">Exa</option>
-                    <option value="keenable">Keenable</option>
-                  </select>
+                  <PickerSelect
+                    ariaLabel="搜索服务"
+                    title="搜索服务"
+                    value={config.search_provider}
+                    disabled={saving}
+                    options={[
+                      { value: "tavily", label: "Tavily" },
+                      { value: "metaso", label: "秘塔 Metaso" },
+                      { value: "exa", label: "Exa" },
+                      { value: "keenable", label: "Keenable" },
+                    ]}
+                    onSelect={(next) => set("search_provider", next)}
+                  />
                 </div>
                 {config.search_provider === "metaso" ? (
                   <>
@@ -426,10 +435,16 @@ export default function VoicePluginsCard({ active = true, status = null }) {
                       </div>
                       <div className="m-vc-field-group">
                         <label className="m-vc-field-label">鉴权方式</label>
-                        <select className="m-vc-select" value={config.weather_auth} disabled={saving} onChange={(e) => set("weather_auth", e.target.value)}>
-                          <option value="api_key">X-QW-Api-Key</option>
-                          <option value="bearer">Bearer JWT</option>
-                        </select>
+                        <PickerSelect
+                          title="鉴权方式"
+                          value={config.weather_auth}
+                          disabled={saving}
+                          options={[
+                            { value: "api_key", label: "X-QW-Api-Key" },
+                            { value: "bearer", label: "Bearer JWT" },
+                          ]}
+                          onSelect={(next) => set("weather_auth", next)}
+                        />
                       </div>
                       {keyField("weather", "天气 API 密钥")}
                     </div>

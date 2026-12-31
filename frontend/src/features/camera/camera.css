@@ -243,22 +243,7 @@
 }
 
 .m-camera .m-camera-select {
-  appearance: auto;
   max-width: min(260px, 58vw);
-  min-height: 36px;
-  padding: 0 4px;
-  font-size: var(--m-fs-14);
-  font-weight: 500;
-  color: var(--m-acc);
-  background: transparent;
-  border: 0;
-  text-align: right;
-  cursor: pointer;
-}
-
-.m-camera .m-camera-select:disabled {
-  opacity: 0.48;
-  cursor: default;
 }
 
 .m-camera .m-camera-note {
@@ -368,11 +353,6 @@ html:is(.is-phone, .is-tablet) .m-camera .m-camera-tab {
 
 html.is-phone .m-camera .m-camera-tab svg {
   display: none;
-}
-
-html:is(.is-phone, .is-tablet) .m-camera .m-camera-select {
-  min-height: 44px;
-  font-size: var(--m-fs-15);
 }
 
 html.is-phone .m-camera .m-camera-toolbar {

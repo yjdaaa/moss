@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { Button, CardBlock, Check, Field, Group, Picker, Row, Switch, Warn } from "../../ui/index.js";
+import { Button, CardBlock, Check, Field, Group, Picker, PickerSelect, Row, Switch, Warn } from "../../ui/index.js";
 import VoiceHomeApprovalCard from "./VoiceHomeApprovalCard.jsx";
 import { useVoiceLeaveGuard } from "../../shared/voice/voiceLeave.js";
 import { MAX_HOME_ENTITIES, parseMediaLines, useHomeAssistant } from "./useHomeAssistant.js";
@@ -37,10 +37,17 @@ function EntityPicker({ choices, selectedIds, disabled, full, onToggle }) {
     <div id="voice-home-picker" className="m-vc-stack">
       <div className="m-vc-inline-form">
         <Field type="search" value={query} placeholder="搜索设备名称" aria-label="搜索设备" onChange={setQuery} />
-        <select className="m-vc-select" style={{ width: "auto" }} value={domain} aria-label="按类型筛选" onChange={(event) => setDomain(event.target.value)}>
-          <option value="">全部类型</option>
-          {domains.map((item) => <option key={item} value={item}>{DOMAIN_LABEL[item] || item}</option>)}
-        </select>
+        <PickerSelect
+          style={{ width: "auto" }}
+          title="按类型筛选"
+          ariaLabel="按类型筛选"
+          value={domain}
+          options={[
+            { value: "", label: "全部类型" },
+            ...domains.map((item) => ({ value: item, label: DOMAIN_LABEL[item] || item })),
+          ]}
+          onSelect={setDomain}
+        />
       </div>
       <ul className="m-vc-picker-list">
         {shown.map((item) => {

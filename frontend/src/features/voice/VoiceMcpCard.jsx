@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronRight, Plus, Save, X, RefreshCw, Trash2 } from "lucide-react";
-import { Button, Check, Field, LinkButton, Pill, Warn } from "../../ui/index.js";
+import { Button, Check, Field, LinkButton, PickerSelect, Pill, Warn } from "../../ui/index.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { savedNoteText, voiceErrorText, VOICE_POLL_MS } from "../../shared/voice/voiceState.js";
 import { showConfirm } from "../../ui/appDialog.js";
@@ -166,16 +166,17 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
               />
               <div className="m-vc-field-group">
                 <label htmlFor="voice-mcp-type" className="m-vc-field-label">连接方式</label>
-                <select
+                <PickerSelect
                   id="voice-mcp-type"
-                  className="m-vc-select"
+                  title="连接方式"
                   value={form.type}
                   disabled={busy}
-                  onChange={(e) => setForm((old) => ({ ...old, type: e.target.value, credentials: [], policies: {} }))}
-                >
-                  <option value="streamable_http">网络服务（Streamable HTTP）</option>
-                  <option value="stdio">本机程序（stdio）</option>
-                </select>
+                  options={[
+                    { value: "streamable_http", label: "网络服务（Streamable HTTP）" },
+                    { value: "stdio", label: "本机程序（stdio）" },
+                  ]}
+                  onSelect={(next) => setForm((old) => ({ ...old, type: next, credentials: [], policies: {} }))}
+                />
               </div>
             </div>
             {form.type === "stdio" ? (
@@ -308,17 +309,14 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
                           </div>
                         </div>
                         <div className="m-vc-tool-ctrl">
-                          <select
-                            className="m-vc-select"
+                          <PickerSelect
+                            title={`${tool.name} 权限`}
+                            ariaLabel={`${tool.name} 权限`}
                             value={savedPolicy}
                             disabled={busy || Boolean(form)}
-                            aria-label={`${tool.name} 权限`}
-                            onChange={(e) => policy(record, tool, e.target.value)}
-                          >
-                            {Object.entries(MCP_POLICIES).map(([k, label]) => (
-                              <option value={k} key={k}>{label}</option>
-                            ))}
-                          </select>
+                            options={Object.entries(MCP_POLICIES).map(([k, label]) => ({ value: k, label }))}
+                            onSelect={(next) => policy(record, tool, next)}
+                          />
                           {!config.enabled && <div className="m-vc-muted">服务已停用</div>}
                         </div>
                       </div>

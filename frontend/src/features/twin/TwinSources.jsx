@@ -2,7 +2,7 @@ import React from "react";
 import { RefreshCw, Upload } from "lucide-react";
 import { formatDurationSeconds } from "./twinState.js";
 import { DraftNumberInput } from "../../ui/DraftNumberInput.jsx";
-import { ProgressBar } from "../../ui/index.js";
+import { PickerSelect, ProgressBar } from "../../ui/index.js";
 
 export function TwinSources({
   selectedWorkflowId,
@@ -56,28 +56,31 @@ export function TwinSources({
         ) : null}
 
         <div className="m-twin-row-actions">
-          <select
+          <PickerSelect
+            className="m-twin-select"
+            ariaLabel="选择历史或当前工作流任务"
+            title="选择历史或当前工作流任务"
             value={selectedWorkflowId}
-            onChange={(e) => {
-              if (!e.target.value) {
+            options={[
+              {
+                value: "",
+                disabled: isJobRunning,
+                label: recentWorkflows.length > 0 ? "内置演示刀路 (60×60mm)" : "还没有最近作品（使用演示刀路）",
+              },
+              ...recentWorkflows.map((wf) => ({
+                value: wf.workflow_id,
+                label: formatTwinWorkflowLabel(wf, { includeStatus: true }),
+              })),
+            ]}
+            onSelect={(next) => {
+              if (!next) {
                 resetToDemoToolpath();
                 return;
               }
-              const wf = recentWorkflows.find((w) => w.workflow_id === e.target.value);
+              const wf = recentWorkflows.find((w) => w.workflow_id === next);
               if (wf) void loadWorkflowToolpath(wf);
             }}
-            className="m-twin-select"
-            aria-label="选择历史或当前工作流任务"
-          >
-            <option value="" disabled={isJobRunning}>
-              {recentWorkflows.length > 0 ? "内置演示刀路 (60×60mm)" : "还没有最近作品（使用演示刀路）"}
-            </option>
-            {recentWorkflows.map((wf) => (
-              <option key={wf.workflow_id} value={wf.workflow_id}>
-                {formatTwinWorkflowLabel(wf, { includeStatus: true })}
-              </option>
-            ))}
-          </select>
+          />
 
           <button
             type="button"

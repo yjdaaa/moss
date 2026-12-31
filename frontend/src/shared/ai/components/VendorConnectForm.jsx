@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
-import { Button, Field, Warn } from "../../../ui/index.js";
+import { Button, Field, PickerSelect, Warn } from "../../../ui/index.js";
 import {
   AI_PROVIDER_PROTOCOLS,
   LOCAL_GATEWAY_PRESETS,
@@ -219,12 +219,12 @@ export function VendorConnectForm({
         {visibleRegions.length > 1 ? (
           <label className="m-ai-field-label">
             <span>接入区域</span>
-            <select
-              className="m-ai-select"
+            <PickerSelect
+              title="接入区域"
               value={draftRegionId}
               disabled={disabled || submitting}
-              onChange={(e) => {
-                const nextRegion = e.target.value;
+              options={visibleRegions.map((r) => ({ value: r.id, label: r.label }))}
+              onSelect={(nextRegion) => {
                 setDraftRegionId(nextRegion);
                 const nextUrl = pickVendorDefaultBaseUrl(vendor, nextRegion);
                 if (nextUrl) {
@@ -232,11 +232,7 @@ export function VendorConnectForm({
                   settleKeyTarget(nextUrl);
                 }
               }}
-            >
-              {visibleRegions.map((r) => (
-                <option key={r.id} value={r.id}>{r.label}</option>
-              ))}
-            </select>
+            />
           </label>
         ) : null}
 
@@ -288,12 +284,12 @@ export function VendorConnectForm({
         {protocol === "local_gateway" ? (
           <label className="m-ai-field-label">
             <span>网关类型</span>
-            <select
-              className="m-ai-select"
+            <PickerSelect
+              title="网关类型"
               value={draftGatewayPreset}
               disabled={disabled || submitting}
-              onChange={(e) => {
-                const nextPreset = e.target.value;
+              options={LOCAL_GATEWAY_PRESETS.map((g) => ({ value: g.id, label: g.label }))}
+              onSelect={(nextPreset) => {
                 setDraftGatewayPreset(nextPreset);
                 const info = localGatewayPresetInfo(nextPreset);
                 if (info?.defaultBaseUrl) {
@@ -301,11 +297,7 @@ export function VendorConnectForm({
                   settleKeyTarget(info.defaultBaseUrl);
                 }
               }}
-            >
-              {LOCAL_GATEWAY_PRESETS.map((g) => (
-                <option key={g.id} value={g.id}>{g.label}</option>
-              ))}
-            </select>
+            />
           </label>
         ) : null}
 

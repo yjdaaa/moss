@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
-import { Button, CardBlock, Check, Field, Group, Warn } from "../../ui/index.js";
+import { Button, CardBlock, Check, Field, Group, PickerSelect, Warn } from "../../ui/index.js";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../../shared/voice/voiceApi.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { SOURCE_LABEL, VOICE_MEMORY_CHANGED_EVENT, scopeLabel, scopeOptions } from "./voiceContextState.js";
@@ -358,18 +358,15 @@ export default function VoiceContextCard({ active = true, status: builtinStatus 
               ) : (
                 <div className="m-vc-inline-form">
                   {multiScope && (
-                    <select
-                      className="m-vc-select"
+                    <PickerSelect
                       style={{ width: "auto" }}
+                      title="记忆范围"
+                      ariaLabel="记忆范围"
                       value={key(selectedScope)}
-                      onChange={(e) => setScopeKey(e.target.value)}
                       disabled={busy}
-                      aria-label="记忆范围"
-                    >
-                      {writableOptions.map((o) => (
-                        <option key={key(o)} value={key(o)}>{scopeLabel(o, status)}</option>
-                      ))}
-                    </select>
+                      options={writableOptions.map((o) => ({ value: key(o), label: scopeLabel(o, status) }))}
+                      onSelect={setScopeKey}
+                    />
                   )}
                   <Field
                     value={newContent}

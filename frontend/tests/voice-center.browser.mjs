@@ -275,8 +275,12 @@ try {
   await voices.waitFor();
   const target = { provider_id: "ali", model: "qwen-audio-3.1-tts-flash" };
   assert.deepEqual(last("voice_builtin_models_list").args, { section: "tts_voices", input: target });
-  assert.equal(await voices.locator("option").count(), 3, "只列出与当前模型匹配的音色");
-  assert.equal(await voices.locator("option").nth(2).isDisabled(), true, "训练中音色不能绑定");
+  await voices.click();
+  const voiceOptions = page.locator('[data-modal-layer="picker"] [role="option"]');
+  await voiceOptions.first().waitFor();
+  assert.equal(await voiceOptions.count(), 3, "只列出与当前模型匹配的音色");
+  assert.equal(await voiceOptions.nth(2).isDisabled(), true, "训练中音色不能绑定");
+  await page.keyboard.press("Escape");
   state.staleRegistry = true;
   await voices.selectOption({ index: 1 });
   await clone.getByRole("alert").filter({ hasText: "模型配置已变化" }).waitFor();
@@ -682,10 +686,12 @@ try {
   assert.equal(await page.locator("#voice-local-group-tts #voice-local-speaker-browse").count(), 1, "音色在语音合成模型包里");
   await page.getByLabel("本地合成语速（0.5 ~ 2.0）").fill("1.5");
   // 2026-11-25：音色按名称下拉（按语种分组，不在音色表里的当前值单独列出）；“按当前音色和语速试一句”带上未保存的语速
-  const speakerSelect = page.locator("#voice-local-tts-settings select#voice-local-speaker");
-  await speakerSelect.locator("option", { hasText: "45 · 晓北（女声）" }).waitFor({ state: "attached" });
+  const speakerSelect = page.locator("#voice-local-speaker");
   assert.equal(await speakerSelect.inputValue(), "50", "下拉不悄悄换掉当前音色");
-  assert.equal(await speakerSelect.locator("optgroup").count(), 3, "按语种分组，外加当前值");
+  await speakerSelect.click();
+  await page.locator('[data-modal-layer="picker"] [role="option"]', { hasText: "45 · 晓北（女声）" }).waitFor();
+  assert.equal(await page.locator('[data-modal-layer="picker"] [role="group"]').count(), 3, "按语种分组，外加当前值");
+  await page.keyboard.press("Escape");
   assert.equal(await page.locator("#voice-local-speed").count(), 1, "Kokoro 支持调语速，显示语速框");
   await speakerSelect.selectOption("45");
   // n213：音色下拉与弹窗「选用」一致，改了立即保存（只写模型与音色，不带未保存的语速草稿，也不打开本地合成）
@@ -879,7 +885,7 @@ try {
   assert.equal(state.builtin.local.settings.tts_model, "kokoro", "试听成功仍需明确启用");
   await enableClone.click();
   await cloneSetup.getByText("已启用 Qwen3-TTS 1.7B 声音克隆").waitFor();
-  assert.match(await page.locator("#voice-builtin-mix-select-tts option:checked").innerText(), /Qwen3-TTS 1\.7B 声音克隆/, "启用后顶部语音合成显示本机声音克隆");
+  assert.match(await page.locator("#voice-builtin-mix-select-tts").innerText(), /Qwen3-TTS 1\.7B 声音克隆/, "启用后顶部语音合成显示本机声音克隆");
 
   // n213：参考录音只在「本机声音克隆」上传 / 移除 / 改原话；合成模型包里只读显示并给跳转
   await page.locator("#voice-local-clone-box").waitFor();
@@ -992,8 +998,10 @@ try {
   await openGroup("managed-clone");
   await cloneSetup.getByLabel("本机引擎").selectOption("gpt_sovits");
   assert.equal(await page.locator("#voice-group-managed-clone > [data-voice-group-header]").getAttribute("aria-expanded"), "true");
-  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "gpt_sovits");
-  const engineOptions = await cloneSetup.locator("select option").allInnerTexts();
+  assert.equal(await cloneSetup.getByLabel("本机引擎").inputValue(), "gpt_sovits");
+  await cloneSetup.getByLabel("本机引擎").click();
+  const engineOptions = await page.locator('[data-modal-layer="picker"] [role="option"]').allInnerTexts();
+  await page.keyboard.press("Escape");
   assert.ok(engineOptions.some((text) => text.includes("GPT-SoVITS v2ProPlus（默认） · CPU")), "下拉里有 v2ProPlus 默认项");
   assert.ok(engineOptions.some((text) => text.includes("GPT-SoVITS v5（音色更像，需原话） · CPU")), "下拉里有 v5 项");
   assert.match(await cloneSetup.locator("#voice-managed-clone-variant").innerText(), /首次需下载约 3\.4 GB，占用磁盘约 7\.5 GB/);
@@ -1041,7 +1049,7 @@ try {
   assert.equal(state.builtin.local.settings.managed_gpt_sovits, undefined, "试听成功仍需明确启用");
   await cloneSetup.getByRole("button", { name: "使用这个引擎" }).click();
   await cloneSetup.getByText("已启用 GPT-SoVITS v2ProPlus").waitFor();
-  assert.match(await page.locator("#voice-builtin-mix-select-tts option:checked").innerText(), /本机声音克隆（GPT-SoVITS v2ProPlus）/, "启用后顶部语音合成显示 GPT-SoVITS");
+  assert.match(await page.locator("#voice-builtin-mix-select-tts").innerText(), /本机声音克隆（GPT-SoVITS v2ProPlus）/, "启用后顶部语音合成显示 GPT-SoVITS");
   // 没有 NVIDIA 显卡的电脑：只写说明，不给 NVIDIA 驱动下载页；驱动在但读不到显卡列表同样不给链接
   const gpuFixNote = (code, text) => ({
     ...state.cloneDetect,
@@ -1095,7 +1103,9 @@ try {
   await cloneSetup.getByText("试听生成失败").waitFor();
   await page.waitForFunction(() => !document.querySelector("#voice-managed-clone-switch-cuda"));
   assert.ok(state.cloneDetectCalls > detectsBeforeFailedSwitch, "切换失败后也重新检测硬件与后端状态");
-  const cudaOptions = await cloneSetup.locator("select option").allInnerTexts();
+  await cloneSetup.getByLabel("本机引擎").click();
+  const cudaOptions = await page.locator('[data-modal-layer="picker"] [role="option"]').allInnerTexts();
+  await page.keyboard.press("Escape");
   assert.ok(cudaOptions.some((text) => text.includes("GPT-SoVITS v2ProPlus（默认） · 显卡加速")), "重新检测后下拉标签更新为显卡加速");
   state.clonePrepareError = null;
   // 已启用引擎：显示“已启用 · 正在使用”，普通「重新准备」不带 switch_backend

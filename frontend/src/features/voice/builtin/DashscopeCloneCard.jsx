@@ -1,6 +1,6 @@
 import React, { useRef, useState } from "react";
 import { RefreshCw, Upload } from "lucide-react";
-import { Button, Warn } from "../../../ui/index.js";
+import { Button, PickerSelect, Warn } from "../../../ui/index.js";
 import { aiProviderErrorMessage, bindingScopeStale, fetchAiProviders, selectProviderById, setAiSlotBinding } from "../../../shared/ai/aiProviders.js";
 import { applyAiRegistryMutationResult } from "../../../shared/ai/aiRegistryStore.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
@@ -157,24 +157,25 @@ export function DashscopeCloneCard({ binding, builtin }) {
           {pending === "list" ? "读取中…" : "读取复刻音色"}
         </Button>
         {voices?.length > 0 ? (
-          <select
-            aria-label="绑定复刻音色"
-            className="m-vm-select"
+          <PickerSelect
+            ariaLabel="绑定复刻音色"
+            title="绑定复刻音色"
             disabled={disabled}
             value=""
-            onChange={(event) => void run("bind", null, event.target.value)}
-          >
-            <option disabled value="">选择音色并绑定</option>
-            {voices.map((v) => {
-              const ready = /^(OK|PUBLISHED|SUCCESS|SUCCEEDED)$/i.test(v.status);
-              return (
-                <option key={v.voice_id} value={v.voice_id} disabled={!ready}>
-                  {v.voice_id}
-                  {!ready ? "（处理中）" : ""}
-                </option>
-              );
-            })}
-          </select>
+            placeholder="选择音色并绑定"
+            options={[
+              { value: "", label: "选择音色并绑定", disabled: true },
+              ...voices.map((v) => {
+                const ready = /^(OK|PUBLISHED|SUCCESS|SUCCEEDED)$/i.test(v.status);
+                return {
+                  value: v.voice_id,
+                  label: `${v.voice_id}${ready ? "" : "（处理中）"}`,
+                  disabled: !ready,
+                };
+              }),
+            ]}
+            onSelect={(next) => { void run("bind", null, next); }}
+          />
         ) : null}
       </div>
       {preview ? <audio controls src={preview} /> : null}

@@ -261,7 +261,9 @@ const conflictThenReselect = async (page, state, section, next) => {
     hold.release();
     await mixStatus(page).filter({ hasText: "没有切换" }).waitFor();
     assert.equal(state.localSaves.length, saves, `${section} 第一次被拦下不能写入`);
-    await page.locator(`#voice-builtin-mix-select-${section} option[value="cloud"]`, { hasText: next.name }).waitFor({ state: "attached" });
+    await page.locator(`#voice-builtin-mix-select-${section}`).click();
+    await page.locator('[data-modal-layer="picker"] [role="option"][data-option-value="cloud"]', { hasText: next.name }).waitFor();
+    await page.keyboard.press("Escape");
     await expectCloudSwitch(page, state, section, cloudTarget(state, section, next.providerId, next.modelId));
   } finally {
     hold.release();
@@ -278,8 +280,12 @@ await scenario("轮询更新到新绑定后，混搭栏仍能切云端", readyLo
   state.registry.slots.voice_tts = bind(state.registry, "p_deepgram", "aura-2-thalia-en");
   state.registry.slots.voice_jev = bind(state.registry, "p_assembly", "jev-latest");
   state.registry.registry_revision += 1;
-  await page.locator('#voice-builtin-mix-select-asr option[value="cloud"]', { hasText: "AssemblyAI" }).waitFor({ state: "attached", timeout: 8000 });
-  await page.locator('#voice-builtin-mix-select-tts option[value="cloud"]', { hasText: "Deepgram" }).waitFor({ state: "attached", timeout: 8000 });
+  await page.locator("#voice-builtin-mix-select-asr").click();
+  await page.locator('[data-modal-layer="picker"] [role="option"][data-option-value="cloud"]', { hasText: "AssemblyAI" }).waitFor({ timeout: 8000 });
+  await page.keyboard.press("Escape");
+  await page.locator("#voice-builtin-mix-select-tts").click();
+  await page.locator('[data-modal-layer="picker"] [role="option"][data-option-value="cloud"]', { hasText: "Deepgram" }).waitFor({ timeout: 8000 });
+  await page.keyboard.press("Escape");
   const snap = await page.evaluate(async () => {
     const { getAiRegistryState } = await import("/src/shared/ai/aiRegistryStore.js");
     return getAiRegistryState().snapshot?.slots?.voice_asr?.provider_id ?? null;

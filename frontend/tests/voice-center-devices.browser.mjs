@@ -647,7 +647,7 @@ try {
   assert.equal(state.builtin.regression.total_cases, 1, "选择保留在回归集时计数不变");
   // n152 / n153：不选类型只写原话也能保存——“小智不出声”自动归到「没出声 / 没回应」并要求应答
   const editor = page.locator("#voice-live-debug [data-issue-editor]");
-  const shouldReplySel = page.locator('#voice-live-debug [data-issue-editor] select[aria-label="这句是否应该回答"]');
+  const shouldReplySel = page.locator('#voice-live-debug [data-issue-editor] button[aria-label="这句是否应该回答"]');
   const latencyInput = page.locator('#voice-live-debug [data-issue-editor] input[aria-label="时延上限毫秒"]');
   await page.locator('#voice-live-debug button[data-action="mark-issue"]').first().click();
   await editor.locator('input[aria-label="期望说明"]').fill("小智不出声");

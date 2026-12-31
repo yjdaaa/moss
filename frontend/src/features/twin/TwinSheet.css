@@ -679,14 +679,6 @@ html[data-theme="dark"] .m-twin-stage-wrap.is-bright {
 .m-twin-select {
   flex: 1;
   min-width: 0;
-  height: 38px;
-  padding: 0 32px 0 12px;
-  border: 1px solid var(--m-line-2);
-  border-radius: var(--m-r-in);
-  background: var(--m-surface-2);
-  color: var(--m-ink);
-  font-size: var(--m-fs-14);
-  cursor: pointer;
 }
 
 .m-twin-upload-btn {
@@ -1120,11 +1112,6 @@ html.is-phone .m-twin-tools {
 
 html.is-phone .m-twin-card {
   padding: 14px;
-}
-
-html:is(.is-phone, .is-tablet) .m-twin-select {
-  min-height: 44px;
-  font-size: var(--m-fs-16);
 }
 
 html:is(.is-phone, .is-tablet) .m-twin-num-input {

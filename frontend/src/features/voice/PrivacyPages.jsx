@@ -1,5 +1,5 @@
 import React from "react";
-import { Disclosure, Group, Row, Switch, Warn } from "../../ui/index.js";
+import { Disclosure, Group, PickerSelect, Row, Switch, Warn } from "../../ui/index.js";
 import VoiceContextCard, { useVoiceContext } from "./VoiceContextCard.jsx";
 import VoiceSpeakerCard from "./VoiceSpeakerCard.jsx";
 import VoiceHomeCard from "./VoiceHomeCard.jsx";
@@ -18,11 +18,10 @@ export function HistorySettings({ builtin, go, exportFilter }) {
         disabled={busy} onChange={log.toggleDebug} />} />
       <Row title="保存完整过程和原始录音" subtitle="排查问题时用" trailing={<Switch id="voice-process-trace-switch" label="保存完整过程和原始录音"
         checked={log.processTraceEnabled} disabled={busy} onChange={log.toggleProcessTrace} />} />
-      <Row title="保留多久" trailing={<select className="m-chat-select" id="voice-chat-log-retention"
-        aria-label="对话记录与录音保留时长" value={log.retentionDays} disabled={busy}
-        onChange={(e) => void log.changeRetention(e.target.value)}>
-        {CHAT_LOG_RETENTION_OPTIONS.map(({ days, label }) => <option key={days} value={days}>{label}</option>)}
-      </select>} />
+      <Row title="保留多久" trailing={<PickerSelect id="voice-chat-log-retention"
+        ariaLabel="对话记录与录音保留时长" title="保留多久" value={String(log.retentionDays)} disabled={busy}
+        options={CHAT_LOG_RETENTION_OPTIONS.map(({ days, label }) => ({ value: String(days), label }))}
+        onSelect={(next) => void log.changeRetention(next)} />} />
       <Row title="查看对话记录" subtitle={log.stats && <span id="voice-chat-log-stats">{chatLogStatsText(log.stats)}{log.stats.count > 0 && `。${chatLogStatsDetail(log.stats)}`}</span>} chevron onClick={() => go("chat")} />
       <Disclosure title="导出和清空">
         {filter && <Row title="仅导出当前搜索结果" subtitle={filter} trailing={<button type="button" onClick={() => setFilter("")}>取消筛选</button>} />}

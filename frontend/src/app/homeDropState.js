@@ -5,7 +5,7 @@ import {
 import { getTopmostModalContainer } from "../ui/modalStack.js";
 
 const EXTRA_BLOCKING_SELECTORS =
-  '[data-testid="key-manager-drawer-root"], .ob-select-popover, .excalidraw .Modal';
+  '[data-testid="key-manager-drawer-root"], [data-modal-layer="picker"], .excalidraw .Modal';
 
 /** 仅当拖动载荷包含文件时返回 true；拖选中文字或页面元素一律返回 false。 */
 export function isFileDragEvent(dataTransfer) {

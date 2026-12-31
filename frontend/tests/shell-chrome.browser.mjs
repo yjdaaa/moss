@@ -1,5 +1,5 @@
 // 新外壳浏览器测试（版本三）：五页签导航、多级路由层级返回与刷新驻留、旧地址重定向、
-// 主区独立滚动与滚位恢复、960 宽窗口适配、主题切换、首页四卡与全部作品、连接弹层 <select> 键盘操作。
+// 主区独立滚动与滚位恢复、960 宽窗口适配、主题切换、首页四卡与全部作品、连接弹层下拉键盘操作。
 // Run: node tests/shell-chrome.browser.mjs   (from frontend/; needs Playwright + Edge/Chrome)
 import assert from "node:assert/strict";
 import { openApp, openAppEnv } from "./_appFixture.mjs";

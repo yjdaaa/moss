@@ -1341,8 +1341,8 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
       builtin: { status: minimalBuiltinStatus, busy: false, setStatus() {}, setBusy() {} },
     }),
   );
-  const busyLlmSelect = busyMixHtml.match(/<select[^>]*id="voice-builtin-mix-select-llm"[^>]*>/);
-  const idleLlmSelect = idleMixHtml.match(/<select[^>]*id="voice-builtin-mix-select-llm"[^>]*>/);
+  const busyLlmSelect = busyMixHtml.match(/<button[^>]*id="voice-builtin-mix-select-llm"[^>]*>/);
+  const idleLlmSelect = idleMixHtml.match(/<button[^>]*id="voice-builtin-mix-select-llm"[^>]*>/);
   assert.ok(busyLlmSelect && /\bdisabled(?:="")?/.test(busyLlmSelect[0]), "busy 期间必须禁用整栏模型切换下拉框");
   assert.ok(idleLlmSelect && !/\bdisabled(?:="")?/.test(idleLlmSelect[0]), "空闲时模型切换下拉框应可操作");
 

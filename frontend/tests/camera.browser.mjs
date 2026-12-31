@@ -623,12 +623,17 @@ try {
   }
   await openCamera();
   await page.waitForFunction(
-    () =>
-      window.__USB_MOCK__.enumerateCalls >= 1
-      && document.querySelectorAll("#camera-usb-device-select option").length === 2,
+    () => window.__USB_MOCK__.enumerateCalls >= 1 && document.querySelector("#camera-usb-device-select")?.value === "cam-usb-1",
     null,
     { timeout: 5000 },
   );
+  await page.locator("#camera-usb-device-select").click();
+  await page.waitForFunction(
+    () => document.querySelectorAll('[data-modal-layer="picker"] [role="option"]').length === 2,
+    null,
+    { timeout: 5000 },
+  );
+  await page.keyboard.press("Escape");
   await flushUi();
 
   // =========================================================================
@@ -675,7 +680,9 @@ try {
   assert.equal(await page.locator("#camera-to-draw-btn").count(), 0, "未预览时不显示放进画板按钮");
   assert.equal(await page.locator("#camera-zoom-in").count(), 0, "未预览时不显示放大按钮");
   assert.equal((await page.locator("#camera-usb-toggle-btn").innerText()).trim(), "打开摄像头", "未预览时居中主按钮为打开摄像头");
-  const preStartUsbOptions = await page.locator("#camera-usb-device-select option").allTextContents();
+  await page.locator("#camera-usb-device-select").click();
+  const preStartUsbOptions = await page.locator('[data-modal-layer="picker"] [role="option"]').allTextContents();
+  await page.keyboard.press("Escape");
   assert.deepEqual(preStartUsbOptions, ["USB 激光台面镜头", "备用 USB 镜头"], "I11：启动前即应可选已授权 USB 镜头");
   assert.equal(await page.locator("#camera-usb-device-select").inputValue(), "cam-usb-1", "预枚举后受控下拉应自动对齐首项 deviceId");
 
@@ -710,7 +717,9 @@ try {
   assert.equal((await page.locator("#camera-resolution").innerText()).trim(), "320 × 240");
   assert.equal((await page.locator("#camera-source-pill").innerText()).trim(), "本机摄像头");
   assert.match((await page.locator("#camera-live-pill").innerText()).trim(), /实时预览中/);
-  const usbOptions = await page.locator("#camera-usb-device-select option").allTextContents();
+  await page.locator("#camera-usb-device-select").click();
+  const usbOptions = await page.locator('[data-modal-layer="picker"] [role="option"]').allTextContents();
+  await page.keyboard.press("Escape");
   assert.deepEqual(usbOptions, ["USB 激光台面镜头", "备用 USB 镜头"]);
 
   // 1b. 切换 USB 摄像头：必须先 stop 旧轨道再调用新设备 getUserMedia
@@ -785,11 +794,9 @@ try {
     gumCountBeforeUnplug,
     "USB 拔出后不得静默重开其他摄像头",
   );
-  await page.waitForFunction(
-    () => Array.from(document.querySelectorAll("#camera-usb-device-select option")).some((opt) => opt.disabled && /已断开/.test(opt.textContent || "")),
-    null,
-    { timeout: 5000 },
-  );
+  await page.locator("#camera-usb-device-select").click();
+  await page.locator('[data-modal-layer="picker"] [role="option"][aria-disabled="true"]').filter({ hasText: "已断开" }).waitFor({ timeout: 5000 });
+  await page.keyboard.press("Escape");
   assert.equal(await page.locator("#camera-usb-device-select").inputValue(), "cam-usb-2", "拔出后不得静默改选为 cam-usb-1");
   await page.locator("#camera-usb-device-select").selectOption("cam-usb-1");
   assert.equal(await page.locator("#camera-usb-device-select").inputValue(), "cam-usb-1", "用户显式改选剩余镜头 cam-usb-1 必须生效");

@@ -1200,10 +1200,10 @@ try {
 
   // 高级出图方式持久化到 extras.image_dialect
   await imgCfg.locator("[data-image-dialect-details] > summary").click();
-  await imgCfg.locator('select[aria-label="出图方式"]').selectOption("chat_multimodal");
+  await imgCfg.locator('[aria-label="出图方式"]').selectOption("chat_multimodal");
   await imgCfg.locator('[role="status"]', { hasText: "已更新出图方式" }).waitFor({ state: "visible" });
   assert.equal(registry.slots.draw_image?.extras?.image_dialect, "chat_multimodal");
-  assert.equal(await imgCfg.locator('select[aria-label="备用大模型"]').count(), 0, "draw_image 不应提供单层备用控件");
+  assert.equal(await imgCfg.locator('[aria-label="备用大模型"]').count(), 0, "draw_image 不应提供单层备用控件");
 
   // 改图模式：跟生图同模型时仍传生图模型，且 for_edit=true，0 次出图
   await page.locator("#draw-ai-channel-draw_edit").click();
@@ -1258,7 +1258,7 @@ try {
   assert.equal(slotPutPayloads.length, slotPutsBeforeTxt + 1, "⌘/Ctrl+Enter 使用这个模型应仅发 1 次 PUT");
   assert.equal(registry.slots.draw_text?.model_id, "qwen2.5-local");
 
-  const fbSelect = txtCfg.locator('select[aria-label="备用大模型"]');
+  const fbSelect = txtCfg.locator('[aria-label="备用大模型"]');
   assert.equal(await fbSelect.count(), 0, "备用大模型和某一家无关，详情页不显示");
   await txtCfg.locator("[data-source-back]").click();
   await fbSelect.selectOption("p_2|qwen-plus");
@@ -2056,7 +2056,8 @@ try {
     assert.match((await voiceField.getAttribute("placeholder")) || "", /默认音色/);
     assert.equal(await voiceTtsPage.evaluate(() => window.__voiceListCalls), undefined, "未点刷新不得读取音色");
     await ttsCfg.locator("button", { hasText: "刷新音色" }).click();
-    await ttsCfg.locator("option", { hasText: "我的音色 A" }).waitFor({ state: "attached" });
+    await voiceField.click();
+    await voiceTtsPage.locator('[data-modal-layer="picker"] [role="option"]', { hasText: "我的音色 A" }).waitFor().then(() => voiceTtsPage.keyboard.press("Escape"));
     assert.deepEqual(await voiceTtsPage.evaluate(() => window.__voiceListCalls), [{ provider_id: elevenId }]);
     await voiceField.selectOption("fixtureVoice01");
     await ttsCfg.locator('[data-slot-test-btn="true"]').click();

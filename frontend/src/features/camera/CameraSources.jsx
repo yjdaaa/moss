@@ -1,6 +1,6 @@
 import React from "react";
 import { ArrowUpRight, Lock, Radio } from "lucide-react";
-import { Button, CardBlock, Chip, Pill, Row } from "../../ui/index.js";
+import { Button, CardBlock, Chip, PickerSelect, Pill, Row } from "../../ui/index.js";
 import { CAMERA_SOURCE_MJPEG, CAMERA_SOURCE_USB, USB_FPS_PRESETS, USB_RESOLUTION_PRESETS } from "./cameraState.js";
 import { requestVoiceGoto } from "../../shared/lib/voiceRoutePaths.js";
 import { NetworkCameraSettings } from "./NetworkCameraSettings.jsx";
@@ -135,67 +135,56 @@ export function CameraSources({
             <Row
               title={<label htmlFor="camera-usb-device-select">用哪个摄像头</label>}
               trailing={(
-                <select
+                <PickerSelect
                   id="camera-usb-device-select"
+                  title="用哪个摄像头"
                   className="m-camera-select"
                   value={usb.selectedDeviceId}
                   disabled={!usb.support.supported || usb.isStarting}
-                  onChange={(e) => usb.selectDevice(e.target.value)}
-                >
-                  {selectedUsbDeviceMissing ? (
-                    <option value={usb.selectedDeviceId} disabled>
-                      已断开的摄像头（请另选）
-                    </option>
-                  ) : null}
-                  {selectedUsbDevicePending ? (
-                    <option value={usb.selectedDeviceId}>上次使用的摄像头</option>
-                  ) : null}
-                  {usb.devices.length === 0 ? (
-                    <option value="">{selectedUsbDeviceMissing ? "重新选择默认摄像头" : "默认摄像头"}</option>
-                  ) : (
-                    usb.devices.map((dev) => (
-                      <option key={dev.deviceId} value={dev.deviceId}>
-                        {dev.label}
-                      </option>
-                    ))
-                  )}
-                </select>
+                  options={[
+                    ...(selectedUsbDeviceMissing ? [{
+                      value: usb.selectedDeviceId,
+                      label: "已断开的摄像头（请另选）",
+                      disabled: true,
+                    }] : []),
+                    ...(selectedUsbDevicePending ? [{
+                      value: usb.selectedDeviceId,
+                      label: "上次使用的摄像头",
+                    }] : []),
+                    ...(usb.devices.length === 0
+                      ? [{ value: "", label: selectedUsbDeviceMissing ? "重新选择默认摄像头" : "默认摄像头" }]
+                      : usb.devices.map((dev) => ({ value: dev.deviceId, label: dev.label }))),
+                  ]}
+                  onSelect={(next) => usb.selectDevice(next)}
+                />
               )}
             />
             <Row
               title={<label htmlFor="camera-usb-resolution-select">清晰度</label>}
               trailing={(
-                <select
+                <PickerSelect
                   id="camera-usb-resolution-select"
+                  title="清晰度"
                   className="m-camera-select"
                   value={usb.resolutionPreset}
                   disabled={!usb.support.supported || usb.isStarting}
-                  onChange={(e) => usb.selectResolutionPreset(e.target.value)}
-                >
-                  {USB_RESOLUTION_PRESETS.map((preset) => (
-                    <option key={preset.id} value={preset.id}>
-                      {preset.label}
-                    </option>
-                  ))}
-                </select>
+                  options={USB_RESOLUTION_PRESETS.map((preset) => ({ value: preset.id, label: preset.label }))}
+                  onSelect={(next) => usb.selectResolutionPreset(next)}
+                />
               )}
             />
             <Row
               title={<label htmlFor="camera-usb-fps-select">帧率</label>}
               trailing={(
-                <select
+                <PickerSelect
                   id="camera-usb-fps-select"
+                  title="帧率"
                   className="m-camera-select"
                   value={String(usb.fpsPreset)}
                   disabled={!usb.support.supported || usb.isStarting}
-                  onChange={(e) => usb.selectFpsPreset(Number(e.target.value))}
-                >
-                  {USB_FPS_PRESETS.map((fpsVal) => (
-                    <option key={fpsVal} value={String(fpsVal)}>
-                      {fpsVal} FPS
-                    </option>
-                  ))}
-                </select>
+                  options={USB_FPS_PRESETS.map((fpsVal) => ({ value: String(fpsVal), label: `${fpsVal} FPS` }))}
+                  onSelect={(next) => usb.selectFpsPreset(Number(next))}
+                />
               )}
             />
             {usb.isLive && (usb.hardwareControls.canLockFocus || usb.hardwareControls.canLockExposure) ? (
