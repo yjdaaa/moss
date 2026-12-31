@@ -83,13 +83,6 @@ fn spawn_mock_wav_server(expected_requests: usize) -> (u16, std::thread::JoinHan
 fn init_chat_ready_builtin(temp: &Path) -> Arc<BuiltinVoice> {
     use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
 
-    let free_port = || {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    };
     let host = Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp)).unwrap());
     test_bind_quick_slot(
         &host,
@@ -110,8 +103,9 @@ fn init_chat_ready_builtin(temp: &Path) -> Arc<BuiltinVoice> {
         SlotExtras::default(),
     );
     let initial = VoiceSettings {
-        builtin_ws_port: free_port(),
-        builtin_http_port: free_port(),
+        // 由系统在监听时分配：先挑端口再用，并行的其他测试会趁空占走
+        builtin_ws_port: 0,
+        builtin_http_port: 0,
         ..Default::default()
     };
     moss_voice::settings::save(&temp.join("settings.json"), &initial).unwrap();
