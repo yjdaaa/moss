@@ -3,7 +3,7 @@ import { listenWindowHidden } from "../shared/lib/windowHidden.js";
 import { usePhoneLayout } from "../shared/lib/phoneLayout.js";
 import { Button, LinkButton, Spinner, SplitPaneHeader, Warn } from "../ui/index.js";
 import { VoiceDirtyProvider, VoiceSurfaceVisibleContext } from "../ui/VoiceLayout.jsx";
-import { isModelPage } from "../features/voice/voiceRoutes.js";
+import { isModelPage, voiceParentSection } from "../features/voice/voiceRoutes.js";
 import { useVoiceLeaveGuard } from "../shared/voice/voiceLeave.js";
 import { useVoiceBuiltin, useVoiceRuntime } from "../features/voice/VoiceRuntimeProvider.jsx";
 import { VoiceHome, MorePage, ModelPage } from "../features/voice/VoiceHome.jsx";
@@ -55,10 +55,7 @@ export function VoicePage({ path, onBack, onNavigate, embedded = false, ...props
   const section = pathname.split("/").slice(3).join("/");
   const model = isModelPage(path);
   const [title, Page] = model ? [mode === "official" ? "加工反馈模型" : "用什么模型", ModelPage] : pages[section] || pages[""];
-  const parentSection = mode === "official" && model ? ""
-    : section === "tools/strict" ? ""
-    : section === "who" ? "priv"
-    : ["music", "docs", "web", "home"].includes(section) ? "more" : null;
+  const parentSection = voiceParentSection(section, { voiceMode: mode, isModel: model });
   const parent = parentSection !== null ? pages[parentSection][0] : section.includes("/") ? pages[section.split("/")[0]]?.[0] || "用什么模型" : section ? "小智" : "设备";
   const [visible, setVisible] = useState(!document.hidden);
   const surface = useRef(null);

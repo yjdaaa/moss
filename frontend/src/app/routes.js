@@ -1,6 +1,6 @@
 import { isReadOnlyReferenceClient } from "../shared/api/authSession.js";
 import { cameraPageAvailable } from "../features/camera/cameraState.js";
-import { isModelPage } from "../shared/lib/voiceRoutePaths.js";
+import { isModelPage, voiceParentSection } from "../features/voice/voiceRoutes.js";
 
 /** 新外壳顶层页签表（按 shell.md 3.1）。 */
 export const TABS = Object.freeze([
@@ -299,25 +299,17 @@ export function canonicalRoutePath(input, caps = {}) {
   return pathname;
 }
 
-const VOICE_MORE_SECTIONS = new Set(["music", "docs", "web", "home"]);
-
 /**
- * 小智页及其子页的上一层返回目标（唯一定义源，供外壳与页内共用）：
- * - 官方小智模式下 `/device/voice/model` 及其模型子页（`isModelPage`）统一回 `/device/voice`（小智）；
- * - `/device/voice/who` 回 `/device/voice/priv`（记忆和隐私）；
- * - `/device/voice/{music,docs,web,home}` 回 `/device/voice/more`（音乐、资料、联网、家居）；
- * - 其余按路径截断返回上一级。
+ * 小智页及其子页的上一层地址。规则在 `voiceParentSection`，外壳与页内共用。
+ * 没有专属上一层时按路径截断。
  */
 export function voiceParentOf(pathname, { voiceMode = "" } = {}) {
   const norm = normalizePathname(pathname);
   if (norm === "/device/voice") return "/device";
   if (!norm.startsWith("/device/voice/")) return null;
   const section = norm.slice("/device/voice/".length);
-  if (voiceMode === "official" && isModelPage(norm)) {
-    return "/device/voice";
-  }
-  if (section === "who") return "/device/voice/priv";
-  if (VOICE_MORE_SECTIONS.has(section)) return "/device/voice/more";
+  const parent = voiceParentSection(section, { voiceMode, isModel: isModelPage(norm) });
+  if (parent !== null) return parent ? `/device/voice/${parent}` : "/device/voice";
   const segments = splitSegments(norm);
   if (segments.length <= 1) return null;
   return `/${segments.slice(0, -1).join("/")}`;

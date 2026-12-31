@@ -207,6 +207,10 @@ test("routes.js：resolveRoute 覆盖新地址表、全部旧地址跳转、权�
   assert.equal(parentOf("/device/voice/home/connect"), "/device/voice/home");
   assert.equal(parentOf("/device/voice/priv/memory"), "/device/voice/priv");
   assert.equal(voiceParentOf("/device/voice/model/more", { voiceMode: "official" }), "/device/voice");
+  assert.equal(voiceParentOf("/device/voice/tools/strict"), "/device/voice");
+  assert.equal(voiceParentOf("/device/voice/tools/strict", { voiceMode: "official" }), "/device/voice");
+  assert.equal(parentOf("/device/voice/tools"), "/device/voice");
+  assert.equal(routeLabel(voiceParentOf("/device/voice/tools/strict")), "小智");
   assert.equal(parentOf("/device/voice"), "/device");
   assert.equal(parentOf("/device"), null);
   assert.equal(parentOf("settings-phone"), "/settings");
