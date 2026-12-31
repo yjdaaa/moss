@@ -138,7 +138,6 @@ export function DrawTools({ api, stage, open, onAi, empty, status, statusSticky,
     {empty && tool === "selection" && api ? <div className="m-draw-empty">
       <b>想画什么？</b>
       <div>
-        <Button size="sm" onClick={() => pick("image")}>放张图片</Button>
         <Button size="sm" onClick={() => open("import")}>导入图案</Button>
       </div>
     </div> : null}

@@ -1281,7 +1281,7 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
           setConnectionStatus: () => {},
         }),
       );
-      assert.match(connModalHtml, /<option value="__custom__">手动输入串口…<\/option>/, "统一设备连接弹窗串口下拉须支持手动输入串口号");
+      assert.match(connModalHtml, /id="conn-serial-port"[^>]*aria-haspopup="listbox"/, "统一设备连接弹窗串口下拉改用 PickerSelect");
 
       const bodyEl = DeviceConnectionModal({
         visible: true,
@@ -1290,6 +1290,11 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
         setConnectionStatus: () => {},
       });
       const bodyTree = captureElementTree(bodyEl.type, bodyEl.props);
+      const portPicker = findElement(bodyTree, (el) => el.props?.id === "conn-serial-port");
+      assert.ok(
+        portPicker?.props?.options?.some((opt) => opt.value === "__custom__" && opt.label === "手动输入串口…"),
+        "统一设备连接弹窗串口下拉须支持手动输入串口号",
+      );
       const refreshBtn = findElement(bodyTree, (el) => el.props?.id === "conn-refresh-ports");
       assert.ok(refreshBtn?.props?.onClick);
       await refreshBtn.props.onClick();

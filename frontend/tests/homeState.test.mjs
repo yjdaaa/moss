@@ -280,10 +280,14 @@ test("searchHighlight 与 filterWorks：按名字与材料搜索、分类叠加�
     formatWorkCard({ workflow_id: "w1", status: "completed", display_name: "小猫杯垫", input: { material: "竹板" } }),
     formatWorkCard({ workflow_id: "w2", status: "completed", origin: "voice", display_name: "小狗杯垫", input: { material: "椴木" } }),
     formatWorkCard({ workflow_id: "w3", status: "cancelled", display_name: "客厅门牌", input: { material: "胡桃木" } }),
+    formatWorkCard({ workflow_id: "w4", status: "failed", display_name: "皮革钥匙扣", input: { material: "皮革" } }),
   ];
 
+  assert.equal(cards[2].badge, "没刻完");
+  assert.equal(cards[3].badge, "没刻完");
   assert.deepEqual(filterWorks(cards, { tab: "all", query: "杯垫" }).map((c) => c.id), ["w1", "w2"]);
   assert.deepEqual(filterWorks(cards, { tab: "ai", query: "杯垫" }).map((c) => c.id), ["w2"]);
   assert.deepEqual(filterWorks(cards, { tab: "incomplete", query: "胡桃木" }).map((c) => c.id), ["w3"]);
+  assert.deepEqual(filterWorks(cards, { tab: "incomplete" }).map((c) => c.id), ["w3", "w4"]);
   assert.deepEqual(filterWorks(cards, { tab: "completed", query: "胡桃木" }), []);
 });

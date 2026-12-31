@@ -151,7 +151,7 @@ try {
     await page.locator("#nav-estop").waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "dark", "刷新后深色主题保留");
 
-    // 6. 连接弹层内原生 <select> 的键盘曜石浮层仍正常工作
+    // 6. 连接弹层内 PickerSelect 下拉浮层的键盘导航、弹窗内不被裁切与 Esc 仅关浮层
     await open("/");
     await page.locator("#nav-hardware-status").click();
     await page.locator("#conn-channel-serial").click();
@@ -161,15 +161,19 @@ try {
     await waitFrames();
     await baudSelect.focus();
     await page.keyboard.press(" ");
-    await page.locator(".ob-select-popover").waitFor({ timeout: 5_000 });
+    const baudPicker = page.locator('[data-testid="conn-baudrate-picker"]');
+    await baudPicker.waitFor({ timeout: 5_000 });
+    const optCount = await baudPicker.locator('[role="option"]').count();
+    assert.ok(optCount >= 2, "通信速率下拉至少有两个选项");
     await page.keyboard.press("End");
-    const lastIdx = (await page.locator(".ob-select-option").count()) - 1;
-    assert.ok(lastIdx >= 1, "通信速率下拉至少有两个选项");
-    assert.equal(await page.locator(".ob-select-option.is-active").getAttribute("data-ob-idx"), String(lastIdx));
+    const lastFocused = await baudPicker.locator('[role="option"]').last().evaluate((el) => el === document.activeElement);
+    assert.equal(lastFocused, true, "End 应聚焦最后一个波特率选项");
     await page.keyboard.press("Home");
-    assert.equal(await page.locator(".ob-select-option.is-active").getAttribute("data-ob-idx"), "0");
+    const firstFocused = await baudPicker.locator('[role="option"]').first().evaluate((el) => el === document.activeElement);
+    assert.equal(firstFocused, true, "Home 应聚焦第一个波特率选项");
     await page.keyboard.press("Escape");
-    await page.locator(".ob-select-popover").waitFor({ state: "detached", timeout: 5_000 });
+    await baudPicker.waitFor({ state: "detached", timeout: 5_000 });
+    assert.equal(await page.locator("#device-connection-modal").count(), 1, "Esc 关 Picker 不得误关下层连接弹窗");
 
     assert.deepEqual(st.errors, [], "全程无页面异常");
     console.log("SHELL_CHROME_BROWSER_TEST=PASS");

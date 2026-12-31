@@ -52,8 +52,10 @@ function SendOverlayDialog({
         {safetyNotice && <div className="m-run-warning" role="alert">{safetyNotice}</div>}
         <div className="m-send-progress">
           <b id="send-core" className="m-num">{unknown ? "进度未知" : stage.label}{pct !== null && ` · ${pct}%`}</b>
-          <ProgressBar value={pct} indeterminate={pct === null && !stage.terminal}
-            status={stage.isError ? "error" : "active"} />
+          {!unknown && (
+            <ProgressBar value={pct} indeterminate={pct === null && !stage.terminal}
+              status={stage.isError ? "error" : "active"} />
+          )}
           {deviceLabel && <span className="m-send-meta m-num" title={taskId ? `任务标识：${taskId}` : undefined}>{deviceLabel}</span>}
           {pct !== null && <span className="m-send-meta m-num">已确认 {progress.sent} / {progress.total} 行</span>}
         </div>

@@ -104,7 +104,7 @@ export function DrawLayersPanel({
           </div>
         );
       })}
-      <p className="m-gnote" id="draw-layers-air-status">吹气：{AIR_NOTES[airView.state]}{airView.command ? `（${airView.command}）` : ""}</p>
+      <p className="m-gnote" id="draw-layers-air-status">吹气：{AIR_NOTES[airView.state]}</p>
     </Disclosure>
   );
 }

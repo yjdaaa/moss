@@ -359,15 +359,39 @@ html.is-phone .m-ui .m-dlg-close.mat-modal-close {
 }
 
 .m-dlg-list .m-row-t {
+  flex: 1 0 auto;
   font-size: var(--m-fs-14);
   font-weight: 400;
   color: var(--m-muted);
 }
 
 .m-dlg-list .m-row-v {
+  flex: 0 1 auto;
   font-size: var(--m-fs-14);
   font-weight: 500;
   color: var(--m-ink);
+  white-space: normal;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.m-dlg-origin-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.m-dlg-layers .m-row-t {
+  flex: 1 1 auto;
+  color: var(--m-ink);
+}
+
+.m-dlg-layers .is-cut .m-row-t {
+  color: var(--m-red-ink);
+}
+
+.m-dlg-body .m-warn-body {
+  white-space: pre-line;
 }
 
 .m-dlg-foot {
@@ -418,6 +442,8 @@ html.is-phone .m-veil {
 
 .m-pop {
   position: fixed;
+  display: flex;
+  flex-direction: column;
   width: 308px;
   max-width: calc(100vw - 24px);
   max-height: min(420px, calc(100dvh - max(20px, var(--estop-safe-top, 20px)) - 24px));
@@ -425,11 +451,30 @@ html.is-phone .m-veil {
   background: var(--m-surface);
   color: var(--m-ink);
   box-shadow: var(--m-pop-sh);
+  overflow: hidden;
+  outline: none;
+  animation: mPopIn var(--m-dur-mid) var(--m-ease);
+}
+
+.m-pop-list {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  outline: none;
-  animation: mPopIn var(--m-dur-mid) var(--m-ease);
+  -webkit-overflow-scrolling: touch;
+}
+
+.m-pop-group + .m-pop-group {
+  border-top: 1px solid var(--m-line);
+}
+
+.m-pop-group-label {
+  padding: 8px 14px 4px;
+  font-size: var(--m-fs-12);
+  font-weight: 600;
+  color: var(--m-muted);
+  user-select: none;
 }
 
 .m-pop .m-row {
@@ -446,11 +491,72 @@ html.is-phone .m-veil {
 }
 
 .m-pop-head {
+  flex: none;
   display: none;
 }
 
 .m-pop-foot {
+  flex: none;
   border-top: 1px solid var(--m-line);
+}
+
+/* 标准下拉触发按钮（PickerSelect） */
+.m-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--m-sp-2);
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--m-r-ctl);
+  background: var(--m-surface-2);
+  color: var(--m-ink);
+  box-shadow: inset 0 0 0 1px var(--m-line-2);
+  font-size: var(--m-fs-14);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--m-dur-fast) var(--m-ease), box-shadow var(--m-dur-fast) var(--m-ease);
+}
+
+.m-picker-btn.is-placeholder {
+  color: var(--m-muted);
+}
+
+.m-picker-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+@media (hover: hover) {
+  .m-picker-btn:hover:not(:disabled) {
+    background: var(--m-fill);
+  }
+}
+
+.m-picker-val {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-picker-chev {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--m-muted);
+}
+
+html:is(.is-phone, .is-tablet) .m-picker-btn {
+  min-height: 44px;
+  font-size: var(--m-fs-15);
+}
+
+html:is(.is-phone, .is-tablet) .m-pop .m-row {
+  min-height: 48px;
 }
 
 html.is-phone .m-pop {
@@ -469,6 +575,7 @@ html.is-phone .m-pop {
 html.is-phone .m-pop::before {
   content: "";
   display: block;
+  flex: none;
   width: 38px;
   height: 5px;
   border-radius: 999px;
@@ -489,7 +596,6 @@ html.is-phone .m-pop-list {
   background: var(--m-surface);
   border-radius: var(--m-r-card);
   box-shadow: var(--m-card-sh);
-  overflow: hidden;
 }
 
 html.is-phone .m-pop .m-row {

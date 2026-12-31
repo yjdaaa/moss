@@ -174,9 +174,13 @@ try {
   }
   assert.ok(movedEl && movedEl.x > 260 && movedEl.y > 200, `原生图形拖拽平移必须生效（实际 x=${movedEl?.x}, y=${movedEl?.y}）`);
 
-  // 拖完后图形处于选中态：验证底部药丸就地归层下拉（#draw-ai-bar-layer）与取消选中钮（#draw-ai-bar-clear-sel），以及空图层「设置」展开
+  // 拖完后图形处于选中态：验证底部药丸就地归层 Picker 下拉（#draw-ai-bar-layer）与取消选中钮（#draw-ai-bar-clear-sel），以及空图层「设置」展开
   await page.locator("#draw-ai-bar-layer").waitFor({ state: "visible", timeout: 5_000 });
-  await page.locator("#draw-ai-bar-layer").selectOption("cut");
+  await page.locator("#draw-ai-bar-layer").click();
+  const layerPicker = page.locator('[data-testid="draw-ai-bar-layer-picker"]');
+  await layerPicker.waitFor({ state: "visible", timeout: 5_000 });
+  await layerPicker.locator('[data-option-value="cut"]').click();
+  await layerPicker.waitFor({ state: "detached", timeout: 5_000 });
   await page.locator("#draw-ai-bar-clear-sel").click();
   await page.locator("#draw-ai-bar").waitFor({ state: "detached", timeout: 5_000 });
   await page.locator("#draw-tab-craft-btn").click();

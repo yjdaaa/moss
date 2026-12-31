@@ -8,7 +8,7 @@ import { FineCalibrationPage, MaterialDetailPage, MaterialsPage } from "../featu
 import { SettingsHome } from "../features/settings/SettingsHome.jsx";
 import { SettingsSplitNav } from "../features/settings/SettingsSplitNav.jsx";
 import { isModelPage } from "../features/voice/voiceRoutes.js";
-import { Button, CardBlock, Empty, Group, SplitLayout } from "../ui/index.js";
+import { Button, CardBlock, Empty, Group, Spinner, SplitLayout } from "../ui/index.js";
 import { RouteLoadingCard } from "./BootErrorView.jsx";
 import { VoiceErrorBoundary } from "./VoiceErrorBoundary.jsx";
 import { buildLaserFixPath, isAndroidClient, routeLabel } from "./routes.js";
@@ -306,8 +306,18 @@ export function SplitTabView({
         <CardBlock>
           <Empty
             icon={<Layers />}
-            title="暂时读不到材料详情"
-            detail="点左侧「重试」重新读取材料库。"
+            title="暂时读不到材料库"
+            detail={materialsLibrary.error}
+            actions={
+              <Button
+                variant="pri"
+                size="sm"
+                busy={Boolean(materialsLibrary.retrying)}
+                onClick={() => void materialsLibrary.retry?.()}
+              >
+                重试
+              </Button>
+            }
           />
         </CardBlock>
       </Group>
@@ -316,7 +326,7 @@ export function SplitTabView({
     matPane = (
       <Group>
         <CardBlock>
-          <Empty icon={<Layers />} title="正在读取材料库…" />
+          <Spinner label="正在读取材料库…" />
         </CardBlock>
       </Group>
     );

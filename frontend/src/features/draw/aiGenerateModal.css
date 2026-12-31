@@ -217,11 +217,6 @@ html[data-theme="dark"] .m-draw-ai-pic {
   padding: var(--m-sp-3);
 }
 
-.m-draw-ai-sheet .ai-inline-vendor-picker {
-  max-height: none;
-  overflow: visible;
-}
-
 /* ---------- 提示、错误与结果预览 ---------- */
 .m-draw-ai-muted {
   font-size: var(--m-fs-13);

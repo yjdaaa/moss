@@ -295,7 +295,7 @@ html.is-tablet-portrait .m-tabbar-item {
 
 /* 竖放平板：设备、设置、材料左右两栏（复用 SplitLayout，左栏约 232px，小平板/折叠屏平滑收到 196px） */
 html.is-tablet-portrait .m-split {
-  padding: 8px 20px 32px;
+  padding: 8px 20px calc(32px + var(--m-voice-dock-safe-bottom, 0px));
 }
 
 html.is-tablet-portrait .m-split-in {
@@ -346,7 +346,24 @@ html.is-tablet-portrait .m-split-cols2 {
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* 竖放平板：首页四入口两列两行、样图完整好看；最近刻过与全部作品 3~4 列网格 */
+/* 竖放平板：首页横幅与四入口两列两行、样图完整好看；最近刻过与全部作品 3~4 列网格 */
+html.is-tablet-portrait .m-banner-work {
+  grid-template-columns: 76px minmax(0, 1fr);
+  grid-template-areas:
+    "cover body"
+    "cover btns";
+}
+
+html.is-tablet-portrait .m-banner-cover {
+  width: 76px;
+  height: 76px;
+}
+
+html.is-tablet-portrait [data-banner-kind="done"] .m-banner-btns {
+  display: flex;
+  flex-wrap: wrap;
+}
+
 html.is-tablet-portrait .m-makes {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;

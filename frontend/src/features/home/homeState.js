@@ -158,8 +158,7 @@ function formatRelativeTime(unixSec, nowMs = Date.now()) {
 function workBadge(workflow) {
   const status = String(workflow?.status || "").toLowerCase();
   if (status === "sending") return "正在刻";
-  if (status === "cancelled") return "没刻完";
-  if (status === "failed") return "未完成";
+  if (status === "cancelled" || status === "failed") return "没刻完";
   if (isAiOrigin(workflow)) return "小智刻的";
   return null;
 }
@@ -354,7 +353,7 @@ export function resolveHomeBanners({
       kind: "disconnected",
       bad: false,
       title: "先连上雕刻机",
-      detail: "给机器通电，和电脑连同一个 Wi-Fi，或者插 USB 线。也可以先看效果，回头再连。",
+      detail: "给机器通电，连同一 Wi-Fi 或插 USB 线；也可先看效果。",
     });
   }
 

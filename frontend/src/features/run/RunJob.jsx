@@ -135,13 +135,27 @@ export function RunJob({ view, index, work, machineName = "", autoTuneNonce = 0,
           {view.canCancel && (
             <>
               <div className="m-run-buttons">
-                <Button variant="ghost" aria-expanded={allowTune && tuning} disabled={!allowTune}
-                  title={!allowTune ? "仅能微调正在流式发送的任务" : undefined}
-                  onClick={() => setTuning(!tuning)} icon={<SlidersHorizontal />}>微调</Button>
-                <Button variant="ghost" disabled={state.busy} onClick={() => state.cancel(view)}
-                  id={`job-progress-cancel-${index}`} icon={<Square />}>停下来</Button>
-                <Button variant="ghost" disabled={!onCamera} title={!onCamera ? "当前无法打开摄像头" : undefined}
-                  icon={<Camera />} onClick={onCamera}>看画面</Button>
+                {compact ? (
+                  <>
+                    <Button variant="ghost" className="m-run-stop-btn" disabled={state.busy} onClick={() => state.cancel(view)}
+                      id={`job-progress-cancel-${index}`} icon={<Square />}>停下来</Button>
+                    <Button variant="ghost" aria-expanded={allowTune && tuning} disabled={!allowTune}
+                      title={!allowTune ? "仅能微调正在流式发送的任务" : undefined}
+                      onClick={() => setTuning(!tuning)} icon={<SlidersHorizontal />}>微调</Button>
+                    <Button variant="ghost" disabled={!onCamera} title={!onCamera ? "当前无法打开摄像头" : undefined}
+                      icon={<Camera />} onClick={onCamera}>看画面</Button>
+                  </>
+                ) : (
+                  <>
+                    <Button variant="ghost" aria-expanded={allowTune && tuning} disabled={!allowTune}
+                      title={!allowTune ? "仅能微调正在流式发送的任务" : undefined}
+                      onClick={() => setTuning(!tuning)} icon={<SlidersHorizontal />}>微调</Button>
+                    <Button variant="ghost" className="m-run-stop-btn" disabled={state.busy} onClick={() => state.cancel(view)}
+                      id={`job-progress-cancel-${index}`} icon={<Square />}>停下来</Button>
+                    <Button variant="ghost" disabled={!onCamera} title={!onCamera ? "当前无法打开摄像头" : undefined}
+                      icon={<Camera />} onClick={onCamera}>看画面</Button>
+                  </>
+                )}
               </div>
               {(!compact || sd) && (
                 <small className="m-run-note">
@@ -178,7 +192,7 @@ export function RunJob({ view, index, work, machineName = "", autoTuneNonce = 0,
             {!framing && workflowId && (
               <Button size="sm" variant="sec" disabled={state.busy || state.downloading}
                 onClick={() => state.downloadGcode(view)} id={`job-progress-gcode-${index}`} icon={<Download />}>
-                下载 G-code
+                导出 G 码文件
               </Button>
             )}
             {onOpenConnection && (

@@ -76,7 +76,7 @@ export function buildPageSearchEntries({
       id: "settings-ai",
       title: "AI 账号",
       subtitle: "设置 · 服务商与密钥",
-      icon: "sparkles",
+      icon: "key",
       action: "navigate",
       path: "/settings/ai",
       keywords: "密钥 key api apikey token 百炼 模型 大模型 服务商 账号 openai deepseek 千问 ai",

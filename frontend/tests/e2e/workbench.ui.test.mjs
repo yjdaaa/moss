@@ -214,7 +214,7 @@ test("[UI-04] 首页写字: 实心扫描填充真实生效 + 先走边框二次�
   try {
     await makeText(page, rec, "OK", 8);
     const preview = page.waitForResponse((r) => r.url().endsWith("/api/text-task/generate") && r.request().postDataJSON()?.text_fill === "fill");
-    await page.getByRole("radio", { name: "填实", exact: true }).click();
+    await page.getByRole("radio", { name: "填满", exact: true }).click();
     const generated = await (await preview).json();
     await fresh(page);
     const fill = generated.result.artifacts.fill_options;
@@ -621,6 +621,89 @@ test("[UI-08] 设备页现场移头与对刀原点: 未探测时按钮禁用，�
     assert.equal((await jog).postDataJSON().confirmed, true);
     const jogLines = rec.lines.slice(linesBefore);
     assert.ok(jogLines.includes("M5") && jogLines.includes("G91") && jogLines.includes("G90"), `点动须包含关光与 G91/G90 恢复: ${jogLines.join(" | ")}`);
+  } catch (error) {
+    await diagnose(error);
+  } finally {
+    await context.close();
+    rec.close();
+  }
+});
+
+test("[UI-09] 统一两点对位全流程（FakeGrbl）：开刻弹层单次点击展开、点动确认移动、点射确认出光、记录两点并生成对位预览", async () => {
+  const rec = await startRecordingGrbl({ ackDelayMs: 0, trackPosition: true });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const page = await context.newPage();
+  const diagnose = traceApi(page);
+  try {
+    await makeText(page, rec, "MOSS", 12);
+    await page.getByTestId("make-row-more").click();
+    await page.getByTestId("make-more-sheet").waitFor();
+
+    // 1. 单次点击即展开（无套娃折叠），未开启点动前不显示十字方向键
+    await page.locator("#wb-registration-toggle").click();
+    await page.locator("#wb-reg-arm-jog").waitFor();
+    assert.equal(await page.getByRole("group", { name: "十字点动方向" }).count(), 0);
+    assert.equal(await page.locator("#wb-reg-preview").isDisabled(), true);
+
+    // 2. 选自定义设计点 (0, 0) 与 (20, 0)，确保距离确定且与点动一致
+    await page.locator("#wb-reg-anchor-1").click();
+    await page.getByTestId("wb-reg-anchor-1-picker").getByRole("option", { name: /自定义/ }).click();
+    await page.locator("#wb-reg-custom-1-x").fill("0");
+    await page.locator("#wb-reg-custom-1-y").fill("0");
+
+    await page.locator("#wb-reg-anchor-2").click();
+    await page.getByTestId("wb-reg-anchor-2-picker").getByRole("option", { name: /自定义/ }).click();
+    await page.locator("#wb-reg-custom-2-x").fill("20");
+    await page.locator("#wb-reg-custom-2-y").fill("0");
+
+    // 3. 记录第 1 个标记点（MPOS 0, 0）
+    await page.locator("#wb-reg-record-1").click();
+    await page.locator("#wb-registration").filter({ hasText: /已记下 0\.00, 0\.00（MPOS）/ }).waitFor();
+
+    // 4. 开启点动（先安全确认），选 10 mm 步长向右移动两次到 (20, 0)
+    await page.locator("#wb-reg-arm-jog").click();
+    const armConfirm = dialog(page).getByRole("button", { name: "开启点动", exact: true });
+    await armConfirm.waitFor();
+    await armConfirm.click();
+    await dialog(page).waitFor({ state: "detached" });
+
+    await page.locator("#wb-reg-step").getByRole("radio", { name: "10 mm", exact: true }).click();
+    await page.locator("#wb-reg-jog-x\\+").click();
+    await waitFor(() => Math.abs(rec.getPosition().x - 10) < 0.01, "第一次点动应使 FakeGrbl 移至 X=10");
+    await page.locator("#wb-reg-jog-x\\+").click();
+    await waitFor(() => Math.abs(rec.getPosition().x - 20) < 0.01, "第二次点动应使 FakeGrbl 移至 X=20");
+
+    // 5. 低功率点射：默认关闭，打开后点「照一下」必须先弹含护目镜提醒的确认框，确认后才发 M3/M5
+    const linesBeforeFire = rec.lines.length;
+    await page.locator("#wb-reg-pointer-enable").click();
+    await page.locator("#wb-reg-pointer-fire").click();
+    const fireDlg = dialog(page);
+    await fireDlg.waitFor();
+    assert.match(await fireDlg.innerText(), /护目镜/);
+    await fireDlg.locator('[data-dialog-action="confirm"]').click();
+    await fireDlg.waitFor({ state: "detached" });
+    await waitFor(
+      () => rec.lines.slice(linesBeforeFire).some((l) => /^M3\s+S/i.test(l)) && rec.lines.slice(linesBeforeFire).some((l) => /^M5\b/i.test(l)),
+      "确认点射后模拟器必须收到 M3 出光与 M5 关光",
+    );
+
+    // 6. 记录第 2 个标记点（MPOS 20, 0）并生成对位预览
+    await page.locator("#wb-reg-record-2").click();
+    await page.locator("#wb-registration").filter({ hasText: /已记下 20\.00, 0\.00（MPOS）/ }).waitFor();
+    assert.equal(await page.locator("#wb-reg-preview").isDisabled(), false);
+
+    const previewReq = page.waitForResponse((res) => res.url().endsWith("/api/registration/preview") && res.status() === 200);
+    await page.locator("#wb-reg-preview").click();
+    const previewJson = await (await previewReq).json();
+    assert.equal(previewJson.success, true, "对位预览接口应成功返回");
+    await page.locator("#wb-reg-result").waitFor();
+    assert.match(await page.locator("#wb-reg-result").innerText(), /旋转/);
+
+    // 7. 「重新来」清空两点并自动关闭点动与点射
+    await page.locator("#wb-reg-reset").click();
+    assert.equal(await page.getByRole("group", { name: "十字点动方向" }).count(), 0);
+    assert.equal(await page.locator("#wb-reg-pointer-fire").count(), 0);
+    assert.equal(await page.locator("#wb-reg-preview").isDisabled(), true);
   } catch (error) {
     await diagnose(error);
   } finally {

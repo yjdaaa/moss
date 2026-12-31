@@ -111,7 +111,7 @@ test("Sheet 纯逻辑与 SSR：Esc / 输入法组合键 / 遮罩拖选 / 忙时�
   assert.equal(resolveSheetLayerZIndex("approval"), "var(--m-z-approval)");
   assert.equal(resolveSheetLayerZIndex("unknown"), "var(--m-z-sheet)");
 
-  // SSR：关闭时不渲染；打开时带 .m-ui、data-modal-layer、忙时禁用关闭钮
+  // SSR：关闭时不渲染；打开时带 .m-ui、data-modal-layer、忙时禁用关闭钮；默认单关闭入口（仅右上角 ×）
   assert.equal(renderToStaticMarkup(React.createElement(Sheet, { open: false, title: "写几个字" })), "");
   const busyHtml = renderToStaticMarkup(
     React.createElement(Sheet, { open: true, title: "写几个字", size: "md", canClose: false }, "正文"),
@@ -121,6 +121,20 @@ test("Sheet 纯逻辑与 SSR：Esc / 输入法组合键 / 遮罩拖选 / 忙时�
   assert.match(busyHtml, /role="dialog" aria-modal="true"/);
   assert.match(busyHtml, /m-sheet-md m-raised/);
   assert.match(busyHtml, /aria-label="关闭"[^>]*disabled=""|disabled=""[^>]*aria-label="关闭"/);
+  assert.doesNotMatch(busyHtml, />取消</, "默认 Sheet 不再渲染左侧重复的「取消」");
+
+  // 传有含义 closeLabel 时显示文字关闭钮并去掉右上角 ×；headerLeft={null} 与新默认完全兼容
+  const doneHtml = renderToStaticMarkup(
+    React.createElement(Sheet, { open: true, title: "更多设置", closeLabel: "完成" }, "正文"),
+  );
+  assert.match(doneHtml, />完成</);
+  assert.doesNotMatch(doneHtml, /aria-label="关闭"/, "有含义文字关闭时不得再出现右上角 ×");
+
+  const compatNullLeft = renderToStaticMarkup(
+    React.createElement(Sheet, { open: true, title: "兼容检查", headerLeft: null }, "正文"),
+  );
+  assert.match(compatNullLeft, /aria-label="关闭"/);
+  assert.equal((compatNullLeft.match(/class="m-sb-(?:left|right)"><button/g) || []).length, 1, "顶部只留一个关闭入口");
 
   // 源码守卫：abandonOnEstop 订阅 estopBus；默认聚焦面板容器（无初始按钮蓝圈）且从容器按 Tab/Shift+Tab 进内部控件
   const sheetSrc = readFileSync(path.join(SRC_DIR, "ui/Sheet.jsx"), "utf8");
@@ -139,9 +153,9 @@ test("Sheet 纯逻辑与 SSR：Esc / 输入法组合键 / 遮罩拖选 / 忙时�
   assert.equal(resolveModalTabWrap({ dialogEl: fakeSheetDialog, activeElement: fakeSheetDialog, shiftKey: true }), btnLast);
 });
 
-test("Picker 定位纯函数：贴近触发行、近底自动上翻、不越过急停安全线", async () => {
+test("Picker 定位纯函数、分组/禁用/读屏与 PickerSelect 触发器", async () => {
   const server = await getViteSsrServer();
-  const { Picker, computePickerPosition } = await server.ssrLoadModule("/src/ui/Picker.jsx");
+  const { Picker, PickerSelect, computePickerPosition, normalizePickerGroups } = await server.ssrLoadModule("/src/ui/Picker.jsx");
 
   // 空间充足：向下右对齐展开
   const below = computePickerPosition({
@@ -153,6 +167,17 @@ test("Picker 定位纯函数：贴近触发行、近底自动上翻、不越过�
   assert.equal(below.flipped, false);
   assert.equal(below.top, 250);
   assert.equal(below.left, 592);
+
+  // matchAnchorWidth 左对齐且至少与触发按钮同宽
+  const matched = computePickerPosition({
+    anchorRect: { left: 120, right: 500, top: 200, bottom: 240, width: 380 },
+    popSize: { width: 308, height: 220 },
+    viewport: { width: 1440, height: 900 },
+    safeTop: 64,
+    matchAnchorWidth: true,
+  });
+  assert.equal(matched.left, 120);
+  assert.equal(matched.minWidth, 380);
 
   // 靠近底部：自动上翻
   const above = computePickerPosition({
@@ -174,20 +199,45 @@ test("Picker 定位纯函数：贴近触发行、近底自动上翻、不越过�
   assert.ok(clamped.top >= 72, `top=${clamped.top} 不得盖过急停安全线 72`);
   assert.ok(clamped.left >= 12, `left=${clamped.left} 不得伸出左边缘`);
 
+  // 分组归一化：支持平铺与分组两种写法
+  assert.equal(normalizePickerGroups([{ value: "a", label: "A" }]).length, 1);
+  const grouped = normalizePickerGroups([], [
+    { label: "木头", options: [{ value: "wood", label: "椴木" }] },
+    { label: "金属", options: [{ value: "alu", label: "氧化铝", disabled: true }] },
+  ]);
+  assert.equal(grouped.length, 2);
+
   const popHtml = renderToStaticMarkup(
     React.createElement(Picker, {
       open: true,
       title: "选择材料",
       value: "wood",
-      options: [
-        { value: "wood", label: "椴木", subtitle: "3 mm" },
-        { value: "acrylic", label: "亚克力", subtitle: "3 mm" },
+      groups: [
+        { label: "常用木板", options: [{ value: "wood", label: "椴木", subtitle: "3 mm" }] },
+        { label: "其他材质", options: [{ value: "acrylic", label: "亚克力", disabled: true }] },
       ],
     }),
   );
   assert.match(popHtml, /data-modal-layer="picker"/);
   assert.match(popHtml, /data-open-menu="true"/);
+  assert.match(popHtml, /role="group" aria-labelledby=/);
+  assert.match(popHtml, /class="m-pop-group-label"[^>]*>常用木板</);
   assert.match(popHtml, /role="option"[^>]*aria-selected="true"/);
+  assert.match(popHtml, /role="option"[^>]*aria-disabled="true"[^>]*disabled=""|disabled=""[^>]*role="option"[^>]*aria-disabled="true"/);
+
+  const selectHtml = renderToStaticMarkup(
+    React.createElement(PickerSelect, {
+      id: "test-baud",
+      title: "通信速率",
+      value: "115200",
+      options: [{ value: "115200", label: "115200（默认）" }],
+    }),
+  );
+  assert.match(selectHtml, /id="test-baud"/);
+  assert.match(selectHtml, /data-value="115200"/);
+  assert.match(selectHtml, /aria-haspopup="listbox"/);
+  assert.match(selectHtml, /aria-expanded="false"/);
+  assert.match(selectHtml, /115200（默认）/);
 });
 
 test("appDialog 新能力：清单、警告条、勾选后才能确认，未勾选时回车不得绕过确认", async () => {

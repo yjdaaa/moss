@@ -203,6 +203,7 @@ export function PreviewBox({
 
 export function Disclosure({
   title,
+  leading = null,
   summary = null,
   defaultOpen = false,
   open: controlledOpen,
@@ -235,6 +236,7 @@ export function Disclosure({
         aria-controls={panelId}
         onClick={toggle}
       >
+        {leading}
         <span className="m-disclosure-title">{title}</span>
         {summary ? <span className="m-disclosure-sum">{summary}</span> : null}
         <ChevronRight className="m-disclosure-chev" aria-hidden="true" />

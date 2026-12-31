@@ -147,14 +147,15 @@ try {
       assert.equal((await card.getByTestId("home-run-percent").innerText()).trim(), "37%");
       assert.match(await card.innerText(), /剩余约/);
 
-      // 四个入口收成细条并出现“接着准备下一件”；最近刻过四列显示 8 个，且“正在刻”标在山野木牌上
+      // 四个入口收成细条并出现“接着准备下一件”；最近刻过四列显示 8 个，且已在顶部大卡片展示的山野木牌不重复上榜
       await page.getByRole("heading", { name: "接着准备下一件" }).waitFor();
       assert.equal(await page.getByTestId("home-make-grid").evaluate((el) => el.classList.contains("is-slim")), true);
       assert.equal(await page.locator('[data-testid="home-make-grid"] .m-make-art').count(), 0, "正在雕刻时入口收成细条不带大图");
       assert.equal(await page.locator('[data-testid="home-recents"] [data-testid="work-item"]').count(), 8, "电脑端最近刻过显示 8 个");
-      assert.match(
-        await page.locator('[data-testid="home-recents"] [data-work-id="wf-home-a"]').innerText(),
-        /正在刻/,
+      assert.equal(
+        await page.locator('[data-testid="home-recents"] [data-work-id="wf-home-a"]').count(),
+        0,
+        "顶部大卡片已在展示正在雕刻的山野木牌，下方最近刻过不重复显示",
       );
       await assertEstopReachableAndNoOverflow(page, "1440 单台大卡片");
 

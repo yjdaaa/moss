@@ -14,6 +14,7 @@ import { VoiceRuntimeProvider } from "../features/voice/VoiceRuntimeProvider.jsx
 import { VoiceErrorBoundary } from "./VoiceErrorBoundary.jsx";
 import { DeviceHome } from "../features/device/DeviceHome.jsx";
 import { HomePageV3 } from "../features/home/HomePageV3.jsx";
+import { buildHomeRunItems, resolveHomeRunHeading } from "../features/home/homeState.js";
 import { useLaserProbe } from "../features/device/useLaserProbe.js";
 import { LaserPage } from "../features/device/LaserPage.jsx";
 import { WorksPage } from "../features/home/WorksPage.jsx";
@@ -101,6 +102,10 @@ export function AppShell() {
     legacyRedirectRef.current?.(params);
   }, []);
 
+  const connTargetKeyRef = useRef("");
+  const sys = useSystemInfo({ targetKeyRef: connTargetKeyRef });
+  const { connectionStatus, setConnectionStatus, connectionStatusRef, dryRunStatus, mcpStatus, voiceStatus } = sys;
+
   const {
     path: currentPath,
     route: resolvedRoute,
@@ -112,14 +117,12 @@ export function AppShell() {
   } = useAppRouter({
     voiceEnabled,
     cameraEnabled,
+    voiceMode: voiceStatus?.mode || "",
     mainRef,
     onLegacyRedirect: handleLegacyRedirect,
   });
   navigateRef.current = navigateTo;
 
-  const connTargetKeyRef = useRef("");
-  const sys = useSystemInfo({ targetKeyRef: connTargetKeyRef });
-  const { connectionStatus, setConnectionStatus, connectionStatusRef, dryRunStatus, mcpStatus, voiceStatus } = sys;
   const activeJobsState = useActiveJobs({ activeJobCount: sys.hints.activeJobCount });
   const activeJobs = activeJobsState.jobs;
   activeJobsRef.current = activeJobs;
@@ -223,6 +226,7 @@ export function AppShell() {
     explicitImageOrigin: true,
     confirmStyle: "sheet",
     onSendAccepted: () => {
+      sheets.markMakeDraftSent();
       run.open();
       closeMakeSheet();
       void homeDataReloadRef.current?.({ silent: true });
@@ -230,6 +234,12 @@ export function AppShell() {
     onLog: emitDeviceLog,
   });
   engraveRef.current = engrave;
+  const hasImageDraft = Boolean(
+    engrave.draft.uploadedImagePath && engrave.draft.uploadedImagePath !== sheets.sentDraftPaths.image,
+  );
+  const hasFileDraft = Boolean(
+    engrave.draft.uploadedGcodePath && engrave.draft.uploadedGcodePath !== sheets.sentDraftPaths.gcode,
+  );
 
   const homeData = useHomeData({
     connectionStatus,
@@ -314,11 +324,19 @@ export function AppShell() {
   const splitTab = split && ["device", "settings", "materials"].includes(resolvedRoute.tab)
     ? resolvedRoute.tab
     : "";
+  const homeRunItems = useMemo(
+    () => (run?.banner ? buildHomeRunItems({ ...run.banner, recentWorks: homeData.recentWorks }) : []),
+    [run?.banner, homeData.recentWorks],
+  );
+  const homeHeading = useMemo(() => resolveHomeRunHeading(homeRunItems), [homeRunItems]);
+
   const singlePaneKey = isModelPage(currentPath)
     ? "voice-models"
     : currentPath.startsWith("/device/voice/home")
       ? "voice-home"
-      : currentPath;
+      : resolvedRoute.page === "works"
+        ? "works"
+        : currentPath;
 
   const renderMainPage = () => {
     const { page, params } = resolvedRoute;
@@ -327,10 +345,14 @@ export function AppShell() {
       return (
         <HomePageV3
           homeData={{ ...homeData, banners: { ...homeData.banners, run: run.banner } }}
+          runItems={homeRunItems}
           hasRunningJob={hasRunningJob}
           resumeBusy={engrave.send.isPreparing}
+          hasImageDraft={hasImageDraft}
+          hasFileDraft={hasFileDraft}
           onResumeWork={sheets.handleResumeWork}
           onOpenMake={openMake}
+          onPickMakeFile={sheets.pickMakeFileFromHome}
           onNavigate={navigateTo}
           onOpenConnection={openConnectionModal}
         />
@@ -341,6 +363,8 @@ export function AppShell() {
       return (
         <WorksPage
           homeData={homeData}
+          initialTab={params?.tab || "all"}
+          initialQuery={params?.q || ""}
           onOpenMake={openMake}
           onNavigate={navigateTo}
           onBack={goUp}
@@ -506,6 +530,7 @@ export function AppShell() {
           <ShellTopBar
             run={run}
             activeTab={resolvedRoute.tab}
+            homeTitle={homeHeading}
             parentPath={splitTab ? null : parentPath}
             phone={phone}
             onNavigate={navigateTo}

@@ -87,10 +87,10 @@ const SAMPLE_LAYERS = [
   },
 ];
 
-test("逐层摘要与气泵文案：刻法、功率 %、速度 mm/min、遍数、气泵 开(M8)/开(M7)/关 与切割层标记", () => {
+test("逐层摘要与气泵文案：刻法、功率 %、速度 mm/min、遍数、气泵 开/关（界面不暴露 M7/M8）与切割层标记", () => {
   assert.equal(formatLayerAirLabel({ air: false, air_command: "M8" }), "关");
-  assert.equal(formatLayerAirLabel({ air: true, air_command: "M8" }), "开(M8)");
-  assert.equal(formatLayerAirLabel({ air: true, air_command: "m7" }), "开(M7)");
+  assert.equal(formatLayerAirLabel({ air: true, air_command: "M8" }), "开");
+  assert.equal(formatLayerAirLabel({ air: true, air_command: "m7" }), "开");
   assert.equal(formatLayerCraftLabel({ kind: "image", mode: "raster" }), "光栅扫描");
   assert.equal(formatLayerCraftLabel({ kind: "engrave", vector_style: "outline" }), "矢量轮廓");
   assert.equal(formatLayerCraftLabel({ kind: "engrave", vector_style: "fill" }), "矢量填充");
@@ -106,12 +106,14 @@ test("逐层摘要与气泵文案：刻法、功率 %、速度 mm/min、遍数�
 
   assert.equal(rows[1].label, "矢量雕刻");
   assert.equal(rows[1].craftLabel, "矢量填充");
-  assert.equal(rows[1].paramsText, "功率 45% · 1600 mm/min · 1 遍 · 气泵 开(M7)");
+  assert.equal(rows[1].paramsText, "功率 45% · 1600 mm/min · 1 遍 · 气泵 开");
+  assert.equal(rows[1].airCommand, "M7");
   assert.equal(rows[1].isCut, false);
 
   assert.equal(rows[2].label, "切割");
   assert.equal(rows[2].craftLabel, "轮廓切割");
-  assert.equal(rows[2].paramsText, "功率 85% · 360 mm/min · 2 遍 · 气泵 开(M8)");
+  assert.equal(rows[2].paramsText, "功率 85% · 360 mm/min · 2 遍 · 气泵 开");
+  assert.equal(rows[2].airCommand, "M8");
   assert.equal(rows[2].isCut, true);
 });
 
@@ -276,15 +278,15 @@ test("作业坞与数字孪生逐层进度：跟踪当前第几层、刻法与�
   );
   assert.equal(
     resolveActiveLayerAtPreparedLine(SAMPLE_LAYERS, 49).progressText,
-    "第 2 / 3 层 · 矢量雕刻（矢量填充）· 气泵 开(M7)",
+    "第 2 / 3 层 · 矢量雕刻（矢量填充）· 气泵 开",
   );
   assert.equal(
     resolveActiveLayerAtPreparedLine(SAMPLE_LAYERS, 73).progressText,
-    "第 3 / 3 层 · 切割（轮廓切割）· 气泵 开(M8)",
+    "第 3 / 3 层 · 切割（轮廓切割）· 气泵 开",
   );
   assert.equal(
     resolveActiveLayerAtPreparedLine(SAMPLE_LAYERS, 100).progressText,
-    "第 3 / 3 层 · 切割（轮廓切割）· 气泵 开(M8)",
+    "第 3 / 3 层 · 切割（轮廓切割）· 气泵 开",
   );
 
   const views = jobsView(
@@ -310,7 +312,7 @@ test("作业坞与数字孪生逐层进度：跟踪当前第几层、刻法与�
   );
   const runningView = views.find((v) => v.jobId === "wf-lay-1");
   const unknownView = views.find((v) => v.jobId === "wf-lay-unk");
-  assert.equal(runningView.layerText, "第 3 / 3 层 · 切割（轮廓切割）· 气泵 开(M8)");
+  assert.equal(runningView.layerText, "第 3 / 3 层 · 切割（轮廓切割）· 气泵 开");
   assert.equal(unknownView.layerText, "", "未知态不猜测当前执行到哪一层");
 
   // 2. 数字孪生 G-code 解析：追踪 ; LAYER 注释与 M7/M8/M9 实时模态
@@ -419,8 +421,8 @@ test("SSR 组件核验：PreviewImage 图例开关、SendConfirmDialog 逐层及
     assert.ok(confirmHtml.indexOf("1. 图片雕刻") < confirmHtml.indexOf("2. 线条雕刻") && confirmHtml.indexOf("2. 线条雕刻") < confirmHtml.indexOf("3. 切割"), "按先刻后切的顺序");
     assert.match(confirmHtml, /data-layer-kind="cut"[^>]*class="[^"]*is-cut|class="[^"]*is-cut[^"]*"[^>]*data-layer-kind="cut"/);
     assert.match(confirmHtml, /会切穿/);
-    assert.match(confirmHtml, /吹气 开\(M8\)/);
-    assert.match(confirmHtml, /吹气 开\(M7\)/);
+    assert.match(confirmHtml, /吹气 开/);
+    assert.doesNotMatch(confirmHtml, /开\(M[78]\)/);
     assert.match(confirmHtml, /吹气 关/);
     assert.match(confirmHtml, /文件含气泵指令 M8，固件未报告气泵/);
     assert.doesNotMatch(confirmHtml, /功率和速度<|undefined|未知/, "分层时不显示单层的功率和速度，也不出现空值");

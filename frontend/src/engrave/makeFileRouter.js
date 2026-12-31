@@ -12,6 +12,8 @@ import { beginOwnedUpload } from "../shared/engrave/workbenchParams.js";
 
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 export const SUPPORTED_DROP_FORMATS_TEXT = "照片（PNG、JPG 等）、SVG、DXF 和 G 码（.gcode、.nc）";
+export const MAKE_IMAGE_ACCEPT = "image/png,image/jpeg,image/bmp,image/gif,image/webp,image/svg+xml,.png,.jpg,.jpeg,.bmp,.gif,.webp,.svg";
+export const MAKE_FILE_ACCEPT = ".svg,.dxf,.gcode,.nc,image/svg+xml";
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|bmp|gif|webp)$/i;
 const GCODE_EXT_RE = /\.(gcode|nc)$/i;
@@ -29,6 +31,26 @@ export function classifyMakeFile(file) {
   const mime = String(file.type || "").toLowerCase();
   if (mime.startsWith("image/") && mime !== "image/svg+xml") return "image";
   return "unsupported";
+}
+
+/**
+ * 首页点击「刻张照片」或「打开文件」直选文件后的纯分流决策：
+ * - 复用 classifyMakeFile 与 MAX_UPLOAD_BYTES，不另写后缀判断；
+ * - 照片（image 入口）与 G 码（file 入口）在大小合规时返回 `open_make`（带 `incomingFile` 打开弹层预览，绝不自动开刻）；
+ * - SVG / DXF / 跨入口类型 / 超大 / 不支持格式返回 `route_direct`，直接交 `routeMakeFile` 本地清洗转画板或沿用现有提示，不闪空弹层。
+ */
+export function decideHomeMakePick(file, mode = "file") {
+  const normalizedMode = mode === "image" ? "image" : "file";
+  if (!file) return { action: "ignore", kind: "none", mode: normalizedMode };
+  const kind = classifyMakeFile(file);
+  const overLimit = Number(file.size || 0) > MAX_UPLOAD_BYTES;
+  if (normalizedMode === "image" && kind === "image" && !overLimit) {
+    return { action: "open_make", kind, mode: "image", file };
+  }
+  if (normalizedMode === "file" && kind === "gcode" && !overLimit) {
+    return { action: "open_make", kind, mode: "file", file };
+  }
+  return { action: "route_direct", kind, mode: normalizedMode, file };
 }
 
 /**

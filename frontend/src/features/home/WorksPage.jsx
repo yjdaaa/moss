@@ -34,11 +34,30 @@ function renderHighlight(text, query) {
  * - 按需拉取到接口上限 200 条（不影响首页首屏速度），达到上限时明确提示“只搜最近 200 件”；
  * - 名字/材料关键词搜索与 4 个分类叠加，匹配字高亮；点一件只回填到工作台预览，绝不直接重发。
  */
-export function WorksPage({ homeData, onOpenMake, onNavigate, onBack }) {
+const VALID_FILTERS = new Set(FILTER_OPTIONS.map((opt) => opt.value));
+
+function buildWorksUrl(filter, query) {
+  const qs = new URLSearchParams({ p: "works" });
+  if (filter && filter !== "all" && VALID_FILTERS.has(filter)) qs.set("tab", filter);
+  const trimmed = String(query || "").trim();
+  if (trimmed) qs.set("q", trimmed);
+  return `/?${qs.toString()}`;
+}
+
+export function WorksPage({ homeData, initialTab = "all", initialQuery = "", onOpenMake, onNavigate, onBack }) {
   const phone = usePhoneLayout();
-  const [filter, setFilter] = useState("all");
-  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState(() => (VALID_FILTERS.has(initialTab) ? initialTab : "all"));
+  const [query, setQuery] = useState(() => String(initialQuery || ""));
   const inputRef = useRef(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const nextUrl = buildWorksUrl(filter, query);
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (currentUrl !== nextUrl) {
+      window.history.replaceState(window.history.state, "", nextUrl);
+    }
+  }, [filter, query]);
 
   const fullWorks = useRecentWorks({
     limit: RECENT_WORKFLOWS_MAX_LIMIT,
@@ -84,6 +103,7 @@ export function WorksPage({ homeData, onOpenMake, onNavigate, onBack }) {
   const showError = (fullWorks.status === "error" && rawList.length === 0) || (homeData.error && rawList.length === 0);
   const errorText = fullWorks.error || homeData.error;
   const isInitialLoading = (fullWorks.loading || homeData.loading) && allCards.length === 0;
+  const showTools = !showError && !isInitialLoading && allCards.length > 0;
 
   return (
     <div className="m-page" data-page="works">
@@ -97,58 +117,59 @@ export function WorksPage({ homeData, onOpenMake, onNavigate, onBack }) {
         ) : null}
         <h1 className="m-page-h1">全部作品</h1>
 
-        <div className="m-works-tools">
-          <div className="m-works-search">
-            <Search className="m-works-search-ic" aria-hidden="true" />
-            <input
-              ref={inputRef}
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.isComposing || e.keyCode === 229) return;
-                if (e.key === "Escape" && query) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setQuery("");
-                }
-              }}
-              placeholder="搜名字或材料，比如 杯垫、胡桃木"
-              aria-label="搜作品"
-              data-testid="works-search-input"
-            />
-            {query ? (
-              <button
-                type="button"
-                className="m-works-search-clear"
-                aria-label="清空搜索"
-                data-testid="works-search-clear"
-                onClick={clearSearch}
-              >
-                <CircleX aria-hidden="true" />
-              </button>
-            ) : null}
-          </div>
+        {showTools ? (
+          <div className="m-works-tools">
+            <div className="m-works-search">
+              <Search className="m-works-search-ic" aria-hidden="true" />
+              <input
+                ref={inputRef}
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Escape" && query) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setQuery("");
+                  }
+                }}
+                placeholder="搜名字或材料，比如 杯垫、胡桃木"
+                aria-label="搜作品"
+                data-testid="works-search-input"
+              />
+              {query ? (
+                <button
+                  type="button"
+                  className="m-works-search-clear"
+                  aria-label="清空搜索"
+                  data-testid="works-search-clear"
+                  onClick={clearSearch}
+                >
+                  <CircleX aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
 
-          <div className="m-works-filter">
-            <Segmented
-              size="sm"
-              label="筛选作品"
-              value={filter}
-              onChange={setFilter}
-              options={FILTER_OPTIONS}
-            />
-          </div>
+            <div className="m-works-filter">
+              <Segmented
+                label="筛选作品"
+                value={filter}
+                onChange={setFilter}
+                options={FILTER_OPTIONS}
+              />
+            </div>
 
-          <div className="m-works-count" data-testid="works-count" role="status" aria-live="polite">
-            <span className="m-num">{shownCards.length} 件</span>
-            {fullWorks.reachedLimit ? (
-              <span className="m-works-limit" data-testid="works-limit-note">
-                只搜最近 {RECENT_WORKFLOWS_MAX_LIMIT} 件
-              </span>
-            ) : null}
+            <div className="m-works-count" data-testid="works-count" role="status" aria-live="polite">
+              <span className="m-num">{shownCards.length} 件</span>
+              {fullWorks.reachedLimit ? (
+                <span className="m-works-limit" data-testid="works-limit-note">
+                  只搜最近 {RECENT_WORKFLOWS_MAX_LIMIT} 件
+                </span>
+              ) : null}
+            </div>
           </div>
-        </div>
+        ) : null}
 
         {showError ? (
           <Warn

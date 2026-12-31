@@ -106,19 +106,19 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
     const renderMake = await makeRenderer(server);
     const readOnly = renderMake("text", { engraveRouteReadOnly: true }, true);
     assert.match(readOnly, /手机只读，请在电脑上修改/);
-    assert.match(readOnly, /disabled=""[^>]*><span>矢量<\/span>/);
-    assert.match(readOnly, /disabled=""[^>]*><span>转图片<\/span>/);
+    assert.match(readOnly, /disabled=""[^>]*><span>沿线条走<\/span>/);
+    assert.match(readOnly, /disabled=""[^>]*><span>转成图片<\/span>/);
     const vectorMore = renderMake("text", {}, true);
     assert.match(vectorMore, /线条画法/);
-    assert.match(vectorMore, /矢量更细更准，与画板和小智共用/);
-    assert.match(vectorMore, /aria-checked="true"[^>]*><span>矢量<\/span>/);
-    assert.match(vectorMore, /aria-checked="false"[^>]*><span>转图片<\/span>/);
+    assert.match(vectorMore, /沿线条走更细更准，与画板和小智共用/);
+    assert.match(vectorMore, /aria-checked="true"[^>]*><span>沿线条走<\/span>/);
+    assert.match(vectorMore, /aria-checked="false"[^>]*><span>转成图片<\/span>/);
     assert.match(vectorMore, /纯文字整件切穿/);
     assert.match(vectorMore, /排线填充/);
     const asImage = { engraveRoute: "image", textStyleEffective: "fill", textUsesFill: true };
     const imageText = renderMake("text", asImage);
     assert.match(imageText, /转图片路线固定为实心扫描/);
-    assert.match(imageText, /disabled=""[^>]*><span>描边/);
+    assert.match(imageText, /disabled=""[^>]*><span>只描边/);
     assert.doesNotMatch(imageText, /精细程度/);
     const scan = renderMake("text", asImage, true);
     assert.match(scan, /aria-label="排线填充"[^>]*disabled/);
@@ -181,13 +181,13 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
       const group = new RegExp(`id="${id}"[^>]*>([\\s\\S]*?)</div>`).exec(html)?.[1] || "";
       return (group.match(/<button[\s\S]*?<\/button>/g) || []).map((b) => (/aria-checked="true"/.test(b) ? "*" : "") + b.replace(/<[^>]+>/g, ""));
     };
-    assert.deepEqual(chosen(drawVector, "draw-vector-style"), ["*只描边", "涂满", "切下来"]);
+    assert.deepEqual(chosen(drawVector, "draw-vector-style"), ["*只描边", "填满", "切下来"]);
     assert.deepEqual(chosen(drawVector, "draw-engrave-route"), ["*沿线条走", "转成图片"]);
     assert.match(drawVector, /写字和小智也会跟着改/, "写明这个开关会影响别处");
     assert.doesNotMatch(drawVector, /按画布颜色/);
     assert.doesNotMatch(drawVector, /draw-fill-grouping/);
     const drawVectorCut = card({ vector_style: "cut" }, "vector", "vector");
-    assert.deepEqual(chosen(drawVectorCut, "draw-vector-style"), ["只描边", "涂满", "*切下来"]);
+    assert.deepEqual(chosen(drawVectorCut, "draw-vector-style"), ["只描边", "填满", "*切下来"]);
     assert.match(drawVectorCut, /id="draw-cut-kerf"/, "切割时显示切缝、桥位等切割设置");
     assert.doesNotMatch(drawVectorCut, /draw-fill-preset|draw-fill-grouping/, "切割不显示填充设置");
     assert.doesNotMatch(drawRasterNoCut(), /切下来/, "转图片时没有切割");
@@ -204,7 +204,7 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
     const drawRaster = card({ image_mode: "jarvis", line_interval_scale: "0.8" }, "raster", "image");
     assert.match(drawRaster, /id="draw-image-strategy"/);
     assert.doesNotMatch(drawRaster, /draw-vector-style/);
-    assert.deepEqual(chosen(drawRaster, "draw-image-strategy"), ["只描边", "*涂满"], "转图片方式里没有矢量");
+    assert.deepEqual(chosen(drawRaster, "draw-image-strategy"), ["只描边", "*填满"], "转图片方式里没有矢量");
     // 转图片填充时显示扫描设置（双向、偏移、过扫描）与行间距倍数，不显示矢量的分组 / 角度
     assert.match(drawRaster, /id="draw-scan-fill-offset"/);
     assert.match(drawRaster, /id="draw-image-interval-scale"/);
@@ -221,7 +221,7 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
     assert.doesNotMatch(drawRaster, /draw-fill-preset/);
 
     const drawOutline = card({ image_strategy: "outline" }, "outline", "image");
-    assert.deepEqual(chosen(drawOutline, "draw-image-strategy"), ["*只描边", "涂满"]);
+    assert.deepEqual(chosen(drawOutline, "draw-image-strategy"), ["*只描边", "填满"]);
     assert.doesNotMatch(drawOutline, /draw-scan-fill-offset/, "描深色边缘不扫描");
     assert.match(drawOutline, /轮廓平滑度/);
     assert.doesNotMatch(drawOutline, /draw-image-mode|draw-image-preset/);

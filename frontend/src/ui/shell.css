@@ -176,6 +176,11 @@ html[data-theme="dark"]:not(.is-phone) .m-ftab {
   transition: background var(--m-dur-fast), color var(--m-dur-fast);
 }
 
+html[data-theme="dark"]:not(.is-phone) .m-top-search {
+  height: 32px;
+  border-radius: var(--m-r-in);
+}
+
 .m-top-search svg {
   width: 16px;
   height: 16px;
@@ -335,7 +340,7 @@ html.is-phone-landscape .m-phone-status {
   overflow-y: auto;
   overflow-anchor: none;
   scroll-padding-top: 12px;
-  scroll-padding-bottom: 24px;
+  scroll-padding-bottom: calc(24px + var(--m-voice-dock-safe-bottom, 0px));
 }
 
 .m-main:focus,
@@ -351,7 +356,7 @@ html.is-phone-landscape .m-phone-status {
 
 .m-page {
   width: 100%;
-  padding: var(--m-page-pt) var(--m-page-px) var(--m-page-pb);
+  padding: var(--m-page-pt) var(--m-page-px) calc(var(--m-page-pb) + var(--m-voice-dock-safe-bottom, 0px));
 }
 
 .m-page-in {
@@ -402,7 +407,7 @@ html[data-theme="dark"]:not(.is-phone) .m-page-h1 {
 }
 
 html.is-phone .m-page {
-  padding: var(--m-page-pt) max(var(--m-page-px), env(safe-area-inset-right, 0px)) var(--m-page-pb) max(var(--m-page-px), env(safe-area-inset-left, 0px));
+  padding: var(--m-page-pt) max(var(--m-page-px), env(safe-area-inset-right, 0px)) calc(var(--m-page-pb) + var(--m-voice-dock-safe-bottom, 0px)) max(var(--m-page-px), env(safe-area-inset-left, 0px));
 }
 
 html.is-phone .m-page-h1 {

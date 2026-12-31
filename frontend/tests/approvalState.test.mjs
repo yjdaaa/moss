@@ -77,7 +77,8 @@ test("workflow details are read from the record without inventing values", () =>
   });
   assert.equal(details.content, "文字“你好”");
   assert.equal(details.material, "椴木板 · 3 mm");
-  assert.equal(details.power, "300/1000（30%）");
+  assert.equal(details.power, "30%");
+  assert.equal(details.powerRaw, "300/1000");
   assert.equal(details.powerPercent, 30);
   assert.equal(details.feed, "1500 mm/min");
   assert.equal(details.passes, "1 遍");

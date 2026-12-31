@@ -45,10 +45,27 @@ html:not(.is-phone) [data-page="works"] .m-page-in.is-wide {
 .m-banner-body {
   flex: 1;
   min-width: 0;
+  grid-area: body;
+}
+
+.m-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--m-sp-2);
+  min-width: 0;
+}
+
+.m-banner-head-act {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .m-banner-title {
   display: block;
+  min-width: 0;
   font-size: var(--m-fs-17);
   font-weight: 600;
   letter-spacing: -0.015em;
@@ -76,12 +93,19 @@ html:not(.is-phone) [data-page="works"] .m-page-in.is-wide {
 }
 
 .m-banner-work {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  grid-template-areas:
+    "cover body"
+    "cover btns";
   align-items: center;
-  gap: 18px;
+  column-gap: 18px;
+  row-gap: var(--m-sp-3);
   border-radius: var(--m-r-big);
 }
 
 .m-banner-cover {
+  grid-area: cover;
   width: 84px;
   height: 84px;
   border-radius: var(--m-r-cover);
@@ -110,25 +134,15 @@ html:not(.is-phone) [data-page="works"] .m-page-in.is-wide {
 }
 
 .m-banner-btns {
+  grid-area: btns;
   display: flex;
   flex-wrap: wrap;
   gap: var(--m-sp-2);
-  margin-top: var(--m-sp-3);
-}
-
-.m-banner-close {
-  position: absolute;
-  right: 10px;
-  top: 10px;
-}
-
-.m-banner-more-row {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 8px;
+  margin-top: 0;
 }
 
 .m-banner-more-btn {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -138,6 +152,7 @@ html:not(.is-phone) [data-page="works"] .m-page-in.is-wide {
   color: var(--m-ink-2);
   font-size: var(--m-fs-12);
   font-weight: 500;
+  white-space: nowrap;
   transition: background var(--m-dur-fast), color var(--m-dur-fast);
 }
 
@@ -470,10 +485,10 @@ html:not(.is-phone) .m-covers.is-low .m-cover-art {
 .m-works-search {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 42px;
-  padding: 0 12px 0 14px;
-  border-radius: var(--m-r-ctl);
+  gap: 8px;
+  height: 36px;
+  padding: 0 10px 0 12px;
+  border-radius: var(--m-r-seg);
   background: var(--m-find-bg);
   color: var(--m-muted);
   flex: 0 1 360px;
@@ -544,6 +559,11 @@ html:not(.is-phone) .m-works-filter .m-seg {
   display: inline-flex;
 }
 
+html:not(.is-phone) .m-works-filter .m-seg-item {
+  flex: none;
+  padding: 0 13px;
+}
+
 .m-works-count {
   margin-left: auto;
   display: inline-flex;
@@ -601,6 +621,12 @@ html.is-phone .m-works-count {
   justify-content: space-between;
 }
 
+.m-recent-loading {
+  margin-top: 28px;
+  display: flex;
+  justify-content: center;
+}
+
 .m-recent-error {
   margin-top: 20px;
 }
@@ -621,9 +647,13 @@ html.is-phone .m-banner-act .m-btn {
 }
 
 html.is-phone .m-banner-work {
-  align-items: flex-start;
-  flex-wrap: nowrap;
-  gap: 14px;
+  grid-template-columns: 64px minmax(0, 1fr);
+  grid-template-areas:
+    "cover body"
+    "btns btns";
+  align-items: center;
+  column-gap: 14px;
+  row-gap: 12px;
 }
 
 html.is-phone .m-banner-cover {
@@ -631,15 +661,11 @@ html.is-phone .m-banner-cover {
   height: 64px;
 }
 
-html.is-phone .m-banner-work .m-banner-title {
-  padding-right: 36px;
-}
-
 html.is-phone .m-banner-btns {
   gap: 8px;
 }
 
-html.is-phone [data-banner-kind="done"] .m-banner-btns {
+html.is-handset [data-banner-kind="done"] .m-banner-btns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }

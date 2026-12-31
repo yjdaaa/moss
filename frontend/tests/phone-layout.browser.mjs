@@ -144,13 +144,14 @@ const drawScene = (vp) => scene(`画板 ${vp}`, { viewport: PHONES[vp] }, async 
     await page.locator("#draw-panel").waitFor();
     assert.equal(await page.locator("#draw-panel").getAttribute("data-panel"), tab);
     await page.waitForTimeout(300);
-    if (tab === "send" && width <= 760) {
-      await page.locator("#draw-send-connection").click();
-      await page.locator("#device-connection-modal").waitFor();
-      await page.locator("#device-conn-close").click();
-    }
     await page.locator("#draw-panel-close").click();
     await page.waitForTimeout(300);
+  }
+  if (width <= 760) {
+    await page.click("#draw-more");
+    await page.locator("#draw-dock-connection").click();
+    await page.locator("#device-connection-modal").waitFor();
+    await page.locator("#device-conn-close").click();
   }
   // 选了绘图工具后，入口与 Excalidraw 的编辑按钮互不遮挡
   await page.click("#draw-tool-shape");
@@ -325,7 +326,14 @@ const sendOverlayScene = (vp) => scene(`发送进度 ${vp}`, {
   },
 }, async ({ page, st, open }) => {
   await open("/");
-  await page.locator("#approval-site-check").check();
+  const siteCheck = page.locator("#approval-site-check");
+  await siteCheck.waitFor({ state: "visible" });
+  const checkBoxRect = await siteCheck.locator("xpath=ancestor::label[1]").boundingBox();
+  assert.ok(
+    checkBoxRect && checkBoxRect.y >= 0 && checkBoxRect.y + checkBoxRect.height <= PHONES[vp].height,
+    `${vp} 审批卡必选安全勾选框须首眼完整可见`,
+  );
+  await siteCheck.check();
   await page.locator("#approval-approve").click();
   await page.locator("#send-overlay").waitFor();
   await page.waitForTimeout(400);
