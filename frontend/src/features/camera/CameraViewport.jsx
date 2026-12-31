@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { Camera, Pause, Play, RefreshCw, Square, Wifi, X } from "lucide-react";
 import { Button, Empty, Pill } from "../../ui/index.js";
+import { requestVoiceGoto } from "../../shared/lib/voiceRoutePaths.js";
 
 function formatCaptureTime(seconds) {
   if (!seconds) return "—";
@@ -70,6 +71,7 @@ export function CameraViewport({
   zoomState,
   ZOOM_MIN,
   hasExportableFrame,
+  compactEmpty = false,
   isPanning,
   handleViewportPointerDown,
   handleViewportPointerMove,
@@ -79,14 +81,15 @@ export function CameraViewport({
   usb,
   imgTransform,
   isMjpegSource,
+  isXiaozhiSource,
   mjpeg,
   mjpegBusy,
   mjpegCanConnect,
-  mjpegDirty,
   mjpegCaps,
   xiaozhi,
   effectiveCanCapture,
   disabledHint,
+  onNavigate,
   setActionError,
   TONE_MAP,
   sourceBadge,
@@ -99,11 +102,16 @@ export function CameraViewport({
       : mjpegCaps.canWatchShare
         ? (mjpeg.isInterrupted ? "重新观看" : "观看分享")
         : (mjpeg.isInterrupted ? "重新连接" : "连接");
+  const showMjpegEmptyAction = Boolean(mjpegBusy || mjpegCanConnect);
+  const showXiaozhiOfficialEmpty = Boolean(isXiaozhiSource && xiaozhi.isOfficialMode);
+  const showXiaozhiStoppedEmpty = Boolean(
+    isXiaozhiSource && !xiaozhi.isOfficialMode && !xiaozhi.view.running && xiaozhi.builtinStatus,
+  );
 
   return (
     <div
       ref={viewportRef}
-      className={`m-camera-viewport${!hasExportableFrame ? " is-empty" : ""}${zoomState.scale > ZOOM_MIN && hasExportableFrame ? " is-zoomed" : ""}${isPanning ? " is-panning" : ""}`}
+      className={`m-camera-viewport${!hasExportableFrame ? " is-empty" : ""}${compactEmpty ? " is-compact" : ""}${zoomState.scale > ZOOM_MIN && hasExportableFrame ? " is-zoomed" : ""}${isPanning ? " is-panning" : ""}`}
       id="camera-viewport"
       onPointerDown={handleViewportPointerDown}
       onPointerMove={handleViewportPointerMove}
@@ -151,29 +159,26 @@ export function CameraViewport({
                   ? "插上 USB 摄像头，或用闲置手机当摄像头"
                   : usb.support.reason
               }
-              actions={(
+              actions={usb.support.supported ? (
                 <Button
                   size="sm"
                   variant={usb.isStarting ? "sec" : "pri"}
                   id="camera-usb-toggle-btn"
                   aria-pressed={usb.isStarting}
-                  disabled={!usb.support.supported}
                   icon={usb.isStarting ? <RefreshCw className="m-spinner-ic" aria-hidden="true" /> : null}
                   onClick={() => {
                     if (usb.isStarting) usb.stop();
                     else void usb.start();
                   }}
                   title={
-                    !usb.support.supported
-                      ? usb.support.reason
-                      : usb.isStarting
-                        ? "取消正在打开的摄像头预览"
-                        : "打开本机 USB 摄像头实时预览"
+                    usb.isStarting
+                      ? "取消正在打开的摄像头预览"
+                      : "打开本机 USB 摄像头实时预览"
                   }
                 >
                   {usb.isStarting ? "取消打开" : "打开摄像头"}
                 </Button>
-              )}
+              ) : null}
             />
           ) : null}
           {usb.isLive ? (
@@ -235,13 +240,12 @@ export function CameraViewport({
                   ? "需电脑端主动开启分享且正在播放，离开页面立即断开。"
                   : "全部流量由 MOSS 本机代理并校验帧格式，切页或收进托盘后自动断开。"
               }
-              actions={(
+              actions={showMjpegEmptyAction ? (
                 <Button
                   size="sm"
                   variant={mjpegBusy ? "sec" : "pri"}
                   id="camera-mjpeg-toggle-btn"
                   aria-pressed={mjpegBusy}
-                  disabled={!mjpegBusy && !mjpegCanConnect}
                   icon={
                     mjpeg.isConnecting
                       ? <RefreshCw className="m-spinner-ic" aria-hidden="true" />
@@ -256,16 +260,14 @@ export function CameraViewport({
                   title={
                     mjpeg.isConnecting
                       ? "取消正在建立的网络摄像头连接"
-                      : !mjpegCanConnect
-                        ? (mjpegDirty ? "地址或凭据有未保存改动，请先保存摄像头设置" : "请先在下方填写并保存网络摄像头地址")
-                        : mjpegCaps.canWatchShare
-                          ? "观看电脑端当前分享的网络摄像头画面"
-                          : "连接已保存的网络摄像头"
+                      : mjpegCaps.canWatchShare
+                        ? "观看电脑端当前分享的网络摄像头画面"
+                        : "连接已保存的网络摄像头"
                   }
                 >
                   {mjpegActionLabel}
                 </Button>
-              )}
+              ) : null}
             />
           ) : null}
           {mjpeg.isStreaming && mjpeg.hasFrame ? (
@@ -304,6 +306,48 @@ export function CameraViewport({
                 transform={imgTransform}
               />
             </div>
+          ) : showXiaozhiOfficialEmpty ? (
+            <div id="camera-official-banner">
+              <Empty
+                id="camera-placeholder"
+                icon={<Camera />}
+                title="当前是官方小智模式"
+                detail="当前运行方式是「官方小智」，无法查看小智抓拍画面；切到「MOSS 内置服务」后可用，本机 USB 摄像头不受影响。"
+                actions={onNavigate ? (
+                  <Button
+                    size="sm"
+                    variant="pri"
+                    id="camera-switch-builtin-btn"
+                    onClick={() => requestVoiceGoto({ tab: "service" })}
+                  >
+                    前往切换
+                  </Button>
+                ) : null}
+              />
+            </div>
+          ) : showXiaozhiStoppedEmpty ? (
+            <div id="camera-stopped-banner">
+              <Empty
+                id="camera-placeholder"
+                icon={<Camera />}
+                title="内置语音服务未启动"
+                detail="内置语音服务没有运行，小智设备连不上本机，所以看不到画面。"
+                actions={(
+                  <Button
+                    size="sm"
+                    variant="pri"
+                    id="camera-start-builtin-btn"
+                    busy={xiaozhi.startingServer}
+                    onClick={() => {
+                      setActionError("");
+                      void xiaozhi.startBuiltin();
+                    }}
+                  >
+                    启动内置语音服务
+                  </Button>
+                )}
+              />
+            </div>
           ) : (
             <Empty
               id="camera-placeholder"
@@ -320,13 +364,12 @@ export function CameraViewport({
                   ? "画面只在局域网传回本机，不耗模型额度。对小智说「拍一下看看」时照片也会显示在这里。"
                   : disabledHint || "请先连接带摄像头的小智设备（如立创实战派 ESP32-S3）。"
               }
-              actions={(
+              actions={xiaozhi.isWaitingFrame || effectiveCanCapture ? (
                 <>
                   <Button
                     size="sm"
                     variant={xiaozhi.isWaitingFrame ? "sec" : "pri"}
                     id="camera-capture-btn"
-                    disabled={!xiaozhi.isWaitingFrame && !effectiveCanCapture}
                     icon={xiaozhi.isWaitingFrame ? <X aria-hidden="true" /> : <Camera aria-hidden="true" />}
                     onClick={() => {
                       setActionError("");
@@ -336,34 +379,29 @@ export function CameraViewport({
                     title={
                       xiaozhi.isWaitingFrame
                         ? "取消当前等待中的抓拍请求并清除未完成票据"
-                        : !effectiveCanCapture
-                          ? disabledHint || "请先选择在线且支持拍照的小智设备"
-                          : "让小智拍一张当前画面"
+                        : "让小智拍一张当前画面"
                     }
                   >
                     {xiaozhi.isWaitingFrame ? "取消等待" : "抓拍"}
                   </Button>
-                  <Button
-                    size="sm"
-                    variant={xiaozhi.autoRefresh ? "pri" : "sec"}
-                    id="camera-auto-toggle"
-                    aria-pressed={xiaozhi.autoRefresh}
-                    disabled={!effectiveCanCapture && !xiaozhi.autoRefresh}
-                    icon={xiaozhi.autoRefresh ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
-                    onClick={() => {
-                      if (!xiaozhi.autoRefresh) setActionError("");
-                      xiaozhi.toggleAuto();
-                    }}
-                    title={
-                      !effectiveCanCapture && !xiaozhi.autoRefresh
-                        ? disabledHint || "请先选择在线且支持拍照的小智设备"
-                        : "上一张传回后自动续拍；你和小智说话时会自动暂停"
-                    }
-                  >
-                    {xiaozhi.autoRefresh ? "停止连续刷新" : "连续刷新"}
-                  </Button>
+                  {effectiveCanCapture || xiaozhi.autoRefresh ? (
+                    <Button
+                      size="sm"
+                      variant={xiaozhi.autoRefresh ? "pri" : "sec"}
+                      id="camera-auto-toggle"
+                      aria-pressed={xiaozhi.autoRefresh}
+                      icon={xiaozhi.autoRefresh ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
+                      onClick={() => {
+                        if (!xiaozhi.autoRefresh) setActionError("");
+                        xiaozhi.toggleAuto();
+                      }}
+                      title="上一张传回后自动续拍；你和小智说话时会自动暂停"
+                    >
+                      {xiaozhi.autoRefresh ? "停止连续刷新" : "连续刷新"}
+                    </Button>
+                  ) : null}
                 </>
-              )}
+              ) : null}
             />
           )}
           {(xiaozhi.frame || xiaozhi.autoRefresh) ? (

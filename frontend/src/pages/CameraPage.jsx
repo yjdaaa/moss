@@ -526,6 +526,18 @@ export function CameraPage({
             ? { label: "连接异常", tone: TONE_MAP.bad }
             : { label: "未连接", tone: TONE_MAP.off };
 
+  const mjpegNeedsSetup = Boolean(
+    isMjpegSource
+    && !hasExportableFrame
+    && !mjpegCaps.canWatchShare
+    && !mjpeg.settings?.configured
+    && !mjpegBusy,
+  );
+  const showVoiceCameraGroup = Boolean(
+    voiceAccess
+    && (isUsbSource || isMjpegSource || voiceUsbBound(voiceAccess.cameras) || voiceAccess.cameras.lan_enabled),
+  );
+
   const sourceTabsProps = {
     embedded,
     showSourceTabs,
@@ -544,7 +556,6 @@ export function CameraPage({
     mjpegStatusPill,
     networkForm,
     mjpeg,
-    voiceAccess,
     onNavigate,
     xiaozhi,
     setActionError,
@@ -562,12 +573,16 @@ export function CameraPage({
             <h1 className="m-page-h1">摄像头</h1>
           </>
         ) : null}
-        <section className={`m-camera-stage${hasExportableFrame ? " is-live" : " is-empty"}`} aria-label="摄像头画面">
+        <section
+          className={`m-camera-stage${hasExportableFrame ? " is-live" : " is-empty"}${mjpegNeedsSetup ? " is-compact-empty" : ""}`}
+          aria-label="摄像头画面"
+        >
           <CameraViewport
             viewportRef={viewportRef}
             zoomState={zoomState}
             ZOOM_MIN={ZOOM_MIN}
             hasExportableFrame={hasExportableFrame}
+            compactEmpty={mjpegNeedsSetup}
             isPanning={isPanning}
             handleViewportPointerDown={handleViewportPointerDown}
             handleViewportPointerMove={handleViewportPointerMove}
@@ -577,14 +592,15 @@ export function CameraPage({
             usb={usb}
             imgTransform={imgTransform}
             isMjpegSource={isMjpegSource}
+            isXiaozhiSource={isXiaozhiSource}
             mjpeg={mjpeg}
             mjpegBusy={mjpegBusy}
             mjpegCanConnect={mjpegCanConnect}
-            mjpegDirty={mjpegDirty}
             mjpegCaps={mjpegCaps}
             xiaozhi={xiaozhi}
             effectiveCanCapture={effectiveCanCapture}
             disabledHint={disabledHint}
+            onNavigate={onNavigate}
             setActionError={setActionError}
             TONE_MAP={TONE_MAP}
             sourceBadge={sourceBadge}
@@ -633,7 +649,7 @@ export function CameraPage({
           disabledHint={disabledHint}
           handleDismissError={handleDismissError}
         />
-        {embedded && showSourceTabs ? (
+        {showSourceTabs ? (
           <CameraSources {...sourceTabsProps} part="tabs" />
         ) : null}
         <Group
@@ -642,13 +658,31 @@ export function CameraPage({
             ? (usb.support.supported ? "记住上次选择，清晰度以镜头支持为准。切页或收进托盘就停。" : usb.support.reason)
             : null}
         >
-          <CameraSources {...sourceTabsProps} part={embedded && showSourceTabs ? "panel" : "all"} />
+          <CameraSources {...sourceTabsProps} part="panel" />
+        </Group>
+        <Group label="画面方向">
           <Row title="左右翻过来" trailing={<Switch id="camera-mirror-btn" label="水平镜像" checked={viewPrefs.mirror} onChange={() => updateViewPref("mirror")} />} />
           <Row title="上下颠倒" subtitle="摄像头倒着装时，旋转 180°" trailing={<Switch id="camera-flip-btn" label="旋转 180°" checked={viewPrefs.flip180} onChange={() => updateViewPref("flip180")} />} />
         </Group>
-        {voiceAccess && (isUsbSource || voiceUsbBound(voiceAccess.cameras) || voiceAccess.cameras.lan_enabled) ? (
-          <Group label="让小智看" note={!isXiaozhiSource ? "电脑内置摄像头不会给小智用。" : null}>
-            {isUsbSource ? <VoiceCameraSwitch source="usb" access={voiceAccess} usbWatch={voiceUsb} usbLabel={usbVoiceLabel} onNavigate={onNavigate} /> : null}
+        {showVoiceCameraGroup ? (
+          <Group label="让小智看" note={isUsbSource ? "电脑内置摄像头不会给小智用。" : null}>
+            {isUsbSource ? (
+              <VoiceCameraSwitch
+                source="usb"
+                access={voiceAccess}
+                usbWatch={voiceUsb}
+                usbLabel={usbVoiceLabel}
+                onNavigate={onNavigate}
+              />
+            ) : null}
+            {isMjpegSource ? (
+              <VoiceCameraSwitch
+                source="lan"
+                access={voiceAccess}
+                lanConfigured={Boolean(mjpeg.settings?.configured)}
+                onNavigate={onNavigate}
+              />
+            ) : null}
             <VoiceCameraPreferences access={voiceAccess} />
           </Group>
         ) : null}

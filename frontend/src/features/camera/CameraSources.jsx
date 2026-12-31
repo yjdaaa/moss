@@ -24,7 +24,6 @@ export function CameraSources({
   mjpegStatusPill,
   networkForm,
   mjpeg,
-  voiceAccess,
   onNavigate,
   xiaozhi,
   setActionError,
@@ -44,86 +43,86 @@ export function CameraSources({
 
   if (part === "tabs") {
     if (!showSourceTabs) return null;
-    return (
-      <div
-        className="m-split-cards m-camera-source-cards"
-        id="camera-source-tabs"
-        data-count={availableSources.length}
-        role="tablist"
-        aria-label="视频源"
-      >
-        {availableSources.map((srcKey) => {
-          const meta = SOURCE_TAB_META[srcKey];
-          const Icon = meta.Icon;
-          const activeTab = effectiveSource === srcKey;
-          return (
-            <button
-              key={srcKey}
-              type="button"
-              role="tab"
-              id={meta.id}
-              aria-selected={activeTab}
-              aria-controls={meta.panelId}
-              tabIndex={activeTab ? 0 : -1}
-              className={`m-split-card-btn${activeTab ? " is-active" : ""}`}
-              onClick={() => handleSelectSource(srcKey)}
-              onKeyDown={(e) => handleSourceTabKeyDown(e, srcKey)}
-            >
-              <span className="m-split-card-ic" aria-hidden="true">
-                <Icon />
-              </span>
-              <b className="m-split-card-title">{meta.label}</b>
-              <span
-                className="m-split-card-sub"
-                id={srcKey === CAMERA_SOURCE_MJPEG ? "camera-mjpeg-status-pill" : undefined}
+    if (embedded) {
+      return (
+        <div
+          className="m-split-cards m-camera-source-cards"
+          id="camera-source-tabs"
+          data-count={availableSources.length}
+          role="tablist"
+          aria-label="视频源"
+        >
+          {availableSources.map((srcKey) => {
+            const meta = SOURCE_TAB_META[srcKey];
+            const Icon = meta.Icon;
+            const activeTab = effectiveSource === srcKey;
+            return (
+              <button
+                key={srcKey}
+                type="button"
+                role="tab"
+                id={meta.id}
+                aria-selected={activeTab}
+                aria-controls={meta.panelId}
+                tabIndex={activeTab ? 0 : -1}
+                className={`m-split-card-btn${activeTab ? " is-active" : ""}`}
+                onClick={() => handleSelectSource(srcKey)}
+                onKeyDown={(e) => handleSourceTabKeyDown(e, srcKey)}
               >
-                {sourceSubtitle(srcKey)}
-              </span>
-            </button>
-          );
-        })}
+                <span className="m-split-card-ic" aria-hidden="true">
+                  <Icon />
+                </span>
+                <b className="m-split-card-title">{meta.label}</b>
+                <span
+                  className="m-split-card-sub"
+                  id={srcKey === CAMERA_SOURCE_MJPEG ? "camera-mjpeg-status-pill" : undefined}
+                >
+                  {sourceSubtitle(srcKey)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      );
+    }
+    return (
+      <div className="m-camera-tabs-bar">
+        <div
+          className="m-camera-tabs"
+          id="camera-source-tabs"
+          data-count={availableSources.length}
+          role="tablist"
+          aria-label="视频源"
+        >
+          {availableSources.map((srcKey) => {
+            const meta = SOURCE_TAB_META[srcKey];
+            const Icon = meta.Icon;
+            const activeTab = effectiveSource === srcKey;
+            return (
+              <button
+                key={srcKey}
+                type="button"
+                role="tab"
+                id={meta.id}
+                aria-selected={activeTab}
+                aria-controls={meta.panelId}
+                tabIndex={activeTab ? 0 : -1}
+                className={`m-camera-tab${activeTab ? " is-active" : ""}`}
+                onClick={() => handleSelectSource(srcKey)}
+                onKeyDown={(e) => handleSourceTabKeyDown(e, srcKey)}
+              >
+                <Icon aria-hidden="true" />
+                <span>{meta.label}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
     );
   }
 
-  const renderInlineTabs = part !== "panel" && !embedded && showSourceTabs;
-
   return (
     <>
-      {renderInlineTabs ? (
-        <div className="m-camera-tabs-wrap">
-          <div
-            className="m-camera-tabs"
-            id="camera-source-tabs"
-            data-count={availableSources.length}
-            role="tablist"
-            aria-label="视频源"
-          >
-            {availableSources.map((srcKey) => {
-              const meta = SOURCE_TAB_META[srcKey];
-              const Icon = meta.Icon;
-              const activeTab = effectiveSource === srcKey;
-              return (
-                <button
-                  key={srcKey}
-                  type="button"
-                  role="tab"
-                  id={meta.id}
-                  aria-selected={activeTab}
-                  aria-controls={meta.panelId}
-                  tabIndex={activeTab ? 0 : -1}
-                  className={`m-camera-tab${activeTab ? " is-active" : ""}`}
-                  onClick={() => handleSelectSource(srcKey)}
-                  onKeyDown={(e) => handleSourceTabKeyDown(e, srcKey)}
-                >
-                  <Icon aria-hidden="true" />
-                  <span>{meta.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      ) : null}
 
       {isUsbSource ? (
         <div
@@ -235,8 +234,6 @@ export function CameraSources({
           mjpegStatusPill={mjpegStatusPill}
           {...networkForm}
           mjpeg={mjpeg}
-          voiceAccess={voiceAccess}
-          onNavigate={onNavigate}
         />
       ) : (
         <div

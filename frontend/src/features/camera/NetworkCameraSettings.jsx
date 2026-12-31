@@ -2,7 +2,6 @@ import React from "react";
 import { Lock } from "lucide-react";
 import { Button, CardBlock, Check, Chip, Disclosure, Field, Pill, Row } from "../../ui/index.js";
 import { MJPEG_QUICK_PRESETS } from "./cameraState.js";
-import { VoiceCameraSwitch } from "./VoiceCameraAccess.jsx";
 
 export function NetworkCameraSettings({
   embedded = false,
@@ -32,14 +31,15 @@ export function NetworkCameraSettings({
   mjpegCorruptUnresolved,
   mjpegDirty,
   mjpegBusy,
+  mjpegCanConnect,
   handleSaveAndConnectMjpeg,
   handleForgetMjpegSettings,
-  voiceAccess,
-  onNavigate,
 }) {
   const showInlineStatusRow = (!embedded || !showSourceTabs) && (
     mjpeg.isConnecting || mjpeg.isReconnecting || mjpeg.isInterrupted || mjpeg.status === "error"
   );
+  const saveConnectPrimary = Boolean(mjpegDirty && !mjpegCorruptUnresolved && trimmedMjpegUrl && !mjpegBusy);
+  const saveBtnPrimary = !mjpegCanConnect && !saveConnectPrimary;
 
   return (
     <div
@@ -233,20 +233,10 @@ export function NetworkCameraSettings({
               ) : null}
 
               <div className="m-camera-actions">
-                <Button
-                  type="submit"
-                  size="sm"
-                  variant="pri"
-                  id="camera-mjpeg-save-btn"
-                  busy={mjpeg.savingSettings}
-                  disabled={!trimmedMjpegUrl || mjpegCorruptUnresolved}
-                >
-                  保存摄像头设置
-                </Button>
                 {mjpegDirty && !mjpegCorruptUnresolved ? (
                   <Button
                     size="sm"
-                    variant="sec"
+                    variant={saveConnectPrimary ? "pri" : "sec"}
                     id="camera-mjpeg-save-connect-btn"
                     disabled={mjpeg.savingSettings || !trimmedMjpegUrl || mjpegBusy}
                     onClick={() => void handleSaveAndConnectMjpeg()}
@@ -254,6 +244,16 @@ export function NetworkCameraSettings({
                     保存并连接
                   </Button>
                 ) : null}
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant={saveBtnPrimary ? "pri" : "sec"}
+                  id="camera-mjpeg-save-btn"
+                  busy={mjpeg.savingSettings}
+                  disabled={!trimmedMjpegUrl || mjpegCorruptUnresolved}
+                >
+                  保存摄像头设置
+                </Button>
                 {(mjpeg.settings?.configured || mjpegCorrupted) ? (
                   <Button
                     size="sm"
@@ -288,17 +288,6 @@ export function NetworkCameraSettings({
                 description="仅在已正常出图后意外断流时退避重连，绝不续开手机分享"
               />
             </CardBlock>
-
-            {voiceAccess ? (
-              <div className="m-camera-divider-top">
-                <VoiceCameraSwitch
-                  source="lan"
-                  access={voiceAccess}
-                  lanConfigured={Boolean(mjpeg.settings?.configured)}
-                  onNavigate={onNavigate}
-                />
-              </div>
-            ) : null}
           </form>
         )}
       </div>

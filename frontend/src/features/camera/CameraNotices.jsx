@@ -19,8 +19,10 @@ export function CameraNotices({
   disabledHint,
   handleDismissError,
 }) {
-  const showOfficial = isXiaozhiSource && xiaozhi.isOfficialMode;
-  const showStopped = isXiaozhiSource && !xiaozhi.isOfficialMode && !xiaozhi.view.running && xiaozhi.builtinStatus;
+  const hasXiaozhiFrame = Boolean(xiaozhi.frame?.data_url);
+  // 空画面时官方小智模式 / 内置未启动提示已直接合并进空画面，仅在仍有画面时兜底显示
+  const showOfficial = isXiaozhiSource && hasXiaozhiFrame && xiaozhi.isOfficialMode;
+  const showStopped = isXiaozhiSource && hasXiaozhiFrame && !xiaozhi.isOfficialMode && !xiaozhi.view.running && xiaozhi.builtinStatus;
   const showPending = isXiaozhiSource && !xiaozhi.isOfficialMode && xiaozhi.view.pendingCount > 0;
   const showUsbNotice = isUsbSource && usb.notice && !displayError;
   const showMjpegNotice = isMjpegSource && mjpeg.notice && !displayError;
