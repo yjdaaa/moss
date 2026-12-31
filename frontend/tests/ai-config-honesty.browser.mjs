@@ -239,8 +239,8 @@ for (const [when, hook] of [["切换前", "afterSlotPut"], ["切换途中", "bef
 }
 
 await scenario("切换：保存绑定期间，快捷方案和其他卡片一起禁用，结束后恢复", null, async ({ page, state }) => {
-  await openGroup(page, "builtin-model-asr");
   await openGroup(page, "builtin-model-tts");
+  await openGroup(page, "builtin-model-asr");
   const cfg = cfgOf(page, "voice_asr");
   const release = gate(state, "slotPut");
   await pickModel(cfg, "p_deepgram", "nova-3");

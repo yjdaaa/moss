@@ -12,6 +12,20 @@ export async function openAccounts(target) {
 
 export async function checkKeyLifetime(page, p2Card) {
   await p2Card.locator(".m-ai-km-card-top").click();
+  await p2Card.getByRole("button", { name: "替换密钥" }).click();
+  const input = p2Card.locator("[data-key-input]");
+  await input.fill("fake-unsaved-draft");
+  const dialog = page.getByTestId("app-dialog");
+  for (const action of [
+    () => p2Card.locator(".m-ai-km-card-top").click(),
+    () => page.locator('[data-km-provider-id]:not([data-km-provider-id="p_2"]) .m-ai-km-card-top').first().click(),
+    () => navigate(page, "画板"),
+  ]) {
+    await action();
+    await dialog.locator('[data-dialog-action="cancel"]').click();
+    assert.equal(await input.inputValue(), "fake-unsaved-draft");
+  }
+  await input.press("Escape");
   const plain = page.locator('[data-key-value="plain"]');
   await p2Card.locator("[data-key-reveal-btn]").click();
   await plain.waitFor();
