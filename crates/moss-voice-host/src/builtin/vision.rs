@@ -1591,7 +1591,7 @@ impl BuiltinVoice {
             })
             .map_err(|_| CenterError::new("vision_save_failed", 500, "视觉配置保存失败"))?;
         }
-        // 刷新内存策略缓存，并在摄像头授权变更时推进 config_epoch、清除陈旧主机展示帧与摘要
+        // 刷新内存策略缓存，并在摄像头授权变更时推进 config_epoch、清除陈旧抓拍摘要
         self.camera_runtime
             .refresh_policy_cache(&self.settings_file(), &next);
         let prev_vc = &current_settings.builtin_vision.voice_cameras;
@@ -1605,23 +1605,6 @@ impl BuiltinVoice {
             || next.voice_cameras.allowed_devices != prev_vc.allowed_devices;
         if auth_changed || next.voice_cameras != *prev_vc {
             self.camera_runtime.bump_config_epoch();
-        }
-        if let Ok(guard) = self.server.lock()
-            && let Some(server) = guard.as_ref()
-        {
-            if tool_disabled
-                || !next.voice_cameras.lan_enabled
-                || next.voice_cameras.allowed_devices != prev_vc.allowed_devices
-            {
-                server.clear_host_camera_frame(moss_voice_server::HostCameraKind::Lan);
-            }
-            if tool_disabled
-                || !next.voice_cameras.usb_enabled
-                || next.voice_cameras.usb_device_id != prev_vc.usb_device_id
-                || next.voice_cameras.allowed_devices != prev_vc.allowed_devices
-            {
-                server.clear_host_camera_frame(moss_voice_server::HostCameraKind::Usb);
-            }
         }
         if tool_disabled || auth_changed {
             self.camera_runtime.clear_last_capture();

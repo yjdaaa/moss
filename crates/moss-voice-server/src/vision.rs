@@ -524,11 +524,6 @@ struct PendingCapture {
 struct CameraPreviewInner {
     next_seq: u64,
     frames: std::collections::HashMap<String, CameraFrame>,
-    /// n235 主机摄像头（局域网 / 外置 USB）纯内存展示槽，附带触发设备编号便于撤权清理。
-    host_frames: std::collections::HashMap<
-        crate::host_camera::HostCameraKind,
-        (Option<String>, CameraFrame),
-    >,
     tickets: std::collections::HashMap<String, PendingCapture>,
     recent_ticket_expiry: std::collections::HashMap<String, u64>,
     errors: std::collections::HashMap<String, (u64, String)>,
@@ -773,101 +768,9 @@ impl CameraPreviewStore {
         }
     }
 
-    /// 写入主机摄像头（局域网 / 外置 USB）最新纯内存展示帧，绝不落盘。
-    pub fn put_host_frame(
-        &self,
-        kind: crate::host_camera::HostCameraKind,
-        triggered_by_device: Option<&str>,
-        input: CameraFrameInput,
-        now: u64,
-    ) -> Option<u64> {
-        if input.data_url.is_empty() || input.data_url.len() > MAX_PHOTO_DATA_URL {
-            return None;
-        }
-        let Ok(mut inner) = self.0.lock() else {
-            return None;
-        };
-        inner.next_seq = inner.next_seq.saturating_add(1);
-        let seq = inner.next_seq;
-        inner.host_frames.insert(
-            kind,
-            (
-                triggered_by_device
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned),
-                CameraFrame {
-                    seq,
-                    captured_at: now,
-                    source: input.source.to_owned(),
-                    question: input.question,
-                    summary: input.summary,
-                    mime: input.mime,
-                    width: input.width,
-                    height: input.height,
-                    size_bytes: input.size_bytes,
-                    data_url: input.data_url,
-                },
-            ),
-        );
-        Some(seq)
-    }
-
-    pub fn host_snapshot(
-        &self,
-        kind: crate::host_camera::HostCameraKind,
-        after_seq: Option<u64>,
-    ) -> CameraFrameSnapshot {
-        let Ok(inner) = self.0.lock() else {
-            return CameraFrameSnapshot {
-                unchanged: false,
-                pending: false,
-                last_error: None,
-                error_seq: None,
-                frame_seq: None,
-                frame: None,
-            };
-        };
-        match inner.host_frames.get(&kind) {
-            Some((_, frame)) if after_seq == Some(frame.seq) => CameraFrameSnapshot {
-                unchanged: true,
-                pending: false,
-                last_error: None,
-                error_seq: None,
-                frame_seq: Some(frame.seq),
-                frame: None,
-            },
-            Some((_, frame)) => CameraFrameSnapshot {
-                unchanged: false,
-                pending: false,
-                last_error: None,
-                error_seq: None,
-                frame_seq: Some(frame.seq),
-                frame: Some(frame.clone()),
-            },
-            None => CameraFrameSnapshot {
-                unchanged: false,
-                pending: false,
-                last_error: None,
-                error_seq: None,
-                frame_seq: None,
-                frame: None,
-            },
-        }
-    }
-
-    pub fn clear_host_frame(&self, kind: crate::host_camera::HostCameraKind) {
-        if let Ok(mut inner) = self.0.lock() {
-            inner.host_frames.remove(&kind);
-        }
-    }
-
     pub fn clear_device(&self, device: &str) {
         if let Ok(mut inner) = self.0.lock() {
             inner.frames.remove(device);
-            inner
-                .host_frames
-                .retain(|_, (owner, _)| owner.as_deref() != Some(device));
             inner.tickets.remove(device);
             inner.recent_ticket_expiry.remove(device);
             inner.errors.remove(device);
@@ -877,7 +780,6 @@ impl CameraPreviewStore {
     pub fn clear_all(&self) {
         if let Ok(mut inner) = self.0.lock() {
             inner.frames.clear();
-            inner.host_frames.clear();
             inner.tickets.clear();
             inner.recent_ticket_expiry.clear();
             inner.errors.clear();
@@ -2623,24 +2525,6 @@ impl HostLook {
                     model_bytes: model.bytes,
                     vision_auth_generation: ok.generation,
                 };
-                // 桌面预览保留原图字节与原始尺寸，不降质。
-                let preview_data_url =
-                    moss_voice_providers::vision::data_url(&frame.mime, &frame.bytes);
-                self.camera_preview.put_host_frame(
-                    kind,
-                    Some(&context.device_id),
-                    CameraFrameInput {
-                        source: kind.preview_source_tag(),
-                        question: question.chars().take(200).collect(),
-                        summary: ok.clean_text.chars().take(600).collect(),
-                        mime: frame.mime.clone(),
-                        width: w,
-                        height: h,
-                        size_bytes: bytes_len,
-                        data_url: preview_data_url,
-                    },
-                    unix_now(),
-                );
                 commit_history_photo_or_probe(
                     self.photos.clone(),
                     factory.clone(),
@@ -4251,13 +4135,12 @@ mod http_tests {
         };
         let quotas = Arc::new(VisionQuotas::default());
         let photos = Arc::new(VisionPhotos::default());
-        let preview = Arc::new(CameraPreviewStore::default());
         let host_look = HostLook::new(
             crate::host_camera::CameraCapture::new(cam.clone(), Arc::new(move || policy.clone())),
             Some(factory.clone()),
             quotas,
             photos.clone(),
-            preview.clone(),
+            Arc::new(CameraPreviewStore::default()),
             Some(host_trace.clone()),
         );
 
@@ -4320,25 +4203,7 @@ mod http_tests {
             .expect("同会话应取到 keep_in_history 照片");
         assert_eq!(saved_photo.vision_auth_generation, 7);
 
-        // 3) camera_preview 展示槽更新且撤权/清空即销毁
-        let snap = preview.host_snapshot(crate::host_camera::HostCameraKind::Usb, None);
-        let frame = snap.frame.expect("应有主机 USB 展示帧");
-        assert_eq!(frame.source, "voice_usb");
-        assert!(
-            preview
-                .host_snapshot(crate::host_camera::HostCameraKind::Usb, Some(frame.seq))
-                .unchanged
-        );
-        preview.clear_device(DEVICE);
-        assert!(
-            preview
-                .host_snapshot(crate::host_camera::HostCameraKind::Usb, None)
-                .frame
-                .is_none(),
-            "撤销触发设备应一并清空关联主机预览帧"
-        );
-
-        // 4) 核实选项 B：小智 /mcp/vision/explain 成功时仍保留 trace.save_file("voice", "camera-photo", ...)
+        // 3) 核实选项 B：小智 /mcp/vision/explain 成功时仍保留 trace.save_file("voice", "camera-photo", ...)
         let temp_xz = tempfile::tempdir().unwrap();
         enable_process_trace(temp_xz.path());
         let xz_trace = laser_runtime::ProcessTrace::new(temp_xz.path());
@@ -4807,7 +4672,6 @@ mod http_tests {
         let temp_host = tempfile::tempdir().unwrap();
         enable_process_trace(temp_host.path());
         let host_trace = laser_runtime::ProcessTrace::new(temp_host.path());
-        let preview = Arc::new(CameraPreviewStore::default());
         let cam = Arc::new(StaticHostCamera {
             captures: AtomicUsize::new(0),
             avail: crate::host_camera::HostCameraAvailability {
@@ -4829,7 +4693,7 @@ mod http_tests {
             })),
             Arc::new(VisionQuotas::default()),
             Arc::new(VisionPhotos::default()),
-            preview.clone(),
+            Arc::new(CameraPreviewStore::default()),
             Some(host_trace.clone()),
         );
         let ctx = crate::conversation::ToolContext {
@@ -4877,15 +4741,6 @@ mod http_tests {
             0,
             "主机摄像头严禁调用 save_file 落盘"
         );
-        let host_preview = preview
-            .host_snapshot(crate::host_camera::HostCameraKind::Usb, None)
-            .frame
-            .expect("主机预览帧应存在");
-        assert_eq!(host_preview.mime, "image/png");
-        assert_eq!(host_preview.width, 2000);
-        assert_eq!(host_preview.height, 1000);
-        assert_eq!(host_preview.size_bytes, orig_png.len());
-        assert!(host_preview.data_url.starts_with("data:image/png;base64,"));
 
         // 3) 小智失败路径：记录 vision_ms / orig_bytes / model_bytes，仍零落盘且不记问题原文
         let fail_provider = Arc::new(UsageRecordingProvider {
@@ -5207,7 +5062,7 @@ mod http_tests {
         probe_server.stop();
 
         // 4) HostLook 主机摄像头开启 / 关闭 keep_in_history：
-        // 开启时送模型 1568×784、VisionPhotos 存 768×384、主机预览留 2000×1000 原图且全程零落盘；
+        // 开启时送模型 1568×784、VisionPhotos 存 768×384 且全程零落盘；
         // 关闭时不写入 VisionPhotos。
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -5221,7 +5076,6 @@ mod http_tests {
         enable_process_trace(temp_host.path());
         let host_trace = laser_runtime::ProcessTrace::new(temp_host.path());
         let host_photos = Arc::new(VisionPhotos::default());
-        let host_preview = Arc::new(CameraPreviewStore::default());
         let cam = Arc::new(StaticHostCamera {
             captures: AtomicUsize::new(0),
             avail: crate::host_camera::HostCameraAvailability {
@@ -5245,7 +5099,7 @@ mod http_tests {
             })),
             Arc::new(VisionQuotas::default()),
             host_photos.clone(),
-            host_preview.clone(),
+            Arc::new(CameraPreviewStore::default()),
             Some(host_trace.clone()),
         );
         let ctx_on = crate::conversation::ToolContext {
@@ -5287,14 +5141,6 @@ mod http_tests {
         assert_eq!((kept_host_img.width(), kept_host_img.height()), (768, 384));
         assert!(kept_host_bytes.len() < sent_host_bytes.len());
 
-        let preview_frame = host_preview
-            .host_snapshot(crate::host_camera::HostCameraKind::Usb, None)
-            .frame
-            .expect("主机预览帧应保留 2000×1000 原图");
-        assert_eq!(preview_frame.mime, "image/png");
-        assert_eq!(preview_frame.width, 2000);
-        assert_eq!(preview_frame.height, 1000);
-        assert_eq!(preview_frame.size_bytes, orig_png.len());
         assert_eq!(
             count_saved_trace_files(&host_trace.dir()),
             0,

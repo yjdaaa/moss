@@ -1033,8 +1033,6 @@ impl BuiltinVoice {
             .take();
         let stopped_server = server.is_some();
         if let Some(server) = server {
-            server.clear_host_camera_frame(moss_voice_server::HostCameraKind::Lan);
-            server.clear_host_camera_frame(moss_voice_server::HostCameraKind::Usb);
             server.stop();
             self.sync_live_voice_ports_current();
             laser_host::set_voice_device_sessions(&self.host.api_service, None);

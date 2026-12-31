@@ -2189,27 +2189,6 @@ impl VoiceServer {
         self.shared.camera_preview.clear_device(device_id);
     }
 
-    /// n235 读取主机摄像头（局域网 / 外置 USB）最近一次语音看图的纯内存展示帧；`after_seq` 命中时只返回 `unchanged: true`。
-    pub fn host_camera_frame_view(
-        &self,
-        kind: host_camera::HostCameraKind,
-        after_seq: Option<u64>,
-    ) -> serde_json::Value {
-        let snap = self.shared.camera_preview.host_snapshot(kind, after_seq);
-        serde_json::json!({
-            "running": self.runtime.is_some(),
-            "kind": kind.as_str(),
-            "unchanged": snap.unchanged,
-            "frame_seq": snap.frame_seq,
-            "frame": snap.frame,
-        })
-    }
-
-    /// n235 清除指定主机摄像头（局域网 / 外置 USB）的纯内存展示帧。
-    pub fn clear_host_camera_frame(&self, kind: host_camera::HostCameraKind) {
-        self.shared.camera_preview.clear_host_frame(kind);
-    }
-
     /// 移除设备时清理服务端内存中绑定该设备的摄像头缓存、待接进对话的照片与待下载唤醒词/画风包（n134）。
     pub fn clear_device_state(&self, device_id: &str) {
         self.shared.close_bench_window(

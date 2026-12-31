@@ -346,7 +346,7 @@
     },
     "crates/moss-voice-host/src/builtin/lifecycle.rs": {
       "kind": "prod",
-      "max_lines": 2725
+      "max_lines": 2723
     },
     "crates/moss-voice-host/src/builtin/local_runtime_tests.rs": {
       "kind": "test",
@@ -374,7 +374,7 @@
     },
     "crates/moss-voice-host/src/builtin/vision.rs": {
       "kind": "prod",
-      "max_lines": 1866
+      "max_lines": 1849
     },
     "crates/moss-voice-host/src/context.rs": {
       "kind": "prod",
@@ -458,7 +458,7 @@
     },
     "crates/moss-voice-server/src/lib.rs": {
       "kind": "prod",
-      "max_lines": 2683
+      "max_lines": 2662
     },
     "crates/moss-voice-server/src/session.rs": {
       "kind": "prod",
@@ -506,7 +506,7 @@
     },
     "crates/moss-voice-server/src/vision.rs": {
       "kind": "prod",
-      "max_lines": 3097
+      "max_lines": 2981
     },
     "crates/moss-voice/src/audio_cpp.rs": {
       "kind": "prod",
