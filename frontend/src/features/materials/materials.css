@@ -390,7 +390,7 @@ html.is-phone .m-test-board-pv {
 /* ---------- 读卡结果摆正图与深浅表 ---------- */
 .m-card-read-top {
   display: grid;
-  grid-template-columns: minmax(220px, 310px) minmax(0, 1fr);
+  grid-template-columns: minmax(210px, 280px) minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
@@ -405,6 +405,27 @@ html.is-phone .m-test-board-pv {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
+}
+
+.m-card-upload-btn {
+  position: relative;
+  cursor: pointer;
+}
+
+.m-card-upload-btn.is-disabled {
+  opacity: 0.45;
+  cursor: default;
+  pointer-events: none;
+}
+
+.m-card-unmet {
+  color: var(--m-amber-ink);
+  font-weight: 500;
+}
+
+.m-card-warn-list {
+  margin: 0;
+  padding-left: 18px;
 }
 
 @media (max-width: 820px) {

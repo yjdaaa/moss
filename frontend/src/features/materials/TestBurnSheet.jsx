@@ -7,7 +7,6 @@ import {
   LASER_CLASS_OPTIONS,
   isSurfaceKey,
   laserClassLabel,
-  percentToPowerScale,
   powerScaleToPercent,
 } from "./materialLabState.js";
 import { materialLook } from "../../materials/materialLook.js";
@@ -21,6 +20,7 @@ import {
   Row,
   Segmented,
   Sheet,
+  Spinner,
   Stepper,
   Steps,
   Swatch,
@@ -34,6 +34,7 @@ import { TestBurnBoard } from "./TestBurnBoard.jsx";
 import {
   TestBurnDoneView,
   TestBurnGridCountRows,
+  TestBurnLibraryGuard,
   TestBurnManualPickGroup,
   TestBurnMatrixAxes,
   TestBurnRunView,
@@ -65,9 +66,12 @@ function TestBurnSheetView({
   open = false,
   onClose = null,
   purpose = "raster",
+  initialMode = "",
+  openNonce = 0,
   connectionStatus = null,
   onOpenJog = null,
   onOpenConnection = null,
+  onRequestAddMaterial = null,
   onUseMaterial = null,
   onSelectionChange = null,
   testBurn,
@@ -114,14 +118,18 @@ function TestBurnSheetView({
   const [pickMode, setPickMode] = useState("manual"); // "card" | "manual"
   const [manualSaveTo, setManualSaveTo] = useState("");
   const [historyMode, setHistoryMode] = useState(false);
+  const [standaloneHistory, setStandaloneHistory] = useState(false);
   const [matPickerOpen, setMatPickerOpen] = useState(false);
   const [savedSummary, setSavedSummary] = useState(null);
   const photoInputRef = useRef(null);
   const lastReadingRef = useRef(null);
+  const appliedModeKeyRef = useRef("");
 
   const isRunning = testBurn.running;
   const sendStatus = testBurn.matrixSendState?.status || "";
   const isCompleted = Boolean(testBurn.matrixId && sendStatus === "completed");
+  const libraryLoading = Boolean(materialNames.length === 0 && !library.ready && !library.loaded && !library.error);
+  const libraryBlocked = Boolean(library.error || (library.loaded && materialNames.length === 0));
 
   // 计算当前所在步骤：运行中强制落在第 2 步（1）；完成后自动落到第 3 步（2）除非用户已保存进第 4 步（3）
   const step = useMemo(() => {
@@ -145,6 +153,35 @@ function TestBurnSheetView({
     cardRecord: historyMode ? null : testBurn.matrixPreview,
     autoLoadList: open && historyMode,
   });
+  const { loadCalibrations: reloadHistoryCards } = cardRead;
+  const { clearReadyStatus: clearBurnReadyStatus } = testBurn;
+
+  // 旧地址直达（/settings/advanced/card 或 /read）：只按本次打开序号应用一次，绝不自动生成或发机
+  useEffect(() => {
+    if (!open) {
+      appliedModeKeyRef.current = "";
+      return;
+    }
+    if (burnRunning) return;
+    const key = `${openNonce}|${initialMode}`;
+    if (appliedModeKeyRef.current === key) return;
+    appliedModeKeyRef.current = key;
+    if (initialMode === "read") {
+      clearBurnReadyStatus?.();
+      setHistoryMode(true);
+      setStandaloneHistory(true);
+      setStepOverride(null);
+      setSavedSummary(null);
+      void reloadHistoryCards();
+    } else if (initialMode === "card") {
+      setHistoryMode(false);
+      setStandaloneHistory(false);
+      setStepOverride(0);
+      setSavedSummary(null);
+      burnChangeMode("raster");
+      burnSetTestType("card");
+    }
+  }, [open, openNonce, initialMode, burnRunning, clearBurnReadyStatus, reloadHistoryCards, burnChangeMode, burnSetTestType]);
 
   // 新的读卡结果到达时自动切到读卡推荐保存，避免误用旧的手动选格
   useEffect(() => {
@@ -297,11 +334,27 @@ function TestBurnSheetView({
 
   const handleClose = (reason) => {
     setHistoryMode(false);
+    setStandaloneHistory(false);
     if (step === 3) {
       setStepOverride(null);
       setSavedSummary(null);
     }
     onClose?.(reason);
+  };
+
+  const handleOpenHistory = () => {
+    testBurn.clearReadyStatus?.();
+    setHistoryMode(true);
+    setStandaloneHistory(false);
+    void cardRead.loadCalibrations();
+  };
+
+  const handleStartNewCardFromHistory = () => {
+    setHistoryMode(false);
+    setStandaloneHistory(false);
+    setStepOverride(0);
+    burnChangeMode("raster");
+    burnSetTestType("card");
   };
 
   const handleFinishUse = () => {
@@ -315,12 +368,21 @@ function TestBurnSheetView({
 
   const renderFooter = () => {
     if (step === 0) {
+      if (libraryBlocked) {
+        return (
+          <div className="m-mat-sheet-foot-wide">
+            <Button variant="sec" onClick={() => handleClose("close")}>
+              关闭
+            </Button>
+          </div>
+        );
+      }
       return (
         <div className="m-mat-sheet-foot-wide">
           <Button
             variant="pri"
             busy={testBurn.matrixBusy}
-            disabled={externalBusy || !activeMaterial}
+            disabled={externalBusy || libraryLoading || !activeMaterial}
             onClick={() => void handleStartBurn()}
             data-testid="test-burn-start-btn"
           >
@@ -356,8 +418,12 @@ function TestBurnSheetView({
       return (
         <div className="m-mat-sheet-foot-wide">
           {historyMode ? (
-            <Button variant="sec" onClick={() => setHistoryMode(false)}>
-              返回本次试刻
+            <Button
+              variant="sec"
+              onClick={handleStartNewCardFromHistory}
+              data-testid="test-burn-history-back-btn"
+            >
+              {standaloneHistory ? "去试刻一张新卡" : "返回本次试刻"}
             </Button>
           ) : (
             <Button
@@ -405,18 +471,20 @@ function TestBurnSheetView({
     matrixStatusKind: testBurn.matrixStatusKind,
     matrixSendState: testBurn.matrixSendState,
   });
+  const useWideCardRead = step === 2 && (historyMode || (isCardTest && pickMode === "card" && Boolean(cardRead.reading)));
 
   return (
     <Sheet
       open={open}
       onClose={handleClose}
-      title={STEP_TITLES[step]}
-      size="sm"
+      title={historyMode ? "拍照读卡" : STEP_TITLES[step]}
+      size={useWideCardRead ? "lg" : "sm"}
       headerLeft={step === 1 || step === 3 ? null : undefined}
       closeLabel="取消"
-      headerRight={<Steps total={4} current={step} label="试刻步骤" />}
+      headerRight={historyMode ? null : <Steps total={4} current={step} label="试刻步骤" />}
       data-testid="test-burn-sheet"
       data-test-step={step}
+      data-history-mode={historyMode ? "true" : "false"}
       footer={renderFooter()}
     >
       <div className="m-mat-stack">
@@ -431,8 +499,23 @@ function TestBurnSheetView({
         ) : null}
 
         {/* 第 1 步：放好材料 */}
-        {step === 0 ? (
+        {step === 0 && libraryBlocked ? (
+          <TestBurnLibraryGuard
+            library={library}
+            materialCount={materialNames.length}
+            onOpenHistory={handleOpenHistory}
+            onAddMaterial={onRequestAddMaterial ? () => {
+              handleClose("add-material");
+              onRequestAddMaterial();
+            } : null}
+          />
+        ) : step === 0 ? (
           <>
+            {libraryLoading ? (
+              <CardBlock data-testid="test-burn-library-loading">
+                <Spinner inline label="正在读取材料库…" />
+              </CardBlock>
+            ) : null}
             <TestBurnBoard
               material={activeMaterial}
               preview={testBurn.matrixPreview}
@@ -573,81 +656,7 @@ function TestBurnSheetView({
                   />
 
                   {testBurn.matrixTestType === "matrix" ? (
-                    <>
-                      <TestBurnMatrixAxes testBurn={testBurn} activeThickness={activeThickness} />
-                      {(testBurn.matrixXAxis === "power" || testBurn.matrixYAxis === "power") ? (
-                        <div className="m-mat-grid2">
-                          <Field
-                            label="最小功率"
-                            type="number"
-                            unit="%"
-                            value={String(powerScaleToPercent(testBurn.matrixPowerMin))}
-                            onChange={(v) => {
-                              const s = percentToPowerScale(v);
-                              if (Number.isFinite(s)) testBurn.setMatrixPowerMin(s);
-                            }}
-                          />
-                          <Field
-                            label="最大功率"
-                            type="number"
-                            unit="%"
-                            value={String(powerScaleToPercent(testBurn.matrixPowerMax))}
-                            onChange={(v) => {
-                              const s = percentToPowerScale(v);
-                              if (Number.isFinite(s)) testBurn.setMatrixPowerMax(s);
-                            }}
-                          />
-                        </div>
-                      ) : null}
-                      {(testBurn.matrixXAxis === "speed" || testBurn.matrixYAxis === "speed") ? (
-                        <div className="m-mat-grid2">
-                          <Field
-                            label="最小速度"
-                            type="number"
-                            unit="mm/min"
-                            value={String(testBurn.matrixSpeedMin)}
-                            onChange={(v) => testBurn.setMatrixSpeedMin(Number(v))}
-                          />
-                          <Field
-                            label="最大速度"
-                            type="number"
-                            unit="mm/min"
-                            value={String(testBurn.matrixSpeedMax)}
-                            onChange={(v) => testBurn.setMatrixSpeedMax(Number(v))}
-                          />
-                        </div>
-                      ) : null}
-                      {(testBurn.matrixXAxis === "passes" || testBurn.matrixYAxis === "passes") ? (
-                        <>
-                          <Row
-                            title="最少遍数"
-                            trailing={
-                              <Stepper
-                                label="最少遍数"
-                                value={testBurn.matrixPassesMin}
-                                onChange={testBurn.setMatrixPassesMin}
-                                min={1}
-                                max={10}
-                                unit="遍"
-                              />
-                            }
-                          />
-                          <Row
-                            title="最多遍数"
-                            trailing={
-                              <Stepper
-                                label="最多遍数"
-                                value={testBurn.matrixPassesMax}
-                                onChange={testBurn.setMatrixPassesMax}
-                                min={1}
-                                max={10}
-                                unit="遍"
-                              />
-                            }
-                          />
-                        </>
-                      ) : null}
-                    </>
+                    <TestBurnMatrixAxes testBurn={testBurn} activeThickness={activeThickness} />
                   ) : null}
 
                   {testBurn.matrixTestType === "interval" || testBurn.matrixXAxis === "interval" || testBurn.matrixYAxis === "interval" ? (
@@ -738,11 +747,7 @@ function TestBurnSheetView({
                       variant="ghost"
                       size="sm"
                       icon={<History aria-hidden="true" />}
-                      onClick={() => {
-                        testBurn.clearReadyStatus?.();
-                        setHistoryMode(true);
-                        void cardRead.loadCalibrations();
-                      }}
+                      onClick={handleOpenHistory}
                       data-testid="test-burn-history-cards-btn"
                     >
                       读以前刻过的卡
@@ -762,44 +767,15 @@ function TestBurnSheetView({
         {/* 第 3 步：挑最好看的一格（拍照自动读 + 我自己挑 + 以前的卡） */}
         {step === 2 ? (
           historyMode ? (
-            <>
-              <Group>
-                <Row
-                  tile={<Tile tone="gray" icon={<Camera />} />}
-                  title="给选中的历史卡拍照读数"
-                  subtitle="正上方拍、整张卡进画面、四周露出底板、避开反光"
-                  trailing={
-                    <>
-                      <Button
-                        variant={cardRead.reading || cardRead.error ? "sec" : "pri"}
-                        size="sm"
-                        disabled={!cardRead.selectedCardId || cardRead.busy || cardRead.saving}
-                        onClick={() => photoInputRef.current?.click()}
-                        data-testid="test-burn-photo-btn"
-                      >
-                        {cardRead.reading || cardRead.error ? "重选照片" : "选照片"}
-                      </Button>
-                      <input
-                        ref={photoInputRef}
-                        type="file"
-                        accept="image/jpeg,image/png"
-                        capture={cardRead.touchCamera ? "environment" : undefined}
-                        onChange={handlePhotoFileChange}
-                        className="m-mat-hidden-file"
-                        data-testid="test-burn-photo-input"
-                      />
-                    </>
-                  }
-                />
-              </Group>
-              <CardReadPanel
-                cardRead={cardRead}
-                showHistoryPicker
-                hideInlineSaveButton
-                onOpenConnection={onOpenConnection}
-                onSaveComplete={handleCardReadSaved}
-              />
-            </>
+            <CardReadPanel
+              cardRead={cardRead}
+              showHistoryPicker
+              hideInlineSaveButton
+              onPhotoSelected={handlePhotoFileChange}
+              onStartNewCard={handleStartNewCardFromHistory}
+              onOpenConnection={onOpenConnection}
+              onSaveComplete={handleCardReadSaved}
+            />
           ) : (
             <>
               {isCardTest && cardRead.reading ? (
@@ -905,8 +881,8 @@ function TestBurnSheetView({
 
 function useTestBurnSelection({ open, propMaterial, propThickness, library }) {
   const materialNames = useMemo(() => Object.keys(library.materials || {}), [library.materials]);
-  const [selectedMaterial, setSelectedMaterial] = useState(propMaterial || "椴木");
-  const [selectedThickness, setSelectedThickness] = useState(propThickness || "3");
+  const [selectedMaterial, setSelectedMaterial] = useState(propMaterial || "");
+  const [selectedThickness, setSelectedThickness] = useState(propThickness || "");
 
   // 弹层打开时同步外部传入的材料和厚度（但若已有正在进行的试刻则保持在刻记录）
   useEffect(() => {
@@ -915,12 +891,20 @@ function useTestBurnSelection({ open, propMaterial, propThickness, library }) {
     if (propThickness) setSelectedThickness(String(propThickness));
   }, [open, propMaterial, propThickness]);
 
-  const activeMaterial = selectedMaterial || materialNames[0] || "椴木";
+  const activeMaterial = materialNames.length > 0
+    ? (selectedMaterial && library.materials?.[selectedMaterial]
+      ? selectedMaterial
+      : propMaterial && library.materials?.[propMaterial]
+        ? propMaterial
+        : materialNames[0])
+    : (library.loaded || library.error ? "" : (selectedMaterial || propMaterial || ""));
   const thicknessKeys = useMemo(
     () => sortedThicknessKeys(library.materials?.[activeMaterial]),
     [library.materials, activeMaterial],
   );
-  const activeThickness = selectedThickness || thicknessKeys[0] || "3";
+  const activeThickness = selectedThickness && thicknessKeys.includes(selectedThickness)
+    ? selectedThickness
+    : thicknessKeys[0] || selectedThickness || (activeMaterial ? "3" : "");
 
   return {
     materialNames,

@@ -45,4 +45,9 @@
   - 材料实验室点选标定格（`handleSaveBestCell`）在连着已登记机器时先弹窗询问存到「这台机器 / 通用推荐 / 两边都存」（综合测试卡默认「这台机器」，普通矩阵与线距测试默认「通用推荐」，对应 `select-cell` 的 `save_to` 与 `target`）；未连机器或未登记时保持原通用库行为。
   - ③ **工作台与画板来源标注**：`/api/ui/material-recommendation` 请求附带当前连接 `target`（图片位图另带 `purpose=photo`），工作台 `#wb-params-source` 与画板 `#draw-params-source` 显示「这台机器实测 · 月/日」或「通用推荐」；
   - 生成预览后，加工监视舱 `#wb-actual-params` 旁同步显示 `artifacts.param_source`（`#wb-actual-params-source`）与非默认 `artifacts.midtone_gamma_source`（`#wb-actual-midtone-source`）。
+- **材料页固定左栏、唯一拍照读卡界面与试刻第 3 步收口（2026-12-31，界面减法大改）**：
+  - **两栏材料左栏（`MaterialsPage.jsx` + `materials.css`）**：电脑与竖放平板两栏左侧采用弹性分栏——搜索框固定在上、材料列表独立滚动（`.m-mat-side-scroll`）、底部「添加一种材料 / 导入、导出材料库 / 让它刻得更准」固定在底栏可见（`.m-mat-side-foot`），20 种以上材料滚动到底部时最后一项不被底部操作遮挡。
+  - **综合测试卡与拍照读卡唯一归口（`TestBurnSheet.jsx` + `CardReadPanel.jsx` + `useCardReading.js`）**：删除旧 `TestCardCard.jsx` 与 `CardReadCard.jsx`，保留 `CardReadPanel.jsx` 为唯一读卡结果与历史卡面板，完整承接历史卡 `Picker` 选卡/刷新/保存中锁定、摆正图限宽（`.m-card-read-top` 与试刻 `size="lg"` 弹层同屏展示摆正图、推荐、保存勾选与底栏保存按钮）、涂满/照片推荐与灰阶中间调、未达标提醒与恢复推荐、置信度与质量警告、5×5 深浅表悬停详情与手动改选、保存目标机器与 409 `card_machine_mismatch` 跨机确认、同时更新通用推荐、错误指引与重选照片（触屏 `capture="environment"`）。旧地址 `/settings/advanced/card` 与 `/settings/advanced/read` 自动替换跳转到 `/material-lab` 并分别打开综合测试卡第 1 步或“读以前刻过的卡”，刷新与返回不反复弹出，且绝不自动生成或发机；没有材料、材料库读取失败、未连接机器与手机端均给出明确去处且仍可读取历史卡。
+  - **试刻第 3 步底栏唯一主保存按钮（`testBurnSession.js::resolveTestBurnStep2SaveAction`）**：试刻最后一步底栏只留一个蓝色主保存按钮，读卡出结果与手动选格严格互斥——读卡方式下文字写明「保存读卡推荐（涂满、照片）」等具体保存项并只提交读卡保存，手动选格方式下文字写明「保存选中的第 #N 格」并只提交选格写回，切换方式绝不混存。
+  - **「让它刻得更准」唯一页面（`FineCalibrationPage.jsx`）**：唯一路由为 `/device/laser/fix`（旧地址 `/material-lab?view=fix` 与材料页入口跳转过去并携带 `mat`、`thick` 与 `from=materials`，返回按来源回到材料或雕刻机）。
 - **材料配方「用上次刻的参数」回填与标题重置（2026-12-13，B 批同步修复）**：`useMaterialCell.js::applyRecent` 经纯函数 `materialLabState.js::recentWorkflowToEditorState` 消费 `/api/material-lab/recent` 返回的真实线距（`pixel_size_mm`）与阈值（`threshold`），并在套用时同步清空 `entryTitle` 与 `notes`，避免残留上一条目的标题误覆盖目标条目。

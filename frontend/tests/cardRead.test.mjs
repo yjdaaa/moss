@@ -441,7 +441,7 @@ test("确认保存请求体与结果汇总：照片永不写通用库、雕刻�
   assert.equal(allFail.text, "保存没有成功：雕刻参数（未登记）；照片参数（未登记）");
 });
 
-test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守卫", async () => {
+test("并入材料试刻后的唯一读卡面板（CardReadPanel）控制区、结果视图渲染及安全守卫", async () => {
   const prevStorage = globalThis.localStorage;
   const storage = makeMemoryStorage({
     "laser-forge-conn-mode": "network",
@@ -454,31 +454,36 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
   try {
     const { AiCenterPage } = await server.ssrLoadModule("/src/pages/AiCenterPage.jsx");
     const {
-      CardReadControlsView,
-      CardReadResultView,
-    } = await server.ssrLoadModule("/src/features/materials/CardReadCard.jsx");
+      CardReadHistoryControls,
+      CardReadPanel,
+    } = await server.ssrLoadModule("/src/features/materials/CardReadPanel.jsx");
 
-    // 1) AI 中心页：拍照读卡卡片排在综合测试卡卡片下面，空态提示先烧一张综合测试卡
-    const renderTool = (tool) => renderToStaticMarkup(
-      React.createElement(AiCenterPage, { tool,
+    // 1) 设置 → 高级列表不再放综合测试卡和拍照读卡，仅保留机器体检、AI 测试与验收、AI 任务记录
+    const listHtml = renderToStaticMarkup(
+      React.createElement(AiCenterPage, {
+        tool: "",
         voiceEnabled: false,
         connectionStatus: { connected: false },
         onOpenConnection: () => {},
         onNavigate: () => {},
       }),
     );
-    const pageHtml = renderTool("read");
-    const listHtml = renderTool("");
-    assert.match(pageHtml, /id="ai-card-read"/);
-    assert.match(listHtml, /advanced-card/);
-    assert.ok(
-      listHtml.indexOf("advanced-card") < listHtml.indexOf("advanced-read"),
-      "拍照读卡卡片必须排在综合测试卡卡片下面",
-    );
-    assert.match(pageHtml, /<button[^>]*id="ai-card-read-empty"[\s\S]*?先烧一张综合测试卡[\s\S]*?去综合测试卡/);
-    assert.doesNotMatch(pageHtml, /id="ai-card-read-go-lab"/);
+    assert.doesNotMatch(listHtml, /advanced-card/);
+    assert.doesNotMatch(listHtml, /advanced-read/);
+    assert.match(listHtml, /advanced-checkup/);
+    assert.match(listHtml, /advanced-testing/);
+    assert.match(listHtml, /advanced-records/);
 
-    // 2) 控制区：有服务端列表时显示选卡下拉、刷新按钮、选照片（桌面不带 capture、触屏带 capture）和拍摄小贴士
+    // 2) 历史卡控制区：空态引导去试刻一张、有列表显示选卡/刷新/选照片（桌面不带 capture、触屏带 capture）与拍摄小贴士
+    const emptyControlsHtml = renderToStaticMarkup(
+      React.createElement(CardReadHistoryControls, {
+        calibrations: [],
+        listLoaded: true,
+        onStartNewCard: () => {},
+      }),
+    );
+    assert.match(emptyControlsHtml, /data-testid="card-read-empty"[\s\S]*?先试刻一张综合测试卡[\s\S]*?去试刻一张/);
+
     const ts = Math.floor(new Date(2026, 11, 13, 16, 30).getTime() / 1000);
     const listItems = [
       {
@@ -493,21 +498,21 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
       },
     ];
     const desktopControlsHtml = renderToStaticMarkup(
-      React.createElement(CardReadControlsView, {
+      React.createElement(CardReadHistoryControls, {
         calibrations: listItems,
         listLoaded: true,
         selectedCardId: "cal-20261213-01",
         touchCamera: false,
       }),
     );
-    assert.match(desktopControlsHtml, /id="ai-card-read-select"[\s\S]*?椴木 · 3 mm · 12\/13 16:30/);
-    assert.match(desktopControlsHtml, /id="ai-card-read-refresh"/);
-    assert.match(desktopControlsHtml, /id="ai-card-read-file"[^>]*accept="image\/jpeg,image\/png"/);
+    assert.match(desktopControlsHtml, /data-testid="card-read-select"[\s\S]*?椴木 · 3 mm · 12\/13 16:30/);
+    assert.match(desktopControlsHtml, /data-testid="card-read-refresh"/);
+    assert.match(desktopControlsHtml, /accept="image\/jpeg,image\/png"[^>]*data-testid="card-read-file"/);
     assert.doesNotMatch(desktopControlsHtml, /capture="environment"/, "桌面非触屏环境不得添加 capture 属性");
-    assert.match(desktopControlsHtml, /id="ai-card-read-tip"[\s\S]*?正上方拍/);
+    assert.match(desktopControlsHtml, /data-testid="card-read-tip"[\s\S]*?正上方拍/);
 
     const touchControlsHtml = renderToStaticMarkup(
-      React.createElement(CardReadControlsView, {
+      React.createElement(CardReadHistoryControls, {
         calibrations: listItems,
         listLoaded: true,
         selectedCardId: "cal-20261213-01",
@@ -517,163 +522,170 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
     assert.match(touchControlsHtml, /capture="environment"/, "触屏设备应添加 capture=environment");
 
     const errorControlsHtml = renderToStaticMarkup(
-      React.createElement(CardReadControlsView, {
+      React.createElement(CardReadHistoryControls, {
         calibrations: [],
         listLoaded: true,
         listError: "网络连接失败",
       }),
     );
-    assert.match(errorControlsHtml, /id="ai-card-read-list-error"[\s\S]*?网络连接失败/);
-    assert.match(errorControlsHtml, /id="ai-card-read-list-retry"/);
+    assert.match(errorControlsHtml, /data-testid="card-read-list-error"[\s\S]*?网络连接失败/);
+    assert.match(errorControlsHtml, /data-testid="card-read-list-retry"/);
 
     // 3) 读卡结果三态：已连已登记可保存 / 局域网只读隐藏保存 / 未连接引导连接设备
     const reading = makeSampleReading();
     const cardRecord = { rows: 5, columns: 5, passes: 1, card_layout: makeSampleCardLayout() };
+    const makeCardReadState = (patch = {}) => ({
+      calibrations: listItems,
+      listLoading: false,
+      listLoaded: true,
+      listError: "",
+      selectedCardId: "cal-20261213-01",
+      card: cardRecord,
+      reading,
+      error: null,
+      busy: false,
+      overrides: {},
+      pickTarget: "raster",
+      saveRaster: true,
+      savePhoto: true,
+      alsoUpdateLibrary: false,
+      saving: false,
+      feedback: null,
+      readOnly: false,
+      touchCamera: false,
+      isCurrentTargetConnected: true,
+      registeredMachine: { id: "m-1", display_name: "Studio-3020" },
+      machineLabel: "Studio-3020",
+      ...patch,
+    });
 
     const savableHtml = renderToStaticMarkup(
-      React.createElement(CardReadResultView, {
-        reading,
-        cardRecord,
-        readOnly: false,
-        isConnected: true,
-        registeredMachine: { id: "m-1", display_name: "Studio-3020" },
-        machineDisplayName: "Studio-3020",
-        saveRaster: true,
-        savePhoto: true,
-        alsoUpdateLibrary: false,
+      React.createElement(CardReadPanel, {
+        cardRead: makeCardReadState(),
+        onOpenConnection: () => {},
       }),
     );
-    assert.match(savableHtml, /id="ai-card-read-rectified-img"/);
+    assert.match(savableHtml, /class="m-card-read-top"/, "摆正图与推荐/保存区须保持两栏首屏布局");
+    assert.match(savableHtml, /data-testid="card-read-rectified-img"/);
     assert.match(savableHtml, /data-kind="raster"/);
     assert.match(savableHtml, /data-kind="photo"/);
-    assert.match(savableHtml, /id="ai-card-read-raster-line"[^>]*>功率 40% · 速度 1400 mm\/min · 1 遍（深浅 0\.74）</);
-    assert.match(savableHtml, /id="ai-card-read-photo-line"[^>]*>功率 50% · 速度 1100 mm\/min · 1 遍（深浅 0\.86） · 中间调 1\.18</);
-    assert.match(savableHtml, /id="ai-card-read-warnings"/);
-    assert.match(savableHtml, /id="ai-card-read-quality"[\s\S]*?可信度中等/);
-    assert.match(savableHtml, /id="ai-card-read-grid"/);
-    assert.match(savableHtml, /id="ai-card-read-save-raster"[^>]*checked=""/);
-    assert.match(savableHtml, /id="ai-card-read-save-photo"[^>]*checked=""/);
-    assert.doesNotMatch(savableHtml, /id="ai-card-read-save-library"[^>]*checked=""/);
-    assert.match(savableHtml, /雕刻参数同时更新通用推荐/);
-    assert.match(savableHtml, /id="ai-card-read-save-btn"[\s\S]*?保存到这台机器/);
+    assert.match(savableHtml, /data-testid="card-rec-raster-line"[^>]*>功率 40% · 速度 1400 mm\/min · 1 遍（深浅 0\.74）</);
+    assert.match(savableHtml, /data-testid="card-rec-photo-line"[^>]*>功率 50% · 速度 1100 mm\/min · 1 遍（深浅 0\.86） · 中间调 1\.18</);
+    assert.match(savableHtml, /data-testid="card-read-warnings"/);
+    assert.match(savableHtml, /data-testid="card-read-quality"[\s\S]*?可信度中等/);
+    assert.match(savableHtml, /data-testid="card-read-grid"/);
+    assert.match(savableHtml, /checked=""[^>]*data-testid="card-save-raster-check"|data-testid="card-save-raster-check"[^>]*checked=""/);
+    assert.match(savableHtml, /checked=""[^>]*data-testid="card-save-photo-check"|data-testid="card-save-photo-check"[^>]*checked=""/);
+    assert.doesNotMatch(savableHtml, /checked=""[^>]*data-testid="card-save-library-check"|data-testid="card-save-library-check"[^>]*checked=""/);
+    assert.match(savableHtml, /涂满参数同时更新通用推荐/);
+    assert.match(savableHtml, /data-testid="card-read-save-btn"[\s\S]*?保存到「Studio-3020」/);
 
-    // 取消勾选“存雕刻参数”时，“雕刻参数同时更新通用推荐”禁用
-    const photoOnlyHtml = renderToStaticMarkup(
-      React.createElement(CardReadResultView, {
-        reading,
-        cardRecord,
-        readOnly: false,
-        isConnected: true,
-        registeredMachine: { id: "m-1", display_name: "Studio-3020" },
-        saveRaster: false,
-        savePhoto: true,
-        alsoUpdateLibrary: true,
+    // 嵌入试刻底栏模式（hideInlineSaveButton）：不重复渲染内部蓝色保存按钮，但保留目标机器名与勾选框
+    const embeddedSaveHtml = renderToStaticMarkup(
+      React.createElement(CardReadPanel, {
+        cardRead: makeCardReadState(),
+        hideInlineSaveButton: true,
       }),
     );
-    assert.match(photoOnlyHtml, /id="ai-card-read-save-library"[^>]*disabled=""/);
+    assert.doesNotMatch(embeddedSaveHtml, /data-testid="card-read-save-btn"/);
+    assert.match(embeddedSaveHtml, /data-testid="card-read-target-note"[\s\S]*?Studio-3020/);
 
-    // 缺失照片推荐时：禁用复选框不应仍显示勾选，且取消雕刻后保存按钮必须禁用并提示至少勾选一项（2026-12-15）
+    // 取消勾选“保存涂满参数”时，“涂满参数同时更新通用推荐”禁用
+    const photoOnlyHtml = renderToStaticMarkup(
+      React.createElement(CardReadPanel, {
+        cardRead: makeCardReadState({ saveRaster: false, savePhoto: true, alsoUpdateLibrary: true }),
+      }),
+    );
+    assert.match(photoOnlyHtml, /disabled=""[^>]*data-testid="card-save-library-check"|data-testid="card-save-library-check"[^>]*disabled=""/);
+
+    // 缺失照片推荐时：禁用复选框不应仍显示勾选，且取消涂满后保存按钮必须禁用并提示至少勾选一项
     const missingPhotoReading = {
       ...reading,
       recommendations: { raster: reading.recommendations.raster, photo: null },
     };
     const missingPhotoUncheckedHtml = renderToStaticMarkup(
-      React.createElement(CardReadResultView, {
-        reading: missingPhotoReading,
-        cardRecord,
-        readOnly: false,
-        isConnected: true,
-        registeredMachine: { id: "m-1", display_name: "Studio-3020" },
-        saveRaster: false,
-        savePhoto: true,
-        alsoUpdateLibrary: false,
+      React.createElement(CardReadPanel, {
+        cardRead: makeCardReadState({ reading: missingPhotoReading, saveRaster: false, savePhoto: true }),
       }),
     );
-    assert.doesNotMatch(missingPhotoUncheckedHtml, /id="ai-card-read-save-photo"[^>]*checked=""/);
-    assert.match(missingPhotoUncheckedHtml, /id="ai-card-read-save-photo"[^>]*disabled=""|disabled=""[^>]*id="ai-card-read-save-photo"/);
-    assert.match(missingPhotoUncheckedHtml, /id="ai-card-read-save-btn"[^>]*disabled=""|disabled=""[^>]*id="ai-card-read-save-btn"/);
+    assert.doesNotMatch(missingPhotoUncheckedHtml, /checked=""[^>]*data-testid="card-save-photo-check"|data-testid="card-save-photo-check"[^>]*checked=""/);
+    assert.match(missingPhotoUncheckedHtml, /disabled=""[^>]*data-testid="card-save-photo-check"|data-testid="card-save-photo-check"[^>]*disabled=""/);
+    assert.match(missingPhotoUncheckedHtml, /disabled=""[^>]*data-testid="card-read-save-btn"|data-testid="card-read-save-btn"[^>]*disabled=""/);
     assert.match(missingPhotoUncheckedHtml, /请至少勾选一项要保存的参数/);
 
     const neitherRecHtml = renderToStaticMarkup(
-      React.createElement(CardReadResultView, {
-        reading: { ...reading, recommendations: { raster: null, photo: null } },
-        cardRecord,
-        readOnly: false,
-        isConnected: true,
-        registeredMachine: { id: "m-1", display_name: "Studio-3020" },
-        saveRaster: true,
-        savePhoto: true,
+      React.createElement(CardReadPanel, {
+        cardRead: makeCardReadState({ reading: { ...reading, recommendations: { raster: null, photo: null } } }),
       }),
     );
-    assert.match(neitherRecHtml, /id="ai-card-read-save-btn"[^>]*disabled=""|disabled=""[^>]*id="ai-card-read-save-btn"/);
+    assert.match(neitherRecHtml, /disabled=""[^>]*data-testid="card-read-save-btn"|data-testid="card-read-save-btn"[^>]*disabled=""/);
     assert.match(neitherRecHtml, /请先在下方深浅表点选一格作为推荐/);
 
-    // 保存进行中须锁定选卡、刷新与重选照片控件，防止切卡串写保存反馈（2026-12-15）
+    // 保存进行中须锁定选卡、刷新与重选照片控件，防止切卡串写保存反馈
     const savingLockedHtml = renderToStaticMarkup(
-      React.createElement(CardReadControlsView, {
-        calibrations: [cardRecord],
+      React.createElement(CardReadHistoryControls, {
+        calibrations: listItems,
         listLoaded: true,
-        selectedCardId: cardRecord.calibration_id,
+        selectedCardId: "cal-20261213-01",
         readingBusy: false,
         savingBusy: true,
       }),
     );
-    assert.match(savingLockedHtml, /disabled=""[^>]*id="ai-card-read-select"|id="ai-card-read-select"[^>]*disabled=""/);
-    assert.match(savingLockedHtml, /disabled=""[^>]*id="ai-card-read-refresh"|id="ai-card-read-refresh"[^>]*disabled=""/);
-    assert.match(savingLockedHtml, /id="ai-card-read-file"[^>]*disabled=""|disabled=""[^>]*id="ai-card-read-file"/);
+    assert.match(savingLockedHtml, /disabled=""[^>]*data-testid="card-read-select"|data-testid="card-read-select"[^>]*disabled=""/);
+    assert.match(savingLockedHtml, /disabled=""[^>]*data-testid="card-read-refresh"|data-testid="card-read-refresh"[^>]*disabled=""/);
+    assert.match(savingLockedHtml, /disabled=""[^>]*data-testid="card-read-file"|data-testid="card-read-file"[^>]*disabled=""/);
 
     const readOnlyHtml = renderToStaticMarkup(
-      React.createElement(CardReadResultView, {
-        reading,
-        cardRecord,
-        readOnly: true,
-        isConnected: true,
-        registeredMachine: { id: "m-1", display_name: "Studio-3020" },
+      React.createElement(CardReadPanel, {
+        cardRead: makeCardReadState({ readOnly: true }),
       }),
     );
-    assert.match(readOnlyHtml, /id="ai-card-read-readonly"[\s\S]*?请在电脑上保存/);
-    assert.doesNotMatch(readOnlyHtml, /id="ai-card-read-save-btn"/);
+    assert.match(readOnlyHtml, /data-testid="card-read-readonly"[\s\S]*?请去电脑上保存/);
+    assert.doesNotMatch(readOnlyHtml, /data-testid="card-read-save-btn"/);
 
     const disconnectedHtml = renderToStaticMarkup(
-      React.createElement(CardReadResultView, {
-        reading,
-        cardRecord,
-        readOnly: false,
-        isConnected: false,
-        registeredMachine: null,
+      React.createElement(CardReadPanel, {
+        cardRead: makeCardReadState({ isCurrentTargetConnected: false, registeredMachine: null }),
+        onOpenConnection: () => {},
       }),
     );
-    assert.match(disconnectedHtml, /id="ai-card-read-need-machine"[\s\S]*?连上这台机器后才能保存/);
-    assert.match(disconnectedHtml, /id="ai-card-read-connect"[\s\S]*?连接设备/);
-    assert.doesNotMatch(disconnectedHtml, /id="ai-card-read-save-btn"/);
+    assert.match(disconnectedHtml, /data-testid="card-read-need-machine"[\s\S]*?连上这台机器后才能保存/);
+    assert.match(disconnectedHtml, /data-testid="card-read-connect"[\s\S]*?连接设备/);
+    assert.doesNotMatch(disconnectedHtml, /data-testid="card-read-save-btn"/);
 
-    // 3b) 人工改选 + 未达标提示渲染
+    // 3b) 人工改选 + 未达标提示渲染 + 5×5 表每格含完整 tooltip（含疑似烧焦提示）
     const overrideHtml = renderToStaticMarkup(
-      React.createElement(CardReadResultView, {
-        reading: {
-          ...reading,
-          recommendations: {
-            ...reading.recommendations,
-            photo: { ...reading.recommendations.photo, darkness: 0.61, met_target: false },
+      React.createElement(CardReadPanel, {
+        cardRead: makeCardReadState({
+          reading: {
+            ...reading,
+            recommendations: {
+              ...reading.recommendations,
+              photo: { ...reading.recommendations.photo, darkness: 0.61, met_target: false },
+            },
+            warnings: ["照片：整体偏浅，建议加大功率或降低速度重烧"],
           },
-          warnings: ["照片：整体偏浅，建议加大功率或降低速度重烧"],
-        },
-        cardRecord,
-        overrides: { rasterCellNumber: 14, photoCellNumber: null },
-        onResetOverride: () => {},
-        readOnly: false,
-        isConnected: true,
-        registeredMachine: { id: "m-1", display_name: "Studio-3020" },
+          overrides: { rasterCellNumber: 14, photoCellNumber: null },
+          resetOverride: () => {},
+        }),
       }),
     );
     assert.match(overrideHtml, /已手动改选[\s\S]*?恢复推荐/);
-    assert.match(overrideHtml, /id="ai-card-read-photo-unmet"[\s\S]*?整体偏浅，建议加大功率或降低速度重烧/);
+    assert.match(overrideHtml, /data-testid="card-rec-photo-unmet"[\s\S]*?整体偏浅，建议加大功率或降低速度重烧/);
 
-    // 4) 安全守卫：拍照读卡组件与 hook 绝不调用发送或生成接口、不把照片参数同步进通用库
-    const cardReadSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/materials/CardReadCard.jsx"), "utf8");
+    // 缺 card_layout 时提示降级到下方表格高亮
+    const noLayoutHtml = renderToStaticMarkup(
+      React.createElement(CardReadPanel, {
+        cardRead: makeCardReadState({ card: { rows: 5, columns: 5, passes: 1, card_layout: null } }),
+      }),
+    );
+    assert.match(noLayoutHtml, /data-testid="card-read-no-layout-note"[\s\S]*?当前无卡片坐标，已在下方表格高亮推荐格/);
+
+    // 4) 安全守卫：唯一读卡面板与 hook 绝不调用发送或生成接口、不把照片参数同步进通用库
+    const cardReadSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/materials/CardReadPanel.jsx"), "utf8");
     const cardReadHookSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/materials/useCardReading.js"), "utf8");
     const cardReadLogicSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/materials/cardRead.js"), "utf8");
-    for (const [label, src] of [["CardReadCard", cardReadSrc], ["useCardReading", cardReadHookSrc]]) {
+    for (const [label, src] of [["CardReadPanel", cardReadSrc], ["useCardReading", cardReadHookSrc]]) {
       assert.doesNotMatch(src, /\/api\/material-lab\/(?:send|preview)/, `${label} 不得直接生成或发送出光`);
       assert.doesNotMatch(src, /\/api\/workflow/, `${label} 不得直接调用工作流发送`);
     }

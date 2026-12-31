@@ -1,12 +1,25 @@
 import React from "react";
-import { Check } from "lucide-react";
+import { Check, History, Layers } from "lucide-react";
 import {
   axisOptionsForMode,
   modeOptionsForThickness,
+  percentToPowerScale,
+  powerScaleToPercent,
   swapMatrixAxis,
+  thicknessChipLabel,
 } from "./materialLabState.js";
-import { CardBlock, ProgressBar, Row, Segmented, Stepper, Warn, Group } from "../../ui/index.js";
-import { thicknessChipLabel } from "./materialLabState.js";
+import {
+  Button,
+  CardBlock,
+  Empty,
+  Field,
+  Group,
+  ProgressBar,
+  Row,
+  Segmented,
+  Stepper,
+  Warn,
+} from "../../ui/index.js";
 import { TestBurnBoard } from "./TestBurnBoard.jsx";
 
 /** 参数网格的用途、列/行参数（上下单列防溢出）与遍数/行列步进器行。 */
@@ -57,6 +70,78 @@ export function TestBurnMatrixAxes({ testBurn, activeThickness }) {
           }))}
         />
       </div>
+      {(testBurn.matrixXAxis === "power" || testBurn.matrixYAxis === "power") ? (
+        <div className="m-mat-grid2">
+          <Field
+            label="最小功率"
+            type="number"
+            unit="%"
+            value={String(powerScaleToPercent(testBurn.matrixPowerMin))}
+            onChange={(v) => {
+              const s = percentToPowerScale(v);
+              if (Number.isFinite(s)) testBurn.setMatrixPowerMin(s);
+            }}
+          />
+          <Field
+            label="最大功率"
+            type="number"
+            unit="%"
+            value={String(powerScaleToPercent(testBurn.matrixPowerMax))}
+            onChange={(v) => {
+              const s = percentToPowerScale(v);
+              if (Number.isFinite(s)) testBurn.setMatrixPowerMax(s);
+            }}
+          />
+        </div>
+      ) : null}
+      {(testBurn.matrixXAxis === "speed" || testBurn.matrixYAxis === "speed") ? (
+        <div className="m-mat-grid2">
+          <Field
+            label="最小速度"
+            type="number"
+            unit="mm/min"
+            value={String(testBurn.matrixSpeedMin)}
+            onChange={(v) => testBurn.setMatrixSpeedMin(Number(v))}
+          />
+          <Field
+            label="最大速度"
+            type="number"
+            unit="mm/min"
+            value={String(testBurn.matrixSpeedMax)}
+            onChange={(v) => testBurn.setMatrixSpeedMax(Number(v))}
+          />
+        </div>
+      ) : null}
+      {(testBurn.matrixXAxis === "passes" || testBurn.matrixYAxis === "passes") ? (
+        <>
+          <Row
+            title="最少遍数"
+            trailing={
+              <Stepper
+                label="最少遍数"
+                value={testBurn.matrixPassesMin}
+                onChange={testBurn.setMatrixPassesMin}
+                min={1}
+                max={10}
+                unit="遍"
+              />
+            }
+          />
+          <Row
+            title="最多遍数"
+            trailing={
+              <Stepper
+                label="最多遍数"
+                value={testBurn.matrixPassesMax}
+                onChange={testBurn.setMatrixPassesMax}
+                min={1}
+                max={10}
+                unit="遍"
+              />
+            }
+          />
+        </>
+      ) : null}
     </>
   );
 }
@@ -192,4 +277,95 @@ export function TestBurnManualPickGroup({
       ) : null}
     </Group>
   );
+}
+
+/** 试刻第 1 步材料库不可用（读取失败 / 空库）时的明确去处，仍允许直接读以前刻过的卡。 */
+export function TestBurnLibraryGuard({
+  library,
+  materialCount = 0,
+  onOpenHistory = null,
+  onAddMaterial = null,
+}) {
+  if (library.error) {
+    return (
+      <div className="m-mat-stack" data-testid="test-burn-library-error">
+        <Warn
+          tone="error"
+          title="材料库没读到"
+          action={(
+            <Button
+              variant="sec"
+              size="sm"
+              busy={library.retrying}
+              onClick={() => void library.retry?.()}
+              data-testid="test-burn-library-retry"
+            >
+              重试
+            </Button>
+          )}
+        >
+          {library.error}。读到材料库前不能开始新的试刻；如果你以前刻过综合测试卡，可以直接拍照读卡。
+        </Warn>
+        {onOpenHistory ? (
+          <div className="m-mat-inline-actions">
+            <Button
+              variant="sec"
+              size="sm"
+              icon={<History aria-hidden="true" />}
+              onClick={onOpenHistory}
+              data-testid="test-burn-error-read-btn"
+            >
+              读以前刻过的卡
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (library.loaded && materialCount === 0) {
+    return (
+      <Group>
+        <CardBlock>
+          <Empty
+            icon={<Layers />}
+            title="还没有材料"
+            detail={
+              library.readOnly
+                ? "当前为只读连接，请在电脑上添加材料后再试刻；如果你以前刻过综合测试卡，也可以直接拍照读卡。"
+                : "先添加一种材料，才能试刻综合测试卡；如果你以前刻过综合测试卡，也可以直接拍照读卡。"
+            }
+            data-testid="test-burn-library-empty"
+            actions={(
+              <>
+                {!library.readOnly && onAddMaterial ? (
+                  <Button
+                    variant="pri"
+                    size="sm"
+                    onClick={onAddMaterial}
+                    data-testid="test-burn-add-material-btn"
+                  >
+                    添加一种材料
+                  </Button>
+                ) : null}
+                {onOpenHistory ? (
+                  <Button
+                    variant="sec"
+                    size="sm"
+                    icon={<History aria-hidden="true" />}
+                    onClick={onOpenHistory}
+                    data-testid="test-burn-empty-read-btn"
+                  >
+                    读以前刻过的卡
+                  </Button>
+                ) : null}
+              </>
+            )}
+          />
+        </CardBlock>
+      </Group>
+    );
+  }
+
+  return null;
 }
