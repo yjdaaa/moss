@@ -165,9 +165,19 @@ html:is(.is-phone, .is-tablet) .m-mat-th-add {
   padding: 0 12px;
 }
 
+html.is-phone .m-mat-sheet-foot-wide {
+  gap: 8px;
+}
+
 html.is-phone .m-mat-sheet-foot-wide .m-btn {
-  font-size: var(--m-fs-15);
-  padding: 0 10px;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: var(--m-h-btn);
+  font-size: var(--m-fs-14);
+  line-height: 1.25;
+  padding: 6px 10px;
+  white-space: normal;
+  text-align: center;
 }
 
 .m-mat-diff-list {
