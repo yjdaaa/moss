@@ -189,7 +189,6 @@ export function AddMaterialSheet({
       title="添加一种材料"
       size="sm"
       canClose={!busy}
-      headerLeft={null}
       data-testid="add-material-sheet"
     >
       <div className="m-mat-stack">

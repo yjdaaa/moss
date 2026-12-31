@@ -131,7 +131,6 @@ export function MaterialIoSheet({
       title="导入、导出材料库"
       size="sm"
       canClose={!busy}
-      headerLeft={null}
       data-testid="material-io-sheet"
       footer={
         pendingImport ? (

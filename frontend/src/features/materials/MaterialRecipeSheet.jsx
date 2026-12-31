@@ -177,7 +177,6 @@ export function MaterialRecipeSheet({
       title={`${materialName} · ${purposeMeta.title}`}
       size="sm"
       canClose={!cell.saving}
-      headerLeft={null}
       data-testid="material-recipe-sheet"
       footer={
         <div className="m-mat-sheet-foot">

@@ -86,7 +86,6 @@ export function AddThicknessSheet({
       title={`给「${materialName}」加一种厚度`}
       size="sm"
       canClose={!busy}
-      headerLeft={null}
       data-testid="add-thickness-sheet"
       footer={
         <div className="m-mat-sheet-foot">
@@ -224,7 +223,6 @@ export function MaterialManageSheet({
       title="备注、别名与删除"
       size="sm"
       canClose={!busy}
-      headerLeft={null}
       data-testid="material-manage-sheet"
       footer={
         !readOnly ? (

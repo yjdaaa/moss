@@ -191,7 +191,6 @@ export function FineCalibrationSheet({
       onClose={onClose}
       title={meta.title}
       size="sm"
-      headerLeft={null}
       data-testid="fine-cal-sheet"
       data-cal-kind={kind}
       footer={
