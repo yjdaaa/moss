@@ -386,52 +386,71 @@ fn http_request_still_uploading_when_estop_is_pressed_is_rejected() {
     assert_nothing_written(&rig, "上传中的请求");
 }
 
-/// 设备 B 正在上传脱机文件时，只带任务编号急停设备 A：A 收到 0x18，B 照常启动、不收 0x18。
+/// 设备 B 正在上传脱机文件时，只带任务编号急停设备 A：A 收到 0x18，B 照常启动并持续加工、不收 0x18。
 #[test]
 fn estop_by_job_id_only_touches_the_device_running_that_job() {
     use std::io::{Read, Write};
 
+    #[derive(Default)]
+    struct SdState {
+        replies: std::collections::VecDeque<String>,
+        lines: Vec<String>,
+        /// 除 `?` 以外收到的实时字节
+        realtime: Vec<u8>,
+        /// `$SD/Run` 之后收到的 `?` 次数
+        running_polls: usize,
+    }
+    impl SdState {
+        fn sd_running(&self) -> bool {
+            self.lines.iter().any(|line| line.starts_with("$SD/Run="))
+        }
+    }
     #[derive(Clone, Default)]
     struct SdGrbl {
-        state: Arc<Mutex<(std::collections::VecDeque<String>, Vec<String>, Vec<u8>)>>,
+        state: Arc<Mutex<SdState>>,
         sha: Arc<Mutex<String>>,
     }
     impl laser_device::DeviceTransport for SdGrbl {
         fn write_line(&self, line: &str) -> Result<(), String> {
             let mut state = self.state.lock().unwrap();
-            state.1.push(line.to_owned());
+            state.lines.push(line.to_owned());
             if line == "$$" {
-                state.0.extend(["$30=1000", "$32=1"].map(str::to_owned));
+                state
+                    .replies
+                    .extend(["$30=1000", "$32=1"].map(str::to_owned));
             } else if line.starts_with("$File/ShowHash=") {
                 let sha = self.sha.lock().unwrap().clone();
-                state.0.push_back(format!(
+                state.replies.push_back(format!(
                     "{{\"signature\":{{\"algorithm\":\"SHA2-256\",\"value\":\"{sha}\"}},\"path\":\"x\"}}"
                 ));
             } else if line.starts_with("$SD/Run=") {
                 return Ok(());
             }
-            state.0.push_back("ok".into());
+            state.replies.push_back("ok".into());
             Ok(())
         }
         fn write_realtime(&self, command: laser_device::RealtimeCommand) -> Result<(), String> {
             let mut state = self.state.lock().unwrap();
-            if command == laser_device::RealtimeCommand::StatusQuery {
-                let running = state.1.iter().any(|line| line.starts_with("$SD/Run="));
-                state.0.push_back(
-                    if running {
-                        "<Run|MPos:0,0,0|FS:0,0|SD:10.00,/sd/x.gcode>"
-                    } else {
-                        "<Idle|MPos:0,0,0|FS:0,0>"
-                    }
-                    .into(),
-                );
-            } else {
-                state.2.push(command as u8);
+            if command != laser_device::RealtimeCommand::StatusQuery {
+                state.realtime.push(command.byte());
+                return Ok(());
             }
+            let report = if state.sd_running() {
+                state.running_polls += 1;
+                "<Run|MPos:0,0,0|FS:0,0|SD:10.00,/sd/x.gcode>"
+            } else {
+                "<Idle|MPos:0,0,0|FS:0,0>"
+            };
+            state.replies.push_back(report.into());
             Ok(())
         }
         fn read_line(&self) -> Result<Option<String>, String> {
-            Ok(self.state.lock().unwrap().0.pop_front())
+            // 读空是超时；返回 `Ok(None)` 等于断线，B 的任务会按安全规则给自己补发 0x18
+            if let Some(line) = self.state.lock().unwrap().replies.pop_front() {
+                return Ok(Some(line));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            Err("read timed out".into())
         }
     }
 
@@ -524,28 +543,34 @@ fn estop_by_job_id_only_touches_the_device_running_that_job() {
 
     release.send(()).unwrap();
     upload_thread.join().unwrap();
+    // B 启动后立即轮询一次状态，之后每 500 ms 一次：看到第 2 次，说明它启动后又正常加工了一个完整轮询周期
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let state = device_b.state.lock().unwrap();
         assert!(
-            !state
-                .2
-                .contains(&(laser_device::RealtimeCommand::EmergencyStop as u8)),
+            !state.realtime.contains(&0x18),
             "B 不得收到 0x18: {:?}",
-            state.1
+            state.lines
         );
-        if state.1.iter().any(|line| line.starts_with("$SD/Run=")) {
+        if state.running_polls >= 2 {
             break;
         }
-        assert!(Instant::now() < deadline, "B 应照常启动: {:?}", state.1);
+        assert!(
+            Instant::now() < deadline,
+            "B 应照常启动并持续加工: {:?}",
+            state.lines
+        );
         drop(state);
         std::thread::sleep(Duration::from_millis(10));
     }
-    // 收尾：停掉 B
+    let job_b = rig.service.active_jobs.lock().unwrap().get("wf-b").cloned();
+    assert!(!job_b.expect("B 应仍在加工").cancel.is_cancelled());
+    // 收尾：停掉 B，同时证明夹具确实记得到 0x18
     estop(
         &rig.service,
         serde_json::json!({"connection_mode": "network", "host": "127.0.0.1", "telnet_port": 2302}),
     );
+    assert!(device_b.state.lock().unwrap().realtime.contains(&0x18));
 }
 
 /// 任务编号三种落点：启动预约里的只停那台、预约还没绑定设备的直接取消、查无此任务才对所有设备生效。
