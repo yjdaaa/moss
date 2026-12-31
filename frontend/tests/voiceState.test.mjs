@@ -1256,7 +1256,7 @@ test("n59：内置 MOSS 角色、自建角色的校验与保存载荷", () => {
   const withRoles = (list) => ({ ...base, custom_personas: JSON.stringify(list) });
   assert.match(localSettingsError(withRoles([{ id: "custom_a1", name: "", prompt: "话少" }])), /名字/);
   assert.match(localSettingsError(withRoles([{ id: "custom_a1", name: "老师傅", prompt: "" }])), /人设/);
-  assert.match(localSettingsError(withRoles([{ id: "custom_a1", name: "老师傅", prompt: "收到就发 G1 X10" }])), /G 码/);
+  assert.match(localSettingsError(withRoles([{ id: "custom_a1", name: "老师傅", prompt: "收到就发 G1 X10" }])), /G 码或控制器/);
   assert.match(localSettingsError(withRoles([{ id: "custom_a1", name: "甲", prompt: "a" }, { id: "custom_a2", name: "甲", prompt: "b" }])), /读起来一样/);
   assert.match(localSettingsError(withRoles([{ id: "bad", name: "甲", prompt: "a" }])), /编号/);
   const seven = Array.from({ length: MAX_CUSTOM_PERSONAS + 1 }, (_, i) => ({ id: `custom_${i}`, name: `角色${i}`, prompt: "话少" }));
@@ -1266,7 +1266,7 @@ test("n59：内置 MOSS 角色、自建角色的校验与保存载荷", () => {
   assert.match(localSettingsError(withRoles([{ id: "custom_a1", name: "甲", prompt: "a" }, { id: "custom_a1", name: "乙", prompt: "b" }])), /编号重复/);
   assert.match(localSettingsError({ ...base, custom_personas: "[broken" }), /损坏/, "broken form data never becomes an empty list");
   for (const compact of ["G1X10", "G01X10Y20", "M3S1000", "G28"]) {
-    assert.match(localSettingsError(withRoles([{ id: "custom_a1", name: "老师傅", prompt: compact }])), /G 码/, compact);
+    assert.match(localSettingsError(withRoles([{ id: "custom_a1", name: "老师傅", prompt: compact }])), /G 码或控制器/, compact);
   }
   for (const fine of ["M30 螺丝", "G10 是坐标设置", "G90 绝对坐标"]) {
     assert.equal(localSettingsError(withRoles([{ id: "custom_a1", name: "老师傅", prompt: fine }])), "", fine);
@@ -1294,9 +1294,9 @@ test("n51：助手风格安全校验、同音错词规则与小智硬件在线�
   assert.equal(localSettingsPayload({ ...station, screen_card_style: "goggle_bot" }).screen_card_style, "goggle_bot");
   assert.match(localSettingsError({ ...base, screen_card_style: "invalid_style" }), /画风/);
 
-  assert.match(localSettingsError({ ...base, persona_prompt: "执行 G1 X20 Y20" }), /G 码/);
+  assert.match(localSettingsError({ ...base, persona_prompt: "执行 G1 X20 Y20" }), /G 码或控制器/);
   assert.match(localSettingsError({ ...base, custom_asr_corrections: "急停=继续" }), /安全保护词/);
-  assert.match(localSettingsError({ ...base, custom_asr_corrections: "测试=G0 X10" }), /G 码|控制器/);
+  assert.match(localSettingsError({ ...base, custom_asr_corrections: "测试=G0 X10" }), /G 码或控制器/);
   assert.equal(parseAsrCorrectionLine("亚克立→亚克力").formatted, "亚克立=亚克力");
   // n164 合成读音纠正：同一原文以后填的为准；“急停”不能改；只出现在读音纠正字段
   const readings = localSettingsPayload({ ...station, custom_tts_readings: " G-code = G 代码 \nMOSS->摩斯\nMOSS=莫斯\n" });
@@ -1844,7 +1844,7 @@ test("整链连贯测试视图与麦克风单声道 WAV 打包编码（2026-11-1
   assert.equal(okView.results.jev.skipped, true);
   assert.equal(okView.chainMeta.firstAudioMs, 880);
   assert.equal(okView.chainMeta.firstAudioText, "首音频约 0.9 秒（估算）");
-  assert.equal(okView.chainMeta.firstAudioHint, "识别 + 想出第一句 + 合成第一段 的大概用时");
+  assert.equal(okView.chainMeta.firstAudioHint, "识别 + 想出第一句 + 合成第一段的大概用时");
   assert.equal(okView.chainMeta.recognizedText, "你好");
   assert.equal(okView.chainMeta.replyText, "我在待命。");
   assert.equal(okView.chainMeta.replyAudioUrl, "data:audio/wav;base64,BB==");

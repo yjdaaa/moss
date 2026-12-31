@@ -52,7 +52,7 @@ function ExportSettingsPanel() {
     <div id="settings-export" className="m-ui m-card m-settings-card">
       <div className="m-settings-body">
         <p className="m-settings-desc">
-          画板 PNG、场景 JSON、G 码 下载、材料库导出都会保存到这里。不影响运行数据目录。
+          画板 PNG、场景 JSON、G 码下载、材料库导出都会保存到这里。不影响运行数据目录。
         </p>
 
         <div className="m-export-path-box">

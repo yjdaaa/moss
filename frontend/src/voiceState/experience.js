@@ -108,7 +108,7 @@ function customPersonasError(raw) {
     if (!prompt) return `角色“${name}”需要写人设`;
     if (/[\x00-\x09\x0b-\x1f\x7f]/.test(prompt)) return "角色人设不能包含控制字符";
     if ([...prompt].length > 300) return "角色人设最多 300 个字符";
-    if (containsDangerousGcodeOrGrblJs(prompt)) return "角色人设不能包含 G 码 或控制器 $n= 指令";
+    if (containsDangerousGcodeOrGrblJs(prompt)) return "角色人设不能包含 G 码或控制器 $n= 指令";
   }
   return "";
 }
@@ -137,7 +137,7 @@ export function parseAsrCorrectionLine(rawLine) {
   const trimmed = line.trim();
   if (!trimmed) return { empty: true };
   const match = trimmed.match(/^(.*?)(?:=|->|→|＝)(.*)$/);
-  if (!match) return { error: "每条同音纠错请按“错词=正词”填写（如 段木=椴木）" };
+  if (!match) return { error: "每条同音纠错请按“错词=正词”填写（如段木=椴木）" };
   const wrong = match[1].trim();
   const right = match[2].trim();
   if (!wrong || !right) return { error: "同音纠错的错词与正词都不能为空" };
@@ -148,7 +148,7 @@ export function parseAsrCorrectionLine(rawLine) {
     return { error: `安全保护词“${wrong}”不允许被同音纠错改写` };
   }
   if (containsDangerousGcodeOrGrblJs(right)) {
-    return { error: "同音纠错目标词不能包含 G 码 或控制器 $n= 指令" };
+    return { error: "同音纠错目标词不能包含 G 码或控制器 $n= 指令" };
   }
   return { wrong, right, formatted: `${wrong}=${right}` };
 }
@@ -202,7 +202,7 @@ export function experienceSettingsError(form) {
   const prompt = String(form.persona_prompt || "").replace(/\r\n?/g, "\n");
   if (/[\x00-\x09\x0b-\x1f\x7f]/.test(prompt)) return "补充说明不能包含控制字符";
   if ([...prompt.trim()].length > 300) return "补充说明最多 300 个字符";
-  if (containsDangerousGcodeOrGrblJs(prompt)) return "补充说明不能包含 G 码 或控制器 $n= 指令";
+  if (containsDangerousGcodeOrGrblJs(prompt)) return "补充说明不能包含 G 码或控制器 $n= 指令";
   const corrLines = String(form.custom_asr_corrections || "").split(/\r?\n/);
   const seenWrong = new Map();
   for (const line of corrLines) {

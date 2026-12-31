@@ -324,7 +324,7 @@ export default function VoiceHomeCard({ active = true, section, go }) {
                             label="语音别名（对小智说这个名字）"
                             value={entity.alias}
                             disabled={!loaded || busy}
-                            placeholder="例如 书桌灯"
+                            placeholder="例如书桌灯"
                             onChange={(val) => update(index, { alias: val })}
                           />
                           <Check

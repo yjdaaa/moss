@@ -153,7 +153,7 @@ export function BuiltinFlowOverview({ builtin, flow }) {
                 id="voice-builtin-record-chain"
                 onClick={() => void flow.toggleRecordChainTest()}
                 disabled={Boolean((busy && !flow.recordingChain) || flow.mixBusy || flow.pipeline?.running || flow.openingMic)}
-                title="用电脑麦克风录一句真话（最长 3.5 秒，再点立即结束），从 1.判停 到 5.语音合成 真实跑一遍"
+                title="用电脑麦克风录一句真话（最长 3.5 秒，再点立即结束），从 1.判停到 5.语音合成真实跑一遍"
               >
                 {flow.recordingChain ? "说完点此送测…" : flow.openingMic ? "请求麦克风…" : "用麦克风试跑"}
               </Button>

@@ -73,7 +73,7 @@
   - ③「用麦克风试跑」`#voice-builtin-record-chain`（`getUserMedia` 授权弹窗期间锁定防双击并校验卸载守卫、自动 `ctx.resume()` 唤醒挂起上下文，经浏览器 `AudioContext` 采集最长 3.5s 单声道语音并由 `encodeMonoWavDataUrl` 打包 16-bit WAV 送入同一 `chain` 流水线）。
   - 后端失败原因由 `chainTestPipelineView` 原样展示。
   - 任一测试的结果写入对应下拉框下方的 `#voice-builtin-test-<环节>` 与底部 `#voice-builtin-test-summary`；
-  - 试跑整个流程完成后另在 `#voice-builtin-chain-meta` 展示 `#voice-chain-first-audio` `首音频约 X.X 秒（估算）`（n159，一位小数，悬停提示“识别 + 想出第一句 + 合成第一段 的大概用时”，`chainTestPipelineView` 读取后端 `first_audio_ms`）、音源、识别文本、大模型回复及「听测试原音」`#voice-chain-play-input` /「试听合成回复」`#voice-chain-play-reply` 播放按钮。
+  - 试跑整个流程完成后另在 `#voice-builtin-chain-meta` 展示 `#voice-chain-first-audio` `首音频约 X.X 秒（估算）`（n159，一位小数，悬停提示“识别 + 想出第一句 + 合成第一段的大概用时”，`chainTestPipelineView` 读取后端 `first_audio_ms`）、音源、识别文本、大模型回复及「听测试原音」`#voice-chain-play-input` /「试听合成回复」`#voice-chain-play-reply` 播放按钮。
   - 测试期间整栏下拉禁用，切换来源或组件卸载时自动停止试听与录音并清空结果。
   - 浏览器测试 `tests/voice-center.browser.mjs`，单元测试 `tests/voiceState.test.mjs` 与 `voice_builtin::tests::chain_test_runs_five_steps_end_to_end_and_reports_exact_failing_stage`。
 - **下载并启用（n254）**：公用逻辑在 `features/voice/builtin/enableAfterDownload.jsx`。

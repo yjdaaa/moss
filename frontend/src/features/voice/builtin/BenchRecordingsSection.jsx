@@ -96,7 +96,7 @@ export function BenchRecordingsSection({ builtin, active = true }) {
         <div className="m-bench-speaker-add">
           <Field
             id="voice-bench-new-speaker"
-            placeholder="新建标签如 家人 B"
+            placeholder="新建标签如家人 B"
             value={newSpeakerInput}
             disabled={locked}
             onChange={setNewSpeakerInput}
@@ -243,7 +243,7 @@ export function BenchRecordingsSection({ builtin, active = true }) {
             <Button size="sm" variant="sec" id="voice-bench-rec-next" icon={<SkipForward size={14} />} disabled={!guide.canNext} onClick={() => selectSentence(guide.nextIndex)}>
               下一句
             </Button>
-            <span className="m-vb-muted">快捷键：空格 录/停 · 回车 保存并跳下一句</span>
+            <span className="m-vb-muted">快捷键：空格键录/停 · 回车键保存并跳下一句</span>
           </div>
 
           {previewSrc && <audio ref={audioElRef} controls src={previewSrc} className="m-chat-audio" />}

@@ -319,6 +319,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
       const src = readFileSync(path.join(srcRoot, rel), "utf8");
       assert.doesNotMatch(src, /FoldHeader|m-fold/);
       assert.match(src, /m-settings-body/);
+      if (rel.endsWith("ExportSettingsSection.jsx")) assert.match(src, /G 码下载/);
     }
     for (const rel of ["features/settings/ProcessTraceSection.jsx"]) {
       const src = readFileSync(path.join(srcRoot, rel), "utf8");
