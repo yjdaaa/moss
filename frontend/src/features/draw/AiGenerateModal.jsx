@@ -282,22 +282,41 @@ export function AiGenerateModal({
             {footerSummary.fullLine}
           </span>
           <span className="m-draw-ai-foot-acts">
-            <Button
-              id="draw-ai-switch-model-btn"
-              variant="sec"
-              disabled={running}
-              onClick={() => openModelPanel(neededSlot)}
-            >
-              {canEditModels ? "换模型" : "查看模型"}
-            </Button>
-            {running ? (
-              <Button id="draw-ai-cancel" variant="sec" onClick={cancel}>
-                取消
+            {!readiness.ready && status && canEditModels ? (
+              <Button
+                id="draw-ai-setup-btn"
+                variant="pri"
+                disabled={running}
+                onClick={() => openModelPanel(neededSlot)}
+              >
+                去选模型
               </Button>
-            ) : null}
-            <Button id="draw-ai-generate" variant="pri" busy={running} onClick={generate} disabled={running || !status}>
-              {running ? "生成中…" : results.length ? "再来一张" : "生成"}
-            </Button>
+            ) : (
+              <>
+                <Button
+                  id="draw-ai-switch-model-btn"
+                  variant="sec"
+                  disabled={running}
+                  onClick={() => openModelPanel(neededSlot)}
+                >
+                  {canEditModels ? "换模型" : "查看模型"}
+                </Button>
+                {running ? (
+                  <Button id="draw-ai-cancel" variant="sec" onClick={cancel}>
+                    取消
+                  </Button>
+                ) : null}
+                <Button
+                  id="draw-ai-generate"
+                  variant="pri"
+                  busy={running}
+                  onClick={generate}
+                  disabled={running || !status || (!readiness.ready && !canEditModels)}
+                >
+                  {running ? "生成中…" : results.length ? "再来一张" : "生成"}
+                </Button>
+              </>
+            )}
           </span>
         </>
       ) : null}
@@ -333,7 +352,7 @@ export function AiGenerateModal({
                       className="m-draw-ai-channel"
                     >
                       <strong>{item.label}</strong>
-                      <span className="m-mono m-draw-ai-channel-val">{status ? view.text : "读取中…"}</span>
+                      <span className={`${status && view.ready ? "m-mono " : ""}m-draw-ai-channel-val`}>{status ? view.text : "读取中…"}</span>
                     </Chip>
                   );
                 }
@@ -353,7 +372,7 @@ export function AiGenerateModal({
                     onClick={() => toggleChannelConfig(item.key)}
                   >
                     <strong>{item.label}</strong>
-                    <span className="m-mono m-draw-ai-channel-val">{status ? view.text : "读取中…"}</span>
+                    <span className={`${status && view.ready ? "m-mono " : ""}m-draw-ai-channel-val`}>{status ? view.text : "读取中…"}</span>
                     <ChevronDown
                       size={14}
                       aria-hidden="true"
@@ -395,21 +414,7 @@ export function AiGenerateModal({
       ) : (
         <div className="m-draw-ai-form">
           {!readiness.ready && notReadyNotice ? (
-            <Warn
-              id="draw-ai-not-ready"
-              role="note"
-              action={canEditModels ? (
-                <Button
-                  id="draw-ai-setup-btn"
-                  size="sm"
-                  variant="pri"
-                  disabled={running}
-                  onClick={() => openModelPanel(neededSlot)}
-                >
-                  去配置
-                </Button>
-              ) : null}
-            >
+            <Warn id="draw-ai-not-ready" role="note">
               {notReadyNotice}
             </Warn>
           ) : null}
@@ -453,7 +458,7 @@ export function AiGenerateModal({
             <Field
               id="draw-ai-long-side"
               type="number"
-              label="落画布长边"
+              label="图案大小（长边）"
               unit="mm"
               hint="不超过幅面短边的 80%"
               min={5}

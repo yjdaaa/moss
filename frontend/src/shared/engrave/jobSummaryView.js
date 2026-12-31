@@ -61,11 +61,9 @@ const LAYER_KIND_LABEL = {
   cut: "切割",
 };
 
-/** 单层气泵状态短文案：`开(M8)` / `开(M7)` / `关`。 */
+/** 单层气泵状态短文案：`开` / `关`（界面不暴露 M7 / M8 固件指令）。 */
 export function formatLayerAirLabel(layer) {
   if (layer?.air !== true) return "关";
-  const raw = typeof layer?.air_command === "string" ? layer.air_command.trim().toUpperCase() : "";
-  if (raw === "M7" || raw === "M8") return `开(${raw})`;
   return "开";
 }
 

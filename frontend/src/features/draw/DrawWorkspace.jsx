@@ -60,13 +60,13 @@ export function DrawPanels({
       </Group>}
       {["material", "size", "craft"].includes(panel) && <DrawMaterialCard {...materialCardProps} panel={panel} onDone={close} />}
       {panel === "send" && <DrawSendCard {...sendCardProps} />}
-      {["send", "craft"].includes(panel) && status && <p className="m-gnote" role="status">{status}</p>}
+      {panel === "send" && status && <p className="m-gnote" role="status">{status}</p>}
     </Sheet>
   );
 }
 
 export function DrawBar({
-  form, open, empty, onAi, method, busy, workflowId, previewStale, previewError,
+  form, open, empty, method, busy, workflowId, previewStale, previewError,
   result, jobSummary, jobActive, hostReady, canConfirmSend, externalBusy, externalReason,
   openSendConfirmation, runFraming, onOpenConnection, generatePreview,
 }) {
@@ -95,7 +95,7 @@ export function DrawBar({
       </div>
       <div className="m-draw-actions">
         {jobActive ? <Button variant="pri" onClick={() => open("send")}>查看任务</Button>
-          : empty ? <Button variant="pri" onClick={onAi}>让 AI 画</Button>
+          : empty ? <Button variant="pri" id="draw-dock-send-btn" disabled>开始雕刻</Button>
           : previewError && !ready ? <Button variant="pri" disabled={busy} onClick={() => generatePreview()}>重试预览</Button>
           : <>
             <Button id="draw-frame" disabled={blocked || !jobSummary?.actual_width_mm} onClick={runFraming}>走边框</Button>

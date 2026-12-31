@@ -645,7 +645,7 @@ export function DrawPage({
         form, empty, method, busy, workflowId, previewStale, previewError, result, jobSummary,
         hostReady, canConfirmSend, externalBusy, externalReason, openSendConfirmation, runFraming,
         onOpenConnection, generatePreview,
-      }} open={setPanel} onAi={() => setAiGenerateOpen(true)} jobActive={localDrawJobActive} />
+      }} open={setPanel} jobActive={localDrawJobActive} />
       <DrawPanels panel={panel} open={setPanel} drawSyncWarning={drawSyncWarning} onOpenTwin={onOpenTwin} onOpenTwinHistory={onOpenTwinHistory}
           status={status} previewError={previewError} onFitView={board.fitView}
           files={{ importInputRef, importSvgInputRef, downloadScene, downloadPng, hasReferenceBackdrop,

@@ -176,11 +176,9 @@ export function useDrawScenePersistence({
     setCanvasElements(mergedElements);
     setSceneRev(appliedSceneRef.current.sceneRev);
     setHasSceneImages(hasSceneImageElements(parsed.elements));
-    setStatus(
-      parsed.filesDropped
-        ? "已恢复上次的画布；插入的图片太大没有存进本机，需要重新插入"
-        : "已恢复上次的画布",
-    );
+    if (parsed.filesDropped) {
+      setStatus("已恢复上次的画布；插入的图片太大没有存进本机，需要重新插入");
+    }
     return true;
   }, [layersStateRef, setCanvasElements, setHasSceneImages, setLayersState, setSceneRev, setStatus, userViewportTouchedRef]);
 
@@ -241,8 +239,6 @@ export function useDrawScenePersistence({
   useEffect(() => {
     if (initialScene?.filesDropped) {
       setStatus("已恢复上次的画布；插入的图片太大没有存进本机，需要重新插入");
-    } else if (initialScene) {
-      setStatus("已恢复上次的画布");
     }
   }, [initialScene, setStatus]);
 

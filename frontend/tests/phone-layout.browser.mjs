@@ -144,13 +144,14 @@ const drawScene = (vp) => scene(`画板 ${vp}`, { viewport: PHONES[vp] }, async 
     await page.locator("#draw-panel").waitFor();
     assert.equal(await page.locator("#draw-panel").getAttribute("data-panel"), tab);
     await page.waitForTimeout(300);
-    if (tab === "send" && width <= 760) {
-      await page.locator("#draw-send-connection").click();
-      await page.locator("#device-connection-modal").waitFor();
-      await page.locator("#device-conn-close").click();
-    }
     await page.locator("#draw-panel-close").click();
     await page.waitForTimeout(300);
+  }
+  if (width <= 760) {
+    await page.click("#draw-more");
+    await page.locator("#draw-dock-connection").click();
+    await page.locator("#device-connection-modal").waitFor();
+    await page.locator("#device-conn-close").click();
   }
   // 选了绘图工具后，入口与 Excalidraw 的编辑按钮互不遮挡
   await page.click("#draw-tool-shape");

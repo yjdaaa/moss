@@ -96,8 +96,8 @@ export function DrawCraftPanel({
         </CardBlock>}
       {!layered && <Row title="这次自定义功率和速度" subtitle={
         customParams ? "只用这一次，不改材料库" : <span id="draw-params-recommended">{hasRec ? <>
-          按材料推荐：{recPowerPct}% · {recFeedMpm} mm/min · {recPasses} 遍（<span id="draw-params-source"
-            title={recParamSource?.machine_name ? `来自：${recParamSource.machine_name}` : undefined}>{formatParamSourceLabel(recParamSource)}</span>）
+          <span id="draw-params-source"
+            title={recParamSource?.machine_name ? `来自：${recParamSource.machine_name}` : undefined}>{formatParamSourceLabel(recParamSource)}</span>：{recPowerPct}% · {recFeedMpm} mm/min · {recPasses} 遍
         </> : "这种材料还没有推荐值，请打开后自己填"}</span>
       } trailing={<Switch id="draw-custom-params" label="这次自定义功率和速度" checked={customParams} onChange={toggleCustom} />} />}
       {!layered && customParams && <div className="m-draw-grid3">

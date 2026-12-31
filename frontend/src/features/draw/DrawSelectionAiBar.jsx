@@ -1,6 +1,6 @@
 import { Button, Field, Sheet } from "../../ui/index.js";
 import React, { useState } from "react";
-import { Sparkles, Undo2, X } from "lucide-react";
+import { Pencil, Undo2, X } from "lucide-react";
 
 /**
  * 画布底部选中图形微调与就地归层条（DA-05b / DA-12，原地融入底部悬浮药丸，零画布跳动）：
@@ -86,9 +86,9 @@ export function DrawSelectionAiBar({
       ) : null}
       {mode === "single" ? (
         <>
-          <button id="draw-edit" onClick={() => setEditing(true)}><Sparkles size={16} />说一句话改它</button>
+          <button id="draw-edit" onClick={() => setEditing(true)}><Pencil size={15} />说一句话改它</button>
           {button("thicken", "加粗线条")}
-          {button("denoise", "去杂点")}
+          {selection?.kind === "bitmap" ? button("denoise", "去杂点") : null}
           {button("cut_frame", "加切割外框")}
           {layerPicker}
           {selection?.kind !== "bitmap" && <button onClick={onStyle}>线条和遮盖</button>}

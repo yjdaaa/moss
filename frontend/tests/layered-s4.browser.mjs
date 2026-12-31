@@ -396,11 +396,16 @@ try {
     document.querySelector("#draw-keepalive").parentElement.scrollTo(0, 0);
     window.scrollTo(0, 0);
     window.dispatchEvent(new Event("resize"));
+    window.dispatchEvent(new Event("pagehide"));
   });
   await waitTwoFrames();
   const canvasBox = await page.locator("#draw-keepalive .excalidraw canvas.interactive").boundingBox();
   assert.ok(canvasBox);
-  await page.mouse.click(canvasBox.x + 200, canvasBox.y + 190);
+  const viewState = await page.evaluate(() => JSON.parse(localStorage.getItem("moss.draw.scene.v1") || "{}")?.appState || {});
+  const scrollX = Number(viewState.scrollX) || 0;
+  const scrollY = Number(viewState.scrollY) || 0;
+  const zoom = Number(viewState.zoom?.value) || 1;
+  await page.mouse.click(canvasBox.x + (200 + scrollX) * zoom, canvasBox.y + (190 + scrollY) * zoom);
   await page.click("#draw-tab-craft-btn");
   await page.click("#draw-layers-panel-toggle");
   await page.waitForFunction(
@@ -412,6 +417,7 @@ try {
   await page.click("#draw-panel-close");
   await page.locator("#draw-dock-send-btn:enabled").waitFor();
   await page.locator("#draw-dock-preview-summary").click();
+  await page.locator("#draw-raw-path-toggle").click();
   await page.locator("#draw-preview-legend").waitFor({ state: "visible", timeout: 8_000 });
   const legendText = await page.locator("#draw-preview-legend").innerText();
   assert.match(legendText, /灰色：图片雕刻.*蓝色：线条雕刻.*红色：切割/s);
@@ -432,8 +438,9 @@ try {
   await confirmLayers.waitFor({ state: "visible" });
   const confirmText = await confirmLayers.innerText();
   assert.match(confirmText, /图片雕刻.*逐行刻.*功率 30% · 2400 mm\/min · 1 遍 · 吹气 关/s);
-  assert.match(confirmText, /线条雕刻.*只描边.*功率 45% · 1600 mm\/min · 1 遍 · 吹气 开\(M7\)/s);
-  assert.match(confirmText, /切割（会切穿）.*切穿，先里后外.*功率 85% · 360 mm\/min · 2 遍 · 吹气 开\(M8\)/s);
+  assert.match(confirmText, /线条雕刻.*只描边.*功率 45% · 1600 mm\/min · 1 遍 · 吹气 开/s);
+  assert.match(confirmText, /切割（会切穿）.*切穿，先里后外.*功率 85% · 360 mm\/min · 2 遍 · 吹气 开/s);
+  assert.doesNotMatch(confirmText, /M[78]/);
   assert.equal(await confirmLayers.locator(".is-cut[data-layer-kind=cut]").count(), 1, "切割层应带独立醒目样式");
 
   // 门禁测试：焦点移到确认发送按钮上按 Enter 不得确认；点击弹窗空白再按 Enter 不得确认；点背景遮罩只关闭不确认
@@ -482,8 +489,9 @@ try {
   await page.locator("#approval-layers").waitFor({ state: "visible", timeout: 5_000 });
   const approvalLayersText = await page.locator("#approval-layers").innerText();
   assert.match(approvalLayersText, /图片雕刻.*光栅扫描.*气泵 关/s);
-  assert.match(approvalLayersText, /矢量雕刻.*矢量轮廓.*气泵 开\(M7\)/s);
-  assert.match(approvalLayersText, /切割.*切穿.*轮廓切割.*气泵 开\(M8\)/s);
+  assert.match(approvalLayersText, /矢量雕刻.*矢量轮廓.*气泵 开/s);
+  assert.match(approvalLayersText, /切割.*切穿.*轮廓切割.*气泵 开/s);
+  assert.doesNotMatch(approvalLayersText, /M[78]/);
   assert.equal(await page.locator("#approval-layers [data-cut=true]").count(), 1);
   assert.equal(
     await approvalCard.getByTestId("approval-picture").getAttribute("data-invert"),
@@ -542,7 +550,7 @@ try {
   await page.locator("#job-progress-layer-0").waitFor({ state: "visible", timeout: 10_000 });
   assert.equal(
     (await page.locator("#job-progress-layer-0").innerText()).trim(),
-    "第 3 / 3 层 · 切割（轮廓切割）· 气泵 开(M8)",
+    "第 3 / 3 层 · 切割（轮廓切割）· 气泵 开",
   );
 
   // 模拟断线且后续走边框清掉了 jobs，仅剩持续性 manual_air_off_alerts：

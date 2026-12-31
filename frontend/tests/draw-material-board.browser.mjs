@@ -173,6 +173,14 @@ try {
   // 图案宽 50 mm / 材料宽 100 mm = 0.5；图案高 25 mm / 材料高 80 mm = 0.3125
   assert.ok(Math.abs(m0.widthRatio - 0.5) < 0.01, `初始宽比应约 0.5，实测 ${m0.widthRatio}`);
   assert.ok(Math.abs(m0.heightRatio - 25 / 80) < 0.01, `初始高比应约 0.3125，实测 ${m0.heightRatio}`);
+  // A-16：电脑端首次进入有图形的画板自动居中，板子中心落在画布可视区中心附近，不被左上角或工具条压住
+  const initStage = await stageBox();
+  const boardCenterX = m0.board.x + m0.board.width / 2;
+  const boardCenterY = m0.board.y + m0.board.height / 2;
+  const stageCenterX = initStage.x + initStage.width / 2;
+  const stageCenterY = initStage.y + initStage.height / 2;
+  assert.ok(Math.abs(boardCenterX - stageCenterX) < 120, `首次进画板板子应水平居中，偏差=${Math.round(boardCenterX - stageCenterX)}px`);
+  assert.ok(Math.abs(boardCenterY - stageCenterY) < 120, `首次进画板板子应垂直居中，偏差=${Math.round(boardCenterY - stageCenterY)}px`);
 
   // 放大两次 + 用滚轮平移画布
   await page.locator('.m-draw-zoom button[aria-label="放大"]').click();
