@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 局域网和 USB 摄像头看图后不再留存原图
+
+- **现象**：小智用局域网或外置 USB 摄像头看图后，整张原图一直留在内存，但没有任何界面读取它。
+- **根因与修复**：原图本为桌面预览而存，预览从未接上。删除主机展示帧的写入、读取与清理整条链路，原图随本次识图结束释放（n271，用户确认）。**隐私影响**：留存减少；小智自带摄像头预览、对话留图小图、看图授权与零落盘规则不变。
+- **验证**：`verify.mjs --affected` 通过，改动 crate 完整单测与 clippy 通过。Windows 分支待 CI，未连接真实摄像头。
+- **关联**：`crates/moss-voice-server/src/vision.rs::CameraPreviewStore`、`crates/moss-voice-host/src/builtin/{vision,lifecycle}.rs`、`docs/developer/safety/camera.md`。
+
 ### 清理没有任何调用的 Rust 与前端代码
 
 - **现象**：多个 crate 留有 41 项只有定义、没有调用的公开函数和常量，前端另有 3 处，编译器和 lint 都不提示。
