@@ -440,7 +440,7 @@ try {
   state.jobs = [{ job_id: "wf-3", state: "unknown", mode: "network", target: "127.0.0.1:2301" }];
   await page.clock.fastForward(1_100);
   await emergencyBar.waitFor({ timeout: 15_000 });
-  assert.match(await emergencyBar.innerText(), /连接可能中断.*已经停稳/s, "顶部红条展示停机未确认原因与下一步");
+  assert.match(await emergencyBar.innerText(), /连接可能中断.*已确认停稳/s, "顶部红条展示停机未确认原因与下一步");
   assert.equal(await page.locator('[data-banner-kind="halt"]').count(), 0, "首页不再渲染旧停稳横幅");
   assert.equal(await abnormal.count(), 0, "AlertStack 不再重复叠放停机未确认红卡");
   await waitUntil(() => notified.length > notifiedBeforeCancel);

@@ -485,6 +485,167 @@ try {
     }
   }
 
+  // =========================================================================
+  // 4. 返工必改端到端完整点击验证（场景 1～4）：
+  //    ① 同 jobId 停稳+气泵合为一条第 1 档，单按钮「已确认停稳并关气泵」，确认框写全两件事，一次提交只清同 jobId、不动他机；
+  //    ② 可续雕温和取消未进停稳红条但同 jobId 仍属 stateUnknown 时，气泵确认框同样写全停稳与气泵；
+  //    ③ 异 jobId 同机器（含 NETWORK: 前缀与缺省端口）：先点气泵只问气泵且停稳必保留；再点停稳写明含气泵并连带清同机气泵；
+  //    ④ 不同机器互不影响。
+  // =========================================================================
+  {
+    const ackCalls = [];
+    const { context, page, st, open } = await openApp(env, {
+      kind: "desktop",
+      viewport: { width: 1440, height: 900 },
+      theme: "light",
+      jobs: [
+        { job_id: "job-both", workflow_id: "wf-both", state: "unknown", target: "192.0.2.10:23" },
+      ],
+      airOff: [
+        { job_id: "job-both", target: "NETWORK:192.0.2.10", manual_air_off_hint: "连接中断，请手动关闭气泵" },
+        { job_id: "air-other", target: "192.0.2.11:23", manual_air_off_hint: "书房机请手动关闭气泵" },
+      ],
+      handler(reqPath, body, state) {
+        if (reqPath === "/api/machines") return { machines: MACHINES };
+        if (reqPath === "/api/jobs/stop-targets") {
+          return { jobs: state.jobs, manual_air_off_alerts: state.airOff, can_acknowledge_stop: true };
+        }
+        if (reqPath === "/api/jobs/acknowledge-stop") {
+          ackCalls.push(body);
+          const dropped = state.jobs.find((j) => j.job_id === body.job_id) || null;
+          state.jobs = state.jobs.filter((j) => j.job_id !== body.job_id);
+          const canon = (t) => String(t || "").trim().toLowerCase().replace(/^network:/, "").replace(/^(?!.*:)(.+)$/, "$1:23");
+          const airBefore = state.airOff.length;
+          state.airOff = state.airOff.filter(
+            (a) => a.job_id !== body.job_id && !(dropped && canon(dropped.target) === canon(a.target)),
+          );
+          return { acknowledged: true, air_off_acknowledged: state.airOff.length !== airBefore };
+        }
+        return null;
+      },
+    });
+    try {
+      await open("/");
+      const bar = page.locator("#emergency-alert-bar");
+      await bar.waitFor({ state: "visible", timeout: 10_000 });
+
+      // (1) 同 jobId 合一：总条目为 2（job-both 合一 + 书房机 air-other），不是 3 条
+      assert.equal(await bar.getAttribute("data-emergency-count"), "2", "同 jobId 两类提醒必须合为 1 条");
+      assert.match(await bar.innerText(), /停机结果未确认，且请手动关闭气泵/);
+      assert.match(await bar.innerText(), /激光已熄灭.*激光头已停稳.*气泵已手动关闭/);
+      assert.equal((await page.getByTestId("emergency-primary-action").innerText()).trim(), "已确认停稳并关气泵");
+
+      await page.getByTestId("emergency-primary-action").click();
+      const dlg1 = page.getByTestId("app-dialog");
+      await dlg1.waitFor();
+      const dlg1Text = await dlg1.innerText();
+      assert.match(dlg1Text, /激光已熄灭/);
+      assert.match(dlg1Text, /激光头已完全停稳/);
+      assert.match(dlg1Text, /气泵已手动关闭/);
+      await dlg1.locator('[data-dialog-action="confirm"]').click();
+      await dlg1.waitFor({ state: "detached" });
+
+      assert.deepEqual(ackCalls.at(-1), { job_id: "job-both", confirmed: true });
+      // 只清了 job-both，书房机 air-other 仍留在红条里
+      await bar.filter({ hasText: "书房雕刻机（192.0.2.11:23）" }).waitFor({ timeout: 5_000 });
+      assert.equal(await bar.getAttribute("data-emergency-count"), "1");
+
+      // (2) 可续雕温和取消未进停稳红条，但同 jobId 仍在 stateUnknown + 有气泵提醒 → 确认框写全停稳与气泵
+      st.recent = [st.workflow("wf-gentle-air", {
+        status: "cancelled",
+        send_result: {
+          can_resume: true,
+          resume_boundary_source: "device_hold_ln",
+          resumable_from_line: 30,
+          lines_completed: 30,
+          lines_sent: 30,
+          total_lines: 100,
+          mode: "network",
+          target: "192.0.2.10:23",
+        },
+      })];
+      st.jobs = [{ job_id: "wf-gentle-air", workflow_id: "wf-gentle-air", state: "unknown", target: "192.0.2.10:23" }];
+      st.airOff = [{ job_id: "wf-gentle-air", target: "192.0.2.10:23", manual_air_off_hint: "请手动关闭气泵" }];
+      await open("/");
+      await bar.filter({ hasText: "请手动关闭气泵" }).waitFor({ timeout: 10_000 });
+      assert.equal((await page.getByTestId("emergency-primary-action").innerText()).trim(), "已确认停稳并关气泵");
+      await page.getByTestId("emergency-primary-action").click();
+      const dlg2 = page.getByTestId("app-dialog");
+      await dlg2.waitFor();
+      const dlg2Text = await dlg2.innerText();
+      assert.match(dlg2Text, /激光已熄灭/);
+      assert.match(dlg2Text, /激光头已完全停稳/);
+      assert.match(dlg2Text, /气泵已手动关闭/);
+      await dlg2.locator('[data-dialog-action="confirm"]').click();
+      await dlg2.waitFor({ state: "detached" });
+      assert.deepEqual(ackCalls.at(-1), { job_id: "wf-gentle-air", confirmed: true });
+      await bar.waitFor({ state: "detached", timeout: 5_000 });
+
+      // (3) 不同 jobId、同一台机器（含前缀/大小写差异）+ 另一台机器 air-other：
+      st.recent = [];
+      st.jobs = [{ job_id: "halt-same-m", workflow_id: "wf-sm", state: "unknown", target: "NETWORK:192.0.2.10" }];
+      st.airOff = [
+        { job_id: "air-same-m", target: "192.0.2.10:23", manual_air_off_hint: "客厅机请关气泵" },
+        { job_id: "air-other", target: "192.0.2.11:23", manual_air_off_hint: "书房机请关气泵" },
+      ];
+      await wake(page);
+      await bar.waitFor({ state: "visible", timeout: 5_000 });
+      assert.equal(await bar.getAttribute("data-emergency-count"), "3");
+
+      // (3a) 展开列表先只点同机的 air-same-m：确认框只问气泵、不提停稳，确认后 halt-same-m 与 air-other 必须留在红条
+      await page.getByTestId("emergency-more-toggle").click();
+      const airSameBtn = bar.locator('button[data-alert-id="air-off:air-same-m"]');
+      await airSameBtn.waitFor({ state: "visible" });
+      await airSameBtn.click();
+      const dlg3a = page.getByTestId("app-dialog");
+      await dlg3a.waitFor();
+      const dlg3aText = await dlg3a.innerText();
+      assert.match(dlg3aText, /气泵/);
+      assert.doesNotMatch(dlg3aText, /激光已熄灭/, "异 jobId 只确认气泵时不得宣称清除停稳");
+      await dlg3a.locator('[data-dialog-action="confirm"]').click();
+      await dlg3a.waitFor({ state: "detached" });
+      assert.deepEqual(ackCalls.at(-1), { job_id: "air-same-m", confirmed: true });
+      await page.waitForFunction(
+        () => document.getElementById("emergency-alert-bar")?.getAttribute("data-emergency-count") === "2",
+        null,
+        { timeout: 5_000 },
+      );
+      assert.match(await bar.innerText(), /停机结果未确认/, "异 jobId 只确认气泵后，同机停机未确认必须留着");
+
+      // (3b) 恢复同机异编号气泵 air-same-m-2，现在点 halt-same-m 的「已确认停稳」：确认框写明含气泵，确认后同机两条都清、书房机 air-other 仍留着
+      st.airOff = [
+        { job_id: "air-same-m-2", target: "192.0.2.10:23", manual_air_off_hint: "客厅机请关气泵" },
+        { job_id: "air-other", target: "192.0.2.11:23", manual_air_off_hint: "书房机请关气泵" },
+      ];
+      await wake(page);
+      await page.waitForFunction(
+        () => document.getElementById("emergency-alert-bar")?.getAttribute("data-emergency-count") === "3",
+        null,
+        { timeout: 5_000 },
+      );
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="emergency-primary-action"]')?.getAttribute("data-swap-guard") !== "true",
+        null,
+        { timeout: 3_000 },
+      );
+      assert.equal((await page.getByTestId("emergency-primary-action").innerText()).trim(), "已确认停稳");
+      await page.getByTestId("emergency-primary-action").click();
+      const dlg3b = page.getByTestId("app-dialog");
+      await dlg3b.waitFor();
+      const dlg3bText = await dlg3b.innerText();
+      assert.match(dlg3bText, /激光已熄灭/);
+      assert.match(dlg3bText, /气泵已手动关闭/);
+      await dlg3b.locator('[data-dialog-action="confirm"]').click();
+      await dlg3b.waitFor({ state: "detached" });
+      assert.deepEqual(ackCalls.at(-1), { job_id: "halt-same-m", confirmed: true });
+      await bar.filter({ hasText: "书房雕刻机（192.0.2.11:23）" }).waitFor({ timeout: 5_000 });
+      assert.equal(await bar.getAttribute("data-emergency-count"), "1", "确认客厅机停稳只清客厅机停稳与气泵，书房机不受影响");
+      assert.deepEqual(st.errors, []);
+    } finally {
+      await context.close();
+    }
+  }
+
   console.log("EMERGENCY_BAR_BROWSER_TEST=PASS");
 } finally {
   await env.close();

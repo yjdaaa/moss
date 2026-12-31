@@ -31,13 +31,18 @@ after(async () => {
 // 每个用例开始前走真实的“已确认停稳”接口清掉，相当于操作者已到现场核实。
 beforeEach(async () => {
   const targets = await (await fetch(`${API_BASE}/api/jobs/stop-targets`)).json();
-  for (const job of targets.result?.jobs || []) {
+  const ackIds = new Set([
+    ...(targets.result?.jobs || []).map((job) => job.job_id),
+    ...(targets.result?.manual_air_off_alerts || []).map((alert) => alert.job_id),
+  ]);
+  for (const jobId of ackIds) {
+    if (!jobId) continue;
     const res = await fetch(`${API_BASE}/api/jobs/acknowledge-stop`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ job_id: job.job_id, confirmed: true }),
+      body: JSON.stringify({ job_id: jobId, confirmed: true }),
     });
-    assert.equal(res.status, 200, `清理待确认停止任务失败: ${job.job_id}`);
+    assert.equal(res.status, 200, `清理待确认停止/气泵任务失败: ${jobId}`);
   }
   // API 套件及前一个用例可能仍连着另一台回环模拟器。各用例独立握手。
   const disconnected = await fetch(API_BASE + "/api/connection/disconnect", {
@@ -704,6 +709,107 @@ test("[UI-09] 统一两点对位全流程（FakeGrbl）：开刻弹层单次点�
     assert.equal(await page.getByRole("group", { name: "十字点动方向" }).count(), 0);
     assert.equal(await page.locator("#wb-reg-pointer-fire").count(), 0);
     assert.equal(await page.locator("#wb-reg-preview").isDisabled(), true);
+  } catch (error) {
+    await diagnose(error);
+  } finally {
+    await context.close();
+    rec.close();
+  }
+});
+
+test("[UI-10] 紧急红条同任务停稳+气泵合一（真实 moss-host + FakeGrbl 断线）：单条第 1 档展示与一次确认同时清除两端记录", async () => {
+  const rec = await startRecordingGrbl({
+    ackDelayMs: 25,
+    dropAfterPattern: /^M8\b/i,
+    dropAfterLinesFollowingMatch: 2,
+  });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const page = await context.newPage();
+  const diagnose = traceApi(page);
+  try {
+    await page.goto(API_BASE + "/");
+    await connect(page, rec.port);
+
+    // 1. 通过真实首页「打开文件」上传含 M8 气泵指令的 G-code，开刻途中由模拟器主动断开 TCP 触发断线
+    const gcodeLines = [
+      "G21",
+      "G90",
+      "M8",
+      "M4 S120",
+      ...Array.from({ length: 30 }, (_, i) => `G1 X${(i + 1).toFixed(1)} Y0.0 F1200`),
+      "M5",
+      "M9",
+    ];
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.getByTestId("home-make-gcode").click(),
+    ]);
+    await chooser.setFiles({
+      name: "e2e_air_drop.gcode",
+      mimeType: "text/plain",
+      buffer: Buffer.from(`${gcodeLines.join("\n")}\n`, "utf8"),
+    });
+    await fresh(page);
+
+    await page.getByTestId("make-primary-btn").filter({ hasText: "开始雕刻" }).click();
+    const confirmSend = dialog(page).getByRole("button", { name: "确认开刻", exact: true });
+    await confirmSend.waitFor();
+    await confirmSend.click();
+    await dialog(page).waitFor({ state: "detached" });
+
+    // 2. 等待真实后端在断线后把同一 job_id 同时写入 uncertain_jobs 与 manual_air_off_alerts
+    let matchedJobId = "";
+    await waitFor(async () => false, "", 0).catch(() => {});
+    const deadline = Date.now() + STEP_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const res = await (await fetch(`${API_BASE}/api/jobs/stop-targets`)).json();
+      const jobs = res.result?.jobs || [];
+      const airs = res.result?.manual_air_off_alerts || [];
+      const hit = jobs.find((j) => j.state === "unknown" && airs.some((a) => a.job_id === j.job_id));
+      if (hit) {
+        matchedJobId = hit.job_id;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    assert.ok(matchedJobId, "真实 moss-host 在含 M8 断线后必须对同一 job_id 同时产生停机未确认与气泵提醒");
+
+    // 3. 真实前端红条必须将同任务两类合为 1 条（第 1 档，无“还有 1 条”），单按钮写明「已确认停稳并关气泵」
+    const bar = page.locator("#emergency-alert-bar");
+    await bar.waitFor({ state: "visible", timeout: STEP_TIMEOUT_MS });
+    assert.equal(await bar.getAttribute("data-emergency-count"), "1", "同 job_id 两类提醒必须合为 1 条展示");
+    assert.equal(await page.getByTestId("emergency-more-toggle").count(), 0, "合一后不得再拆成“还有 1 条”");
+    const barText = await bar.innerText();
+    assert.match(barText, /停机结果未确认，且请手动关闭气泵/);
+    assert.match(barText, /激光已熄灭.*激光头已停稳.*气泵已手动关闭/);
+    assert.equal((await page.getByTestId("emergency-primary-action").innerText()).trim(), "已确认停稳并关气泵");
+
+    // 4. 点红条主按钮弹出确认框，确认框逐项写全三项，确认后发一次 /api/jobs/acknowledge-stop 并同时清空后端两端记录
+    await page.getByTestId("emergency-primary-action").click();
+    const ackDlg = dialog(page);
+    await ackDlg.waitFor();
+    const ackDlgText = await ackDlg.innerText();
+    assert.match(ackDlgText, /激光已熄灭/);
+    assert.match(ackDlgText, /激光头已完全停稳/);
+    assert.match(ackDlgText, /气泵已手动关闭/);
+
+    const ackResponsePromise = page.waitForResponse(
+      (res) => res.url().endsWith("/api/jobs/acknowledge-stop") && res.request().method() === "POST",
+    );
+    await ackDlg.locator('[data-dialog-action="confirm"]').click();
+    const ackResponse = await ackResponsePromise;
+    assert.equal(ackResponse.status(), 200);
+    const ackReqBody = ackResponse.request().postDataJSON();
+    assert.deepEqual(ackReqBody, { job_id: matchedJobId, confirmed: true });
+    const ackJson = await ackResponse.json();
+    assert.equal(ackJson.success, true);
+    assert.equal(ackJson.result?.acknowledged, true);
+    assert.equal(ackJson.result?.air_off_acknowledged, true);
+
+    await bar.waitFor({ state: "detached", timeout: STEP_TIMEOUT_MS });
+    const afterTargets = await (await fetch(`${API_BASE}/api/jobs/stop-targets`)).json();
+    assert.deepEqual(afterTargets.result?.jobs || [], [], "确认后后端 uncertain_jobs 应清空");
+    assert.deepEqual(afterTargets.result?.manual_air_off_alerts || [], [], "确认后后端 manual_air_off_alerts 应同步清空");
   } catch (error) {
     await diagnose(error);
   } finally {

@@ -127,9 +127,16 @@ export function useEmergencyAlerts({
       try {
         let outcome = null;
         if (item.kind === EMERGENCY_KINDS.HALT) {
-          outcome = await homeData?.acknowledgeHalt?.(item.job);
+          outcome = await homeData?.acknowledgeHalt?.({
+            ...item.job,
+            includesAirOff: Boolean(item.includesAirOff),
+            alsoClearsAirOnConfirm: Boolean(item.alsoClearsAirOnConfirm),
+          });
         } else if (item.kind === EMERGENCY_KINDS.AIR_OFF) {
-          outcome = await homeData?.acknowledgeAirOff?.(item.alert);
+          outcome = await homeData?.acknowledgeAirOff?.({
+            ...item.alert,
+            alsoClearsStopOnConfirm: Boolean(item.alsoClearsStopOnConfirm),
+          });
         } else if (item.kind === EMERGENCY_KINDS.ALARM) {
           outcome = await homeData?.unlockAlarm?.();
         }

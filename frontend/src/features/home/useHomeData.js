@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../ui/appDialog.js";
+import { EMERGENCY_KINDS, resolveEmergencyConfirmSpec } from "../../shared/alerts/emergencyAlerts.js";
 import { emitDeviceLog } from "../../shared/device/deviceConnection.js";
 import { estopPressCount, onEstopPressed } from "../../shared/job/estopBus.js";
 import { createHeadSafeActionRunner, resolveHeadJogGuard } from "../../shared/device/registrationState.js";
@@ -153,42 +154,49 @@ export function useHomeData({
     });
   }, []);
 
-  // 1. 确认手动关气泵（经确认弹窗 + 后端 /api/jobs/acknowledge-stop，返回结果供红条保留/报错）
+  // 1. 确认手动关气泵（经统一确认框语义 + 后端 /api/jobs/acknowledge-stop，返回结果供红条保留/报错）
   const acknowledgeAirOff = useCallback(async (alert) => {
     if (!alert?.jobId) return { ok: false, error: "缺少任务编号" };
-    const ok = await showConfirm("请确认已经在机器旁手动关掉了气泵。", {
-      title: "确认已关闭气泵？",
+    const spec = resolveEmergencyConfirmSpec(
+      { kind: EMERGENCY_KINDS.AIR_OFF, ...alert },
+      {
+        activeJobs: activeJobsRef.current?.jobs || [],
+        airAlerts: activeJobsRef.current?.airAlerts || [],
+      },
+    );
+    const ok = await showConfirm(spec.message, {
+      title: spec.title,
       tone: "warning",
-      confirmText: "我已关闭气泵",
+      confirmText: spec.confirmText,
       cancelText: "取消",
     });
     if (!ok) return { ok: false, cancelled: true };
     setBusyAction("air-off");
     try {
       const res = await activeJobsRef.current?.acknowledgeAirOff?.(alert);
+      if (res?.ok && spec.confirmText === "已确认停稳并关气泵") void loadRecent({ silent: true });
       return res || { ok: false, error: "确认失败，请重试" };
     } finally {
       setBusyAction("");
     }
-  }, []);
+  }, [loadRecent]);
 
-  // 2. 急停 / 停机未确认 → 确认停稳（同机若有气泵未关提醒一并在确认框写明；返回结果供红条保留/报错）
+  // 2. 急停 / 停机未确认 → 已确认停稳（同任务或同机若有气泵未关，确认框逐项写全；返回结果供红条保留/报错）
   const acknowledgeHalt = useCallback(async (job) => {
     if (!job?.jobId) return { ok: false, error: "缺少任务编号" };
-    const sameAir = (activeJobsRef.current?.airAlerts || []).some(
-      (item) => item.jobId === job.jobId || (job.target && item.target && item.target === job.target),
-    );
-    const ok = await showConfirm(
-      sameAir
-        ? "请确认已经在机器旁检查过：激光已熄灭、激光头已完全停稳，且气泵已手动关闭，再移除停机提醒。"
-        : "请确认已经在机器旁检查过：激光已熄灭、激光头已完全停稳，再移除停机提醒。",
+    const spec = resolveEmergencyConfirmSpec(
+      { kind: EMERGENCY_KINDS.HALT, ...job },
       {
-        title: "确认设备已停稳？",
-        tone: "warning",
-        confirmText: "已经停稳",
-        cancelText: "取消",
+        activeJobs: activeJobsRef.current?.jobs || [],
+        airAlerts: activeJobsRef.current?.airAlerts || [],
       },
     );
+    const ok = await showConfirm(spec.message, {
+      title: spec.title,
+      tone: "warning",
+      confirmText: spec.confirmText,
+      cancelText: "取消",
+    });
     if (!ok) return { ok: false, cancelled: true };
     setBusyAction("halt");
     try {

@@ -7,7 +7,9 @@ import { ssrLoadModule } from "./_viteSsr.mjs";
 const {
   deriveEmergencyAlerts,
   formatEmergencyMachineLabel,
+  resolveEmergencyConfirmSpec,
   sanitizeAirOffHint,
+  targetsMatchCanonical,
 } = await ssrLoadModule("/src/shared/alerts/emergencyAlerts.js");
 const { EmergencyAlertBar } = await ssrLoadModule("/src/app/EmergencyAlertBar.jsx");
 
@@ -97,7 +99,118 @@ test("清单 #6/#15：不可确认态与报警禁用条件准确透出，无假�
   assert.match(html, /请在电脑端确认/);
   assert.match(html, /还有 2 条/);
   assert.doesNotMatch(html, /aria-label="关闭"/, "红条绝不提供跳过关闭叉号");
-  assert.doesNotMatch(html, /已经停稳<\/span><\/button>/, "不可确认时不渲染假按钮");
+  assert.doesNotMatch(html, /已确认停稳<\/span><\/button>/, "不可确认时不渲染假按钮");
+});
+
+test("返工 1：同 jobId 同时有停机未确认与气泵未关时合为一条（第 1 档），标题说明与确认框均写全两件事", () => {
+  const activeJobs = [
+    { jobId: "job-same", workflowId: "wf-same", stateUnknown: true, target: "192.0.2.10:23", canAcknowledgeStop: true },
+  ];
+  const airAlerts = [
+    { jobId: "job-same", target: "NETWORK:192.0.2.10:23", hint: "连接中断，请手动关闭气泵", canAcknowledge: true },
+  ];
+  const items = deriveEmergencyAlerts({ activeJobs, airAlerts, estopCount: 0 });
+  assert.equal(items.length, 1, "同 jobId 两类提醒必须合为 1 条，避免点气泵顺手清掉停稳");
+  assert.equal(items[0].id, "halt:job-same");
+  assert.equal(items[0].priority, 1);
+  assert.equal(items[0].includesAirOff, true);
+  assert.match(items[0].title, /停机结果未确认.*气泵/);
+  assert.match(items[0].detail, /激光已熄灭.*激光头.*停稳.*气泵已手动关闭/);
+  assert.equal(items[0].actionLabel, "已确认停稳并关气泵");
+
+  const spec = resolveEmergencyConfirmSpec(items[0], { activeJobs, airAlerts });
+  assert.match(spec.message, /激光已熄灭/);
+  assert.match(spec.message, /激光头已完全停稳/);
+  assert.match(spec.message, /气泵已手动关闭/);
+  assert.equal(spec.confirmText, "已确认停稳并关气泵");
+
+  // 纯停稳（无同任务/同机气泵）按钮统一为「已确认停稳」
+  const plain = deriveEmergencyAlerts({ activeJobs, airAlerts: [] });
+  assert.equal(plain[0].actionLabel, "已确认停稳");
+  assert.equal(resolveEmergencyConfirmSpec(plain[0], { activeJobs, airAlerts: [] }).confirmText, "已确认停稳");
+});
+
+test("返工 2：可续雕温和取消未进停稳红条，但同 jobId 气泵提醒对应任务仍为 stateUnknown 时确认框写全停稳与气泵", () => {
+  const activeJobs = [
+    { jobId: "wf-gentle", workflowId: "wf-gentle", stateUnknown: true, target: "192.0.2.10:23", canAcknowledgeStop: true },
+  ];
+  const recentWorks = [
+    {
+      workflow_id: "wf-gentle",
+      status: "cancelled",
+      send_result: {
+        can_resume: true,
+        resume_boundary_source: "device_hold_ln",
+        resumable_from_line: 30,
+        lines_completed: 30,
+        lines_sent: 30,
+        total_lines: 100,
+      },
+    },
+  ];
+  const airAlerts = [
+    { jobId: "wf-gentle", target: "192.0.2.10:23", hint: "请手动关闭气泵", canAcknowledge: true },
+  ];
+  const items = deriveEmergencyAlerts({ activeJobs, airAlerts, recentWorks });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].kind, "air-off");
+  assert.equal(items[0].alsoClearsStopOnConfirm, true);
+
+  const spec = resolveEmergencyConfirmSpec(items[0], { activeJobs, airAlerts });
+  assert.match(spec.message, /激光已熄灭/);
+  assert.match(spec.message, /激光头已完全停稳/);
+  assert.match(spec.message, /气泵已手动关闭/);
+});
+
+test("返工 3：不同 jobId 同机器（含前缀/大小写/缺省端口/串口）——确认停稳写明含气泵，只确认气泵不涉及停稳", () => {
+  assert.equal(targetsMatchCanonical("network:192.0.2.10:23", "192.0.2.10:23"), true);
+  assert.equal(targetsMatchCanonical("NETWORK:192.0.2.10", "tcp://192.0.2.10:23/"), true);
+  assert.equal(targetsMatchCanonical("network:MyHost.Local:23", "myhost.local"), true);
+  assert.equal(targetsMatchCanonical("network:[FE80::1]:23", "[fe80::1]"), true);
+  assert.equal(targetsMatchCanonical("serial:com3:115200", "COM3@115200"), true);
+  assert.equal(targetsMatchCanonical("serial://\\\\.\\com3@115200", "serial:COM3:115200"), true);
+  assert.equal(targetsMatchCanonical("serial:com3", "\\\\.\\COM3"), true);
+  assert.equal(targetsMatchCanonical("192.0.2.10:23", "192.0.2.11:23"), false);
+
+  const activeJobs = [
+    { jobId: "halt-1", workflowId: "wf-h1", stateUnknown: true, target: "NETWORK:192.0.2.10", canAcknowledgeStop: true },
+  ];
+  const airAlerts = [
+    { jobId: "air-2", target: "192.0.2.10:23", hint: "请手动关闭气泵", canAcknowledge: true },
+  ];
+  const items = deriveEmergencyAlerts({ activeJobs, airAlerts });
+  assert.deepEqual(items.map((x) => x.id), ["halt:halt-1", "air-off:air-2"]);
+  assert.equal(items[0].alsoClearsAirOnConfirm, true);
+  assert.equal(items[1].alsoClearsStopOnConfirm, false);
+
+  const haltSpec = resolveEmergencyConfirmSpec(items[0], { activeJobs, airAlerts });
+  assert.match(haltSpec.message, /激光已熄灭/);
+  assert.match(haltSpec.message, /气泵已手动关闭/);
+
+  const airSpec = resolveEmergencyConfirmSpec(items[1], { activeJobs, airAlerts });
+  assert.match(airSpec.message, /气泵/);
+  assert.doesNotMatch(airSpec.message, /激光已熄灭/, "只确认异编号气泵时不应宣称会清掉停稳任务");
+});
+
+test("返工 4：不同机器的停机未确认与气泵未关互不影响，各自仅问本项", () => {
+  const activeJobs = [
+    { jobId: "halt-a", workflowId: "wf-ha", stateUnknown: true, target: "network:192.0.2.10:23", canAcknowledgeStop: true },
+  ];
+  const airAlerts = [
+    { jobId: "air-b", target: "network:192.0.2.11:23", hint: "请手动关闭气泵", canAcknowledge: true },
+  ];
+  const items = deriveEmergencyAlerts({ activeJobs, airAlerts });
+  assert.deepEqual(items.map((x) => x.id), ["halt:halt-a", "air-off:air-b"]);
+  assert.equal(items[0].alsoClearsAirOnConfirm, false);
+  assert.equal(items[1].alsoClearsStopOnConfirm, false);
+
+  const haltSpec = resolveEmergencyConfirmSpec(items[0], { activeJobs, airAlerts });
+  assert.doesNotMatch(haltSpec.message, /气泵/);
+  assert.equal(haltSpec.confirmText, "已确认停稳");
+
+  const airSpec = resolveEmergencyConfirmSpec(items[1], { activeJobs, airAlerts });
+  assert.doesNotMatch(airSpec.message, /激光已熄灭/);
+  assert.equal(airSpec.confirmText, "我已关闭气泵");
 });
 
 test("清单 #5/#11/#16：失败原因就地显示、忙碌锁按钮、含读屏播报区与机器名格式化", () => {

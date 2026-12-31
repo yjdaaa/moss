@@ -462,7 +462,7 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
   const approvalSource = readFileSync(path.join(srcRoot, "app/ApprovalCenter.jsx"), "utf8");
   assert.match(approvalSource, /approval-agent-preview/);
   const emergencySource = readFileSync(path.join(srcRoot, "shared/alerts/emergencyAlerts.js"), "utf8");
-  assert.match(emergencySource, /已经停稳/);
+  assert.match(emergencySource, /已确认停稳/);
   const dockSource = readFileSync(path.join(srcRoot, "app/JobProgressDock.jsx"), "utf8");
   assert.doesNotMatch(dockSource, /已确认停稳/);
   {

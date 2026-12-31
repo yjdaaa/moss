@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, JOB_WAKEUP_EVENT, postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../ui/appDialog.js";
+import { targetsMatchCanonical } from "../shared/alerts/emergencyAlerts.js";
 import { exportFile, savedMessage } from "../shared/lib/saveFile.js";
 import { runExclusive } from "../shared/engrave/workbenchParams.js";
 import {
@@ -269,7 +270,7 @@ export function useActiveJobs({
         setJobs((prev) => prev.filter((item) => item.jobId !== view.jobId));
         if (res?.data?.result?.air_off_acknowledged !== false) {
           setAirAlerts((prev) =>
-            prev.filter((item) => item.jobId !== view.jobId && (!view.target || item.target !== view.target)),
+            prev.filter((item) => item.jobId !== view.jobId && !targetsMatchCanonical(view.target, item.target)),
           );
         } else {
           setAirAlerts((prev) => prev.filter((item) => item.jobId !== view.jobId));
@@ -298,10 +299,21 @@ export function useActiveJobs({
     try {
       const res = await depsRef.current.postJsonFn("/api/jobs/acknowledge-stop", acknowledgeAirOffPayload(alert));
       if (res?.ok && res?.data?.success) {
+        // 与后端 handle_jobs_acknowledge_stop 严格对齐：只有当该 jobId 同时在未知任务表里被清掉时，
+        // 才连带按规范目标清同机气泵；若该 jobId 只是独立气泵提醒，只清本条气泵，绝不误删异编号停机未确认任务。
+        let droppedUnknownTarget = "";
+        setJobs((prev) => {
+          const hit = prev.find((item) => item.stateUnknown && item.jobId === alert.jobId);
+          if (hit) droppedUnknownTarget = hit.target || alert.target || "";
+          return hit ? prev.filter((item) => !(item.stateUnknown && item.jobId === alert.jobId)) : prev;
+        });
         setAirAlerts((prev) =>
-          prev.filter((item) => item.jobId !== alert.jobId && (!alert.target || item.target !== alert.target)),
+          prev.filter(
+            (item) =>
+              item.jobId !== alert.jobId
+              && !(droppedUnknownTarget && targetsMatchCanonical(droppedUnknownTarget, item.target)),
+          ),
         );
-        setJobs((prev) => prev.filter((item) => !(item.stateUnknown && item.jobId === alert.jobId)));
         setNote("已确认手动关闭气泵");
         return { ok: true };
       }
