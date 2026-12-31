@@ -515,6 +515,6 @@ test("C1-5：工作台非数字厚度（surface）规整后再请求推荐，材
     const html = renderToStaticMarkup(React.createElement(MaterialRecipeSheet, {
       open: true, materialName: surfaceInitial.name, thicknessKey: "surface", mode: "raster",
     }));
-    assert.match(html, /表面通用/);
+    assert.match(html, /不分厚度（只刻表面）/);
     assert.doesNotMatch(html, /3 ?mm 厚|recipe-save-surface-btn/);
 });

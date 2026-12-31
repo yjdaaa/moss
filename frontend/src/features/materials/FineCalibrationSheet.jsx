@@ -45,7 +45,7 @@ function CalibrationDiagram({ kind, material }) {
                     opacity="0.86"
                   />
                 ))}
-                <text x={x + 28} y="96" fontSize="11" textAnchor="middle" fill={look.ink} opacity="0.85">
+                <text x={x + 28} y="98" fontSize="12" textAnchor="middle" fill={look.ink} opacity="0.85">
                   速度 {i + 1}
                 </text>
               </g>
@@ -68,11 +68,11 @@ function CalibrationDiagram({ kind, material }) {
           <rect x="44" y="28" width="94" height="50" rx="2" fill={look.ink} opacity="0.58" />
           <rect x="44" y="28" width="12" height="50" fill={look.ink} opacity="0.55" />
           <rect x="126" y="28" width="12" height="50" fill={look.ink} opacity="0.55" />
-          <text x="91" y="96" fontSize="11" textAnchor="middle" fill={look.ink} opacity="0.85">
+          <text x="91" y="98" fontSize="12" textAnchor="middle" fill={look.ink} opacity="0.85">
             左块：不过扫描
           </text>
           <rect x="182" y="28" width="94" height="50" rx="2" fill={look.ink} opacity="0.62" />
-          <text x="229" y="96" fontSize="11" textAnchor="middle" fill={look.ink} opacity="0.85">
+          <text x="229" y="98" fontSize="12" textAnchor="middle" fill={look.ink} opacity="0.85">
             右块：当前过扫描
           </text>
         </svg>
@@ -82,16 +82,16 @@ function CalibrationDiagram({ kind, material }) {
   if (kind === "kerf") {
     return (
       <PreviewBox status="ready" className="m-cal-diagram-pv">
-        <svg viewBox="0 0 320 120" className="m-cal-diagram-svg" role="img" aria-label="20 mm 切缝补偿测试方块示意">
+        <svg viewBox="0 0 320 128" className="m-cal-diagram-svg" role="img" aria-label="20 mm 切缝补偿测试方块示意">
           <defs>
             <pattern id="calWoodKerf" patternUnits="userSpaceOnUse" width="120" height="120">
               <image href={look.texture} width="120" height="120" preserveAspectRatio="xMidYMid slice" />
             </pattern>
           </defs>
-          <rect x="8" y="10" width="304" height="100" rx="10" fill="url(#calWoodKerf)" />
-          <rect x="122" y="24" width="76" height="56" rx="2" fill="none" stroke={look.ink} strokeWidth="2.4" />
-          <line x1="122" y1="92" x2="198" y2="92" stroke={look.ink} strokeWidth="1.2" opacity="0.8" />
-          <text x="160" y="104" fontSize="11" textAnchor="middle" fill={look.ink} opacity="0.85">
+          <rect x="8" y="8" width="304" height="112" rx="10" fill="url(#calWoodKerf)" />
+          <rect x="122" y="18" width="76" height="54" rx="2" fill="none" stroke={look.ink} strokeWidth="2.4" />
+          <line x1="122" y1="84" x2="198" y2="84" stroke={look.ink} strokeWidth="1.2" opacity="0.8" />
+          <text x="160" y="104" fontSize="12" textAnchor="middle" fill={look.ink} opacity="0.85">
             设计 20.00 mm · 用卡尺量实测边长
           </text>
         </svg>
@@ -117,7 +117,7 @@ const SHEET_META = {
   kerf: {
     title: "切缝补偿",
     symptom: "切下来的零件比设计尺寸小一圈、拼插太松",
-    how: "按切割参数切一个 20 mm 方块（会切穿材料），用卡尺量实际边长，软件自动算出每边切缝补偿。",
+    how: "切下 20 mm 方块后用卡尺量实际边长，填在下方自动算出每边切缝补偿。",
     genLabel: "生成切缝块",
   },
   time: {
@@ -191,6 +191,7 @@ export function FineCalibrationSheet({
       onClose={onClose}
       title={meta.title}
       size="sm"
+      headerLeft={null}
       data-testid="fine-cal-sheet"
       data-cal-kind={kind}
       footer={
@@ -253,7 +254,7 @@ export function FineCalibrationSheet({
 
         {kind !== "time" && surface ? (
           <Warn tone="warn" data-testid="fine-cal-surface-warn">
-            「表面通用」条目没有具体厚度，不能做这项测试。请回到上一页切到一个具体厚度（如 3 mm）。
+            「不分厚度（只刻表面）」条目没有具体厚度，不能做这项测试。请回到上一页切到一个具体厚度（如 3 mm）。
           </Warn>
         ) : null}
 
@@ -280,7 +281,6 @@ export function FineCalibrationSheet({
         <CalibrationDiagram kind={kind} material={material} />
 
         <Group>
-          <Row title="治什么毛病" subtitle={meta.symptom} />
           <Row title="怎么做" subtitle={meta.how} />
           {kind !== "time" ? (
             <Row

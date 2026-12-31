@@ -135,7 +135,8 @@ test("MaterialDetailPage SSR：embedded 隐藏返回与外层大标题、无材�
   assert.match(embedded, /data-embedded="true"/);
   assert.match(embedded, /<h2 class="m-matd-name">椴木<\/h2>/);
   assert.match(embedded, /这台机器试过/);
-  assert.match(embedded, /软件自动选功率和速度，你不用记/);
+  assert.match(embedded, /已记录「客厅 10W」实测参数/);
+  assert.match(embedded, /速度 mm\/min/);
 
   // 3. 阳极氧化铝（表面通用、深底面）：不含切断卡片，样图标记 dark-surface
   const anodized = renderToStaticMarkup(

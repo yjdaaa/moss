@@ -125,26 +125,24 @@ export function CardReadControlsView({
 
   if (listError && calibrations.length === 0) {
     return (
-      <CardBlock>
-        <Warn
-          tone="error"
-          id="ai-card-read-list-error"
-          action={(
-            <Button
-              size="sm"
-              variant="sec"
-              id="ai-card-read-list-retry"
-              icon={<RefreshCw aria-hidden="true" />}
-              busy={listLoading}
-              onClick={() => onRefreshList?.()}
-            >
-              重试
-            </Button>
-          )}
-        >
-          读取测试卡列表失败：{listError}
-        </Warn>
-      </CardBlock>
+      <Warn
+        tone="error"
+        id="ai-card-read-list-error"
+        action={(
+          <Button
+            size="sm"
+            variant="sec"
+            id="ai-card-read-list-retry"
+            icon={<RefreshCw aria-hidden="true" />}
+            busy={listLoading}
+            onClick={() => onRefreshList?.()}
+          >
+            重试
+          </Button>
+        )}
+      >
+        读取测试卡列表失败：{listError}
+      </Warn>
     );
   }
 
@@ -170,7 +168,7 @@ export function CardReadControlsView({
         ref={pickerAnchor}
         id="ai-card-read-select"
         title="选择测试卡"
-        value={selectedLabel}
+        subtitle={selectedLabel}
         chevron
         disabled={controlsLocked}
         onClick={() => setPickerOpen(true)}
@@ -191,7 +189,7 @@ export function CardReadControlsView({
         <div className="m-advanced-actions">
           <label
             id="ai-card-read-pick-btn"
-            className={`m-btn m-btn-pri m-advanced-upload-btn${controlsLocked ? " is-disabled" : ""}`}
+            className={`m-btn ${hasResultOrError ? "m-btn-sec" : "m-btn-pri"} m-advanced-upload-btn${controlsLocked ? " is-disabled" : ""}`}
           >
             <span className="m-btn-label">
               {readingBusy ? <RefreshCw className="m-spinner-ic" aria-hidden="true" /> : <Upload aria-hidden="true" />}
@@ -281,86 +279,176 @@ export function CardReadResultView({
 
   return (
     <div className="m-advanced-stack" id="ai-card-read-result">
-      <RectifiedCardImage imageUrl={imageUrl} overlays={overlays} />
+      <div className="m-card-read-top">
+        <div className="m-card-read-media">
+          <RectifiedCardImage imageUrl={imageUrl} overlays={overlays} />
+        </div>
 
-      <Group label="读卡推荐" id="ai-card-read-recs">
-        <CardBlock className="m-advanced-actions" id="ai-card-read-quality">
-          <Pill tone={confidence.level === "high" ? "ok" : confidence.level === "low" ? "bad" : "warn"}>
-            {confidence.label}
-          </Pill>
-          <span className="m-advanced-note">{confidence.text}</span>
-        </CardBlock>
+        <div className="m-card-read-side m-advanced-stack">
+          <Group label="读卡推荐" id="ai-card-read-recs">
+            <CardBlock className="m-advanced-actions" id="ai-card-read-quality">
+              <Pill tone={confidence.level === "high" ? "ok" : confidence.level === "low" ? "bad" : "warn"}>
+                {confidence.label}
+              </Pill>
+              <span className="m-advanced-note">{confidence.text}</span>
+            </CardBlock>
 
-        {effective.raster ? (
-          <Row
-            id="ai-card-read-rec-raster"
-            title={`雕刻推荐 #${effective.raster.cell_number}${effective.raster.is_manual_override ? "（已手动改选）" : ""}`}
-            subtitle={(
-              <>
-                <span className="m-num" id="ai-card-read-raster-line">
-                  {formatRecommendationLine(effective.raster)}
-                </span>
-                {effective.raster.unmet_notice ? (
+            {effective.raster ? (
+              <Row
+                id="ai-card-read-rec-raster"
+                title={`雕刻推荐 #${effective.raster.cell_number}${effective.raster.is_manual_override ? "（已手动改选）" : ""}`}
+                subtitle={(
                   <>
-                    <br />
-                    <span className="m-advanced-alert" id="ai-card-read-raster-unmet" role="note">
-                      {effective.raster.unmet_notice}
+                    <span className="m-num" id="ai-card-read-raster-line">
+                      {formatRecommendationLine(effective.raster)}
                     </span>
+                    {effective.raster.unmet_notice ? (
+                      <>
+                        <br />
+                        <span className="m-advanced-alert" id="ai-card-read-raster-unmet" role="note">
+                          {effective.raster.unmet_notice}
+                        </span>
+                      </>
+                    ) : null}
                   </>
+                )}
+                trailing={effective.raster.is_manual_override && onResetOverride ? (
+                  <Button
+                    size="sm"
+                    variant="sec"
+                    icon={<RotateCcw aria-hidden="true" />}
+                    onClick={() => onResetOverride("raster")}
+                  >
+                    恢复推荐
+                  </Button>
                 ) : null}
-              </>
-            )}
-            trailing={effective.raster.is_manual_override && onResetOverride ? (
-              <Button
-                size="sm"
-                variant="sec"
-                icon={<RotateCcw aria-hidden="true" />}
-                onClick={() => onResetOverride("raster")}
-              >
-                恢复推荐
-              </Button>
+              />
             ) : null}
-          />
-        ) : null}
 
-        {effective.photo ? (
-          <Row
-            id="ai-card-read-rec-photo"
-            title={`照片推荐 #${effective.photo.cell_number}${effective.photo.is_manual_override ? "（已手动改选）" : ""}`}
-            subtitle={(
-              <>
-                <span className="m-num" id="ai-card-read-photo-line">
-                  {formatRecommendationLine(effective.photo, { includeMidtone: true })}
-                </span>
-                {midtoneNote ? (
+            {effective.photo ? (
+              <Row
+                id="ai-card-read-rec-photo"
+                title={`照片推荐 #${effective.photo.cell_number}${effective.photo.is_manual_override ? "（已手动改选）" : ""}`}
+                subtitle={(
                   <>
-                    <br />
-                    <span>{midtoneNote}</span>
-                  </>
-                ) : null}
-                {effective.photo.unmet_notice ? (
-                  <>
-                    <br />
-                    <span className="m-advanced-alert" id="ai-card-read-photo-unmet" role="note">
-                      {effective.photo.unmet_notice}
+                    <span className="m-num" id="ai-card-read-photo-line">
+                      {formatRecommendationLine(effective.photo, { includeMidtone: true })}
                     </span>
+                    {midtoneNote ? (
+                      <>
+                        <br />
+                        <span>{midtoneNote}</span>
+                      </>
+                    ) : null}
+                    {effective.photo.unmet_notice ? (
+                      <>
+                        <br />
+                        <span className="m-advanced-alert" id="ai-card-read-photo-unmet" role="note">
+                          {effective.photo.unmet_notice}
+                        </span>
+                      </>
+                    ) : null}
                   </>
+                )}
+                trailing={effective.photo.is_manual_override && onResetOverride ? (
+                  <Button
+                    size="sm"
+                    variant="sec"
+                    icon={<RotateCcw aria-hidden="true" />}
+                    onClick={() => onResetOverride("photo")}
+                  >
+                    恢复推荐
+                  </Button>
                 ) : null}
-              </>
-            )}
-            trailing={effective.photo.is_manual_override && onResetOverride ? (
-              <Button
-                size="sm"
-                variant="sec"
-                icon={<RotateCcw aria-hidden="true" />}
-                onClick={() => onResetOverride("photo")}
-              >
-                恢复推荐
-              </Button>
+              />
             ) : null}
-          />
-        ) : null}
-      </Group>
+          </Group>
+
+          <Group label="保存到机器" id="ai-card-read-save">
+            <CardBlock className="m-advanced-stack">
+              {readOnly ? (
+                <Warn tone="info" id="ai-card-read-readonly">
+                  当前是只读连接，请在电脑上保存。
+                </Warn>
+              ) : !canSaveToMachine ? (
+                <Warn
+                  tone="warn"
+                  id="ai-card-read-need-machine"
+                  action={(
+                    <Button
+                      size="sm"
+                      variant="sec"
+                      id="ai-card-read-connect"
+                      icon={<Link2 aria-hidden="true" />}
+                      onClick={() => onOpenConnection?.()}
+                    >
+                      连接设备
+                    </Button>
+                  )}
+                >
+                  {isConnected
+                    ? "连上这台机器后才能保存（请先在连接设备面板测试连接，把机器记入名册）"
+                    : "连上这台机器后才能保存"}
+                </Warn>
+              ) : (
+                <>
+                  <Check
+                    id="ai-card-read-save-raster"
+                    checked={effectiveSaveRaster}
+                    disabled={saving || !effective.raster}
+                    onChange={(checked) => onSaveRasterChange?.(checked)}
+                    label="存雕刻参数"
+                  />
+                  <Check
+                    id="ai-card-read-save-photo"
+                    checked={effectiveSavePhoto}
+                    disabled={saving || !effective.photo}
+                    onChange={(checked) => onSavePhotoChange?.(checked)}
+                    label="存照片参数"
+                  />
+                  <Check
+                    id="ai-card-read-save-library"
+                    checked={Boolean(alsoUpdateLibrary && effectiveSaveRaster)}
+                    disabled={saving || !effectiveSaveRaster}
+                    onChange={(checked) => onAlsoUpdateLibraryChange?.(checked)}
+                    label="雕刻参数同时更新通用推荐"
+                  />
+                  <div className="m-card-read-save-bar">
+                    <Button
+                      variant="pri"
+                      id="ai-card-read-save-btn"
+                      busy={saving}
+                      disabled={nothingChecked}
+                      onClick={() => onSave?.()}
+                    >
+                      {saving ? "保存中…" : "保存到这台机器"}
+                    </Button>
+                    {machineDisplayName ? (
+                      <span className="m-advanced-note">目标：{machineDisplayName}</span>
+                    ) : null}
+                  </div>
+                  {nothingChecked ? (
+                    <p className="m-advanced-note">
+                      {!effective.raster && !effective.photo
+                        ? "请先在下方深浅表点选一格作为推荐"
+                        : "请至少勾选一项要保存的参数"}
+                    </p>
+                  ) : null}
+                </>
+              )}
+
+              {saveFeedback ? (
+                <Warn
+                  id="ai-card-read-save-feedback"
+                  tone={saveFeedback.tone === "bad" ? "error" : saveFeedback.tone === "warn" ? "warn" : "info"}
+                >
+                  {saveFeedback.text}
+                </Warn>
+              ) : null}
+            </CardBlock>
+          </Group>
+        </div>
+      </div>
 
       {warnings.length > 0 ? (
         <Warn tone="warn" title="注意事项" id="ai-card-read-warnings">
@@ -440,89 +528,6 @@ export function CardReadResultView({
           </CardBlock>
         </Group>
       ) : null}
-
-      <Group label="保存到机器" id="ai-card-read-save">
-        <CardBlock className="m-advanced-stack">
-          {readOnly ? (
-            <Warn tone="info" id="ai-card-read-readonly">
-              当前是只读连接，请在电脑上保存。
-            </Warn>
-          ) : !canSaveToMachine ? (
-            <Warn
-              tone="warn"
-              id="ai-card-read-need-machine"
-              action={(
-                <Button
-                  size="sm"
-                  variant="sec"
-                  id="ai-card-read-connect"
-                  icon={<Link2 aria-hidden="true" />}
-                  onClick={() => onOpenConnection?.()}
-                >
-                  连接设备
-                </Button>
-              )}
-            >
-              {isConnected
-                ? "连上这台机器后才能保存（请先在连接设备面板测试连接，把机器记入名册）"
-                : "连上这台机器后才能保存"}
-            </Warn>
-          ) : (
-            <>
-              <Check
-                id="ai-card-read-save-raster"
-                checked={effectiveSaveRaster}
-                disabled={saving || !effective.raster}
-                onChange={(checked) => onSaveRasterChange?.(checked)}
-                label="存雕刻参数"
-              />
-              <Check
-                id="ai-card-read-save-photo"
-                checked={effectiveSavePhoto}
-                disabled={saving || !effective.photo}
-                onChange={(checked) => onSavePhotoChange?.(checked)}
-                label="存照片参数"
-              />
-              <Check
-                id="ai-card-read-save-library"
-                checked={Boolean(alsoUpdateLibrary && effectiveSaveRaster)}
-                disabled={saving || !effectiveSaveRaster}
-                onChange={(checked) => onAlsoUpdateLibraryChange?.(checked)}
-                label="雕刻参数同时更新通用推荐"
-              />
-              <Button
-                variant="pri"
-                id="ai-card-read-save-btn"
-                busy={saving}
-                disabled={nothingChecked}
-                className="m-advanced-primary"
-                onClick={() => onSave?.()}
-              >
-                {saving ? "保存中…" : "保存到这台机器"}
-              </Button>
-              {machineDisplayName ? (
-                <p className="m-advanced-note">保存目标：{machineDisplayName}</p>
-              ) : null}
-              {nothingChecked ? (
-                <p className="m-advanced-note">
-                  {!effective.raster && !effective.photo
-                    ? "请先在上方深浅表点选一格作为推荐"
-                    : "请至少勾选一项要保存的参数"}
-                </p>
-              ) : null}
-            </>
-          )}
-
-          {saveFeedback ? (
-            <Warn
-              id="ai-card-read-save-feedback"
-              tone={saveFeedback.tone === "bad" ? "error" : saveFeedback.tone === "warn" ? "warn" : "info"}
-            >
-              {saveFeedback.text}
-            </Warn>
-          ) : null}
-        </CardBlock>
-      </Group>
     </div>
   );
 }
@@ -555,9 +560,11 @@ export function CardReadCard({
     await cardRead.readPhoto(file);
   };
 
+  const isEmptyListError = Boolean(cardRead.listError && cardRead.calibrations.length === 0);
+
   return (
     <div className="m-advanced-stack" id="ai-card-read">
-      <Group note={<span id="ai-card-read-desc">上传综合测试卡照片，自动量出每格深浅和中间调，确认后存进这台机器。</span>}>
+      {isEmptyListError ? (
         <CardReadControlsView
           calibrations={cardRead.calibrations}
           listLoading={cardRead.listLoading}
@@ -573,13 +580,31 @@ export function CardReadCard({
           onPhotoSelected={handlePhotoSelected}
           onOpenTestCard={onOpenTestCard}
         />
+      ) : (
+        <Group>
+          <CardReadControlsView
+            calibrations={cardRead.calibrations}
+            listLoading={cardRead.listLoading}
+            listLoaded={cardRead.listLoaded}
+            listError={cardRead.listError}
+            selectedCardId={cardRead.selectedCardId}
+            readingBusy={cardRead.busy}
+            savingBusy={cardRead.saving}
+            hasResultOrError={Boolean(cardRead.reading || cardRead.error)}
+            touchCamera={cardRead.touchCamera}
+            onSelectCardChange={handleSelectCardChange}
+            onRefreshList={() => void cardRead.loadCalibrations()}
+            onPhotoSelected={handlePhotoSelected}
+            onOpenTestCard={onOpenTestCard}
+          />
 
-        {cardRead.busy ? (
-          <CardBlock id="ai-card-read-loading">
-            <Spinner inline label="正在读卡…" />
-          </CardBlock>
-        ) : null}
-      </Group>
+          {cardRead.busy ? (
+            <CardBlock id="ai-card-read-loading">
+              <Spinner inline label="正在读卡…" />
+            </CardBlock>
+          ) : null}
+        </Group>
+      )}
 
       {cardRead.error ? (
         <Warn tone="error" id="ai-card-read-error" title={cardRead.error.title}>

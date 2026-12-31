@@ -154,7 +154,7 @@ test("服务端标定摘要列表规整与选项标签格式化", () => {
   assert.equal(normalized[1].has_card_reading, false);
 
   assert.equal(formatTestCardOptionLabel(normalized[1]), "椴木 · 3 mm · 12/13 14:05");
-  assert.equal(formatTestCardOptionLabel(normalized[0]), "阳极铝 · 表面通用 · 12/13 15:20");
+  assert.equal(formatTestCardOptionLabel(normalized[0]), "阳极铝 · 表面 · 12/13 15:20");
   assert.deepEqual(normalizeCalibrationSummaries(null), []);
 });
 
@@ -606,7 +606,7 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
       }),
     );
     assert.match(neitherRecHtml, /id="ai-card-read-save-btn"[^>]*disabled=""|disabled=""[^>]*id="ai-card-read-save-btn"/);
-    assert.match(neitherRecHtml, /请先在上方深浅表点选一格作为推荐/);
+    assert.match(neitherRecHtml, /请先在下方深浅表点选一格作为推荐/);
 
     // 保存进行中须锁定选卡、刷新与重选照片控件，防止切卡串写保存反馈（2026-12-15）
     const savingLockedHtml = renderToStaticMarkup(

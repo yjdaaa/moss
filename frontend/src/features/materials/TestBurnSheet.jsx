@@ -5,13 +5,10 @@ import { formatWorkspaceLimitsLabel } from "../../shared/device/deviceConnection
 import { defaultSelectCellSaveTarget } from "../../shared/materials/machineMaterials.js";
 import {
   LASER_CLASS_OPTIONS,
-  axisOptionsForMode,
   isSurfaceKey,
   laserClassLabel,
-  modeOptionsForThickness,
   percentToPowerScale,
   powerScaleToPercent,
-  swapMatrixAxis,
   thicknessChipLabel,
 } from "./materialLabState.js";
 import { materialLook } from "../../materials/materialLook.js";
@@ -35,6 +32,7 @@ import {
 } from "../../ui/index.js";
 import { CardReadPanel } from "./CardReadPanel.jsx";
 import { TestBurnBoard } from "./TestBurnBoard.jsx";
+import { TestBurnGridCountRows, TestBurnMatrixAxes } from "./TestBurnGridFields.jsx";
 import { formatSavedTestBurnOutcome, sortedThicknessKeys } from "./materialHelpers.js";
 import { useCardReading } from "./useCardReading.js";
 import { useCurrentMachine } from "./useCurrentMachine.js";
@@ -193,7 +191,7 @@ function TestBurnSheetView({
             : "涂满";
       const cell = res.cell || {};
       const paramsLine = cell.power != null && cell.speed != null
-        ? `${powerScaleToPercent(cell.power)}% · ${cell.speed}`
+        ? `${powerScaleToPercent(cell.power)}% · ${cell.speed} mm/min`
         : cell.line_interval_mm != null
           ? `线距 ${cell.line_interval_mm} mm`
           : "";
@@ -226,7 +224,7 @@ function TestBurnSheetView({
     }
     const primaryRec = effective?.raster || effective?.photo;
     const paramsLine = primaryRec
-      ? `${primaryRec.power_percent ?? powerScaleToPercent(primaryRec.laser_max_power)}% · ${primaryRec.feed_rate}`
+      ? `${primaryRec.power_percent ?? powerScaleToPercent(primaryRec.laser_max_power)}% · ${primaryRec.feed_rate} mm/min`
       : "";
     setSavedSummary(
       formatSavedTestBurnOutcome({
@@ -343,20 +341,38 @@ function TestBurnSheetView({
     );
   };
 
+  const showStatusWarn = useMemo(() => {
+    const status = String(testBurn.matrixStatus || "").trim();
+    if (!status || step === 3) return false;
+    if (step === 1) {
+      return Boolean(
+        testBurn.matrixSendState?.connectionLost
+        || isStoppedOrFailed
+        || /失败|急停|停机|异常|未知|报警|断/.test(status),
+      );
+    }
+    if (step === 2) {
+      if (status.includes("放好材料就能开始") || status.includes("准备好了")) return false;
+      if (cardRead.reading && !/失败|异常|报警/.test(status)) return false;
+    }
+    return true;
+  }, [testBurn.matrixStatus, step, testBurn.matrixSendState?.connectionLost, isStoppedOrFailed, cardRead.reading]);
+
   return (
     <Sheet
       open={open}
       onClose={handleClose}
       title={STEP_TITLES[step]}
       size="sm"
-      closeLabel={step === 1 ? "收起" : step === 3 ? "" : "取消"}
+      headerLeft={step === 1 || step === 3 ? null : undefined}
+      closeLabel="取消"
       headerRight={<Steps total={4} current={step} label="试刻步骤" />}
       data-testid="test-burn-sheet"
       data-test-step={step}
       footer={renderFooter()}
     >
       <div className="m-mat-stack">
-        {testBurn.matrixStatus && step !== 3 ? (
+        {showStatusWarn ? (
           <Warn
             tone={
               testBurn.matrixSendState?.connectionLost || isStoppedOrFailed || testBurn.matrixStatus.includes("失败")
@@ -392,13 +408,13 @@ function TestBurnSheetView({
               note={
                 testBurn.matrixPreview?.width_mm && testBurn.matrixPreview?.height_mm
                   ? `需要至少 ${Number(testBurn.matrixPreview.width_mm).toFixed(0)} × ${Number(testBurn.matrixPreview.height_mm).toFixed(0)} mm 的边角料；以当前激光头位置为左下角。`
-                  : `按当前设置估算约 ${testBurn.estimate.widthMm} × ${testBurn.estimate.heightMm} mm，点击「开始试刻」先生成并显示准确尺寸与用时。`
+                  : "以当前激光头位置为左下角，点「开始试刻」后先生成并显示准确尺寸与用时。"
               }
             >
               <Row
                 swatch={<Swatch image={materialLook(activeMaterial).swatch} />}
                 title={activeMaterial}
-                subtitle={`厚度 ${thicknessChipLabel(activeThickness)}`}
+                subtitle={isSurfaceKey(activeThickness) ? "不分厚度（只刻表面）" : `厚度 ${activeThickness} mm`}
                 value={materialNames.length > 1 || thicknessKeys.length > 1 ? (matPickerOpen ? "收起" : "换材料") : undefined}
                 chevron={materialNames.length > 1 || thicknessKeys.length > 1}
                 onClick={
@@ -411,8 +427,8 @@ function TestBurnSheetView({
               {matPickerOpen && (materialNames.length > 1 || thicknessKeys.length > 1) ? (
                 <CardBlock className="m-mat-stack">
                   {materialNames.length > 1 ? (
-                    <div className="m-mat-inline-actions">
-                      {materialNames.slice(0, 8).map((mat) => (
+                    <div className="m-mat-inline-actions m-mat-picker-list">
+                      {materialNames.map((mat) => (
                         <Button
                           key={mat}
                           variant={mat === activeMaterial ? "pri" : "sec"}
@@ -469,7 +485,7 @@ function TestBurnSheetView({
               ) : null}
 
               <Row
-                tile={<Tile tone="indigo" icon={<Move />} />}
+                tile={<Tile tone="gray" icon={<Move />} />}
                 title={machine.connected ? "移动激光头" : "先连接雕刻机"}
                 subtitle={
                   machine.connected
@@ -517,46 +533,7 @@ function TestBurnSheetView({
 
                   {testBurn.matrixTestType === "matrix" ? (
                     <>
-                      <Segmented
-                        size="sm"
-                        label="标定用途"
-                        value={testBurn.matrixMode}
-                        onChange={testBurn.changeMatrixMode}
-                        options={modeOptionsForThickness(activeThickness).map((m) => ({
-                          value: m.id,
-                          label: m.id === "raster" ? "涂满" : m.id === "outline" ? "描边" : "切断",
-                        }))}
-                      />
-                      <div className="m-mat-grid2">
-                        <Segmented
-                          size="sm"
-                          label="列参数"
-                          value={testBurn.matrixXAxis}
-                          onChange={(val) => {
-                            const next = swapMatrixAxis(testBurn.matrixXAxis, testBurn.matrixYAxis, "x", val);
-                            testBurn.setMatrixXAxis(next.xAxis);
-                            if (next.yAxis !== testBurn.matrixYAxis) testBurn.setMatrixYAxis(next.yAxis);
-                          }}
-                          options={axisOptionsForMode(testBurn.matrixMode).map((a) => ({
-                            value: a.id,
-                            label: a.label,
-                          }))}
-                        />
-                        <Segmented
-                          size="sm"
-                          label="行参数"
-                          value={testBurn.matrixYAxis}
-                          onChange={(val) => {
-                            const next = swapMatrixAxis(testBurn.matrixXAxis, testBurn.matrixYAxis, "y", val);
-                            testBurn.setMatrixYAxis(next.yAxis);
-                            if (next.xAxis !== testBurn.matrixXAxis) testBurn.setMatrixXAxis(next.xAxis);
-                          }}
-                          options={axisOptionsForMode(testBurn.matrixMode).map((a) => ({
-                            value: a.id,
-                            label: a.label,
-                          }))}
-                        />
-                      </div>
+                      <TestBurnMatrixAxes testBurn={testBurn} activeThickness={activeThickness} />
                       {(testBurn.matrixXAxis === "power" || testBurn.matrixYAxis === "power") ? (
                         <div className="m-mat-grid2">
                           <Field
@@ -600,24 +577,34 @@ function TestBurnSheetView({
                         </div>
                       ) : null}
                       {(testBurn.matrixXAxis === "passes" || testBurn.matrixYAxis === "passes") ? (
-                        <div className="m-mat-grid2">
-                          <Stepper
-                            label="最少遍数"
-                            value={testBurn.matrixPassesMin}
-                            onChange={testBurn.setMatrixPassesMin}
-                            min={1}
-                            max={10}
-                            unit="遍"
+                        <>
+                          <Row
+                            title="最少遍数"
+                            trailing={
+                              <Stepper
+                                label="最少遍数"
+                                value={testBurn.matrixPassesMin}
+                                onChange={testBurn.setMatrixPassesMin}
+                                min={1}
+                                max={10}
+                                unit="遍"
+                              />
+                            }
                           />
-                          <Stepper
-                            label="最多遍数"
-                            value={testBurn.matrixPassesMax}
-                            onChange={testBurn.setMatrixPassesMax}
-                            min={1}
-                            max={10}
-                            unit="遍"
+                          <Row
+                            title="最多遍数"
+                            trailing={
+                              <Stepper
+                                label="最多遍数"
+                                value={testBurn.matrixPassesMax}
+                                onChange={testBurn.setMatrixPassesMax}
+                                min={1}
+                                max={10}
+                                unit="遍"
+                              />
+                            }
                           />
-                        </div>
+                        </>
                       ) : null}
                     </>
                   ) : null}
@@ -656,24 +643,7 @@ function TestBurnSheetView({
                       }
                     />
                   ) : (
-                    <div className="m-mat-grid2">
-                      <Stepper
-                        label="行数"
-                        value={testBurn.matrixRows}
-                        onChange={testBurn.setMatrixRows}
-                        min={1}
-                        max={25}
-                        unit="行"
-                      />
-                      <Stepper
-                        label="列数"
-                        value={testBurn.matrixCols}
-                        onChange={testBurn.setMatrixCols}
-                        min={1}
-                        max={25}
-                        unit="列"
-                      />
-                    </div>
+                    <TestBurnGridCountRows testBurn={testBurn} />
                   )}
 
                   <Row
@@ -783,7 +753,7 @@ function TestBurnSheetView({
             <>
               <Group>
                 <Row
-                  tile={<Tile tone="orange" icon={<Camera />} />}
+                  tile={<Tile tone="gray" icon={<Camera />} />}
                   title="给选中的历史卡拍照读数"
                   subtitle="正上方拍、整张卡进画面、避开反光"
                   trailing={
@@ -831,7 +801,7 @@ function TestBurnSheetView({
               {isCardTest ? (
                 <Group>
                   <Row
-                    tile={<Tile tone="orange" icon={<Camera />} />}
+                    tile={<Tile tone="gray" icon={<Camera />} />}
                     title="拍张照，自动挑"
                     subtitle={
                       cardRead.reading

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
-import { Folder, FolderInput, Layers, Plus, SlidersHorizontal } from "lucide-react";
+import { FolderInput, Layers, Plus, SlidersHorizontal } from "lucide-react";
 import { LIBRARY_NOT_READY_REASON } from "./materialLabState.js";
-import { materialLook } from "../../materials/materialLook.js";
+import { resolveMaterialDetailLook } from "./materialSampleLook.js";
 import {
   Button,
   CardBlock,
@@ -9,6 +9,7 @@ import {
   Field,
   Group,
   Row,
+  Spinner,
   SplitNavItem,
   SplitNavList,
   Swatch,
@@ -78,6 +79,12 @@ export function MaterialsPage({
   } = library;
 
   const totalCount = Object.keys(materials || {}).length;
+  const showSearch = totalCount > 0 || Boolean(searchQuery.trim());
+  const addDisabledReason = error
+    ? LIBRARY_NOT_READY_REASON
+    : !loaded
+      ? "正在读取材料库…"
+      : "只读端不可添加材料";
 
   const sheets = (
     <>
@@ -113,16 +120,18 @@ export function MaterialsPage({
         data-testid="materials-page"
         data-library-ready={ready ? "true" : "false"}
       >
-        <div className="m-mat-side-search">
-          <Field
-            type="search"
-            value={searchQuery}
-            onChange={setSearchQuery}
-            placeholder="找材料，比如松木、皮革"
-            aria-label="找材料"
-            data-testid="materials-search-input"
-          />
-        </div>
+        {showSearch ? (
+          <div className="m-mat-side-search">
+            <Field
+              type="search"
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="找材料，比如松木、皮革"
+              aria-label="找材料"
+              data-testid="materials-search-input"
+            />
+          </div>
+        ) : null}
 
         {readOnly ? (
           <div className="m-mat-side-banner">
@@ -150,7 +159,7 @@ export function MaterialsPage({
                 </Button>
               }
             >
-              {error}。读到之前停用新建和导入。
+              {error}。读到之前停用新建和导入（仍可导出备份）。
             </Warn>
           </div>
         ) : null}
@@ -163,10 +172,10 @@ export function MaterialsPage({
 
         <SplitNavList label="材料列表" data-testid="materials-list-group">
           {!ready && !loaded && !error ? (
-            <p className="m-mat-side-note" role="status">正在读取材料库…</p>
-          ) : error ? (
-            <p className="m-mat-side-note">暂时读不到材料列表，请点上方重试。</p>
-          ) : totalCount === 0 ? (
+            <div className="m-mat-side-note" role="status">
+              <Spinner inline label="正在读取材料库…" />
+            </div>
+          ) : error ? null : totalCount === 0 ? (
             <p className="m-mat-side-note">还没有材料</p>
           ) : filteredMaterials.length === 0 ? (
             <div className="m-mat-side-empty">
@@ -178,12 +187,13 @@ export function MaterialsPage({
           ) : (
             filteredMaterials.map((matName) => {
               const matObj = materials[matName];
-              const look = materialLook(matName);
+              const look = resolveMaterialDetailLook(matName);
               const source = resolveMaterialListSource(matName, matObj, machine.registeredMachine);
               return (
                 <SplitNavItem
                   key={matName}
-                  swatch={look.swatch}
+                  swatch={look.hasTexture ? look.swatch : null}
+                  icon={look.hasTexture ? null : <Layers />}
                   title={matName}
                   subtitle={formatThicknessSummary(matObj)}
                   active={!activeFix && activeMaterial === matName}
@@ -203,7 +213,7 @@ export function MaterialsPage({
             icon={<Plus />}
             title="添加一种材料"
             disabled={!ready || readOnly}
-            aria-description={!ready ? LIBRARY_NOT_READY_REASON : readOnly ? "只读端不可添加材料" : undefined}
+            aria-description={!ready || readOnly ? addDisabledReason : undefined}
             onClick={() => setAddOpen(true)}
             data-testid="materials-add-btn"
           />
@@ -231,12 +241,15 @@ export function MaterialsPage({
     );
   }
 
+  const showEmptyAddInCard = Boolean(ready && !error && totalCount === 0 && !readOnly);
+
   return (
     <div className="m-mat-page" data-testid="materials-page" data-library-ready={ready ? "true" : "false"}>
-      <header className="m-mat-head">
-        {!hidePageTitle ? <h1 className="m-mat-h1">材料</h1> : null}
-        <p className="m-mat-sub">软件按材料自动选功率和速度，你不用记。</p>
-      </header>
+      {!hidePageTitle ? (
+        <header className="m-mat-head">
+          <h1 className="m-mat-h1">材料</h1>
+        </header>
+      ) : null}
 
       {readOnly ? (
         <div className="m-mat-banner">
@@ -264,7 +277,7 @@ export function MaterialsPage({
               </Button>
             }
           >
-            {error}。读到之前停用新建和导入，避免默认值盖掉已有参数。
+            {error}。读到之前停用新建和导入（仍可导出备份），避免默认值盖掉已有参数。
           </Warn>
         </div>
       ) : null}
@@ -275,101 +288,105 @@ export function MaterialsPage({
         </div>
       ) : null}
 
-      <div className="m-mat-search">
-        <Field
-          type="search"
-          value={searchQuery}
-          onChange={setSearchQuery}
-          placeholder="找材料，比如松木、皮革"
-          aria-label="找材料"
-          data-testid="materials-search-input"
-        />
-      </div>
+      {showSearch ? (
+        <div className="m-mat-search">
+          <Field
+            type="search"
+            value={searchQuery}
+            onChange={setSearchQuery}
+            placeholder="找材料，比如松木、皮革"
+            aria-label="找材料"
+            data-testid="materials-search-input"
+          />
+        </div>
+      ) : null}
 
-      <Group label="我的材料" data-testid="materials-list-group">
-        {!ready && !loaded && !error ? (
-          <CardBlock>
-            <Empty icon={<Layers />} title="正在读取材料库…" />
-          </CardBlock>
-        ) : error ? (
-          <CardBlock>
-            <Empty
-              icon={<Layers />}
-              title="暂时读不到材料列表"
-              detail="点上方「重试」重新读取后再操作。"
-            />
-          </CardBlock>
-        ) : totalCount === 0 ? (
-          <CardBlock>
-            <Empty
-              icon={<Layers />}
-              title="还没有材料"
-              detail="点下面「添加一种材料」或导入已有材料库。"
-              actions={
-                !readOnly ? (
-                  <Button variant="pri" size="sm" onClick={() => setAddOpen(true)}>
-                    添加一种材料
-                  </Button>
-                ) : null
-              }
-            />
-          </CardBlock>
-        ) : filteredMaterials.length === 0 ? (
-          <CardBlock>
-            <Empty
-              icon={<Layers />}
-              title={`没找到「${searchQuery.trim()}」`}
-              detail="换个关键词试试，或直接添加这种新材料。"
-              actions={
-                <>
-                  <Button variant="sec" size="sm" onClick={() => setSearchQuery("")}>
-                    清空搜索
-                  </Button>
-                  {!readOnly ? (
-                    <Button variant="pri" size="sm" onClick={() => setAddOpen(true)}>
+      {!error ? (
+        <Group label="我的材料" data-testid="materials-list-group">
+          {!ready && !loaded ? (
+            <CardBlock>
+              <Spinner label="正在读取材料库…" />
+            </CardBlock>
+          ) : totalCount === 0 ? (
+            <CardBlock>
+              <Empty
+                icon={<Layers />}
+                title="还没有材料"
+                detail="添加第一种材料，或从下方导入已有材料库。"
+                actions={
+                  showEmptyAddInCard ? (
+                    <Button
+                      variant="pri"
+                      size="sm"
+                      onClick={() => setAddOpen(true)}
+                      data-testid="materials-add-btn"
+                    >
                       添加一种材料
                     </Button>
-                  ) : null}
-                </>
-              }
-            />
-          </CardBlock>
-        ) : (
-          filteredMaterials.map((matName) => {
-            const matObj = materials[matName];
-            const look = materialLook(matName);
-            const source = resolveMaterialListSource(matName, matObj, machine.registeredMachine);
-            return (
-              <Row
-                key={matName}
-                swatch={<Swatch image={look.swatch} />}
-                title={matName}
-                subtitle={formatThicknessSummary(matObj)}
-                value={source.label}
-                chevron
-                onClick={() => onSelectMaterial?.(matName)}
-                data-testid="material-item"
-                data-material-name={matName}
-                data-material-source={source.kind}
+                  ) : null
+                }
               />
-            );
-          })
-        )}
-      </Group>
+            </CardBlock>
+          ) : filteredMaterials.length === 0 ? (
+            <CardBlock>
+              <Empty
+                icon={<Layers />}
+                title={`没找到「${searchQuery.trim()}」`}
+                detail="换个关键词试试，或直接添加这种新材料。"
+                actions={
+                  <>
+                    <Button variant="sec" size="sm" onClick={() => setSearchQuery("")}>
+                      清空搜索
+                    </Button>
+                    {!readOnly ? (
+                      <Button variant="pri" size="sm" onClick={() => setAddOpen(true)}>
+                        添加一种材料
+                      </Button>
+                    ) : null}
+                  </>
+                }
+              />
+            </CardBlock>
+          ) : (
+            filteredMaterials.map((matName) => {
+              const matObj = materials[matName];
+              const look = resolveMaterialDetailLook(matName);
+              const source = resolveMaterialListSource(matName, matObj, machine.registeredMachine);
+              return (
+                <Row
+                  key={matName}
+                  swatch={look.hasTexture ? <Swatch image={look.swatch} /> : null}
+                  tile={look.hasTexture ? null : <Tile tone="gray" icon={<Layers />} />}
+                  title={matName}
+                  subtitle={formatThicknessSummary(matObj)}
+                  value={source.label}
+                  chevron
+                  onClick={() => onSelectMaterial?.(matName)}
+                  data-testid="material-item"
+                  data-material-name={matName}
+                  data-material-source={source.kind}
+                />
+              );
+            })
+          )}
+        </Group>
+      ) : null}
 
       <Group>
+        {!showEmptyAddInCard ? (
+          <Row
+            tile={<Tile tone="gray" icon={<Plus />} />}
+            title="添加一种材料"
+            subtitle="只要名字和厚度，功率不知道也没关系"
+            chevron
+            disabled={!ready || readOnly}
+            disabledReason={addDisabledReason}
+            onClick={() => setAddOpen(true)}
+            data-testid="materials-add-btn"
+          />
+        ) : null}
         <Row
-          tile={<Tile tone="gray" icon={<Plus />} />}
-          title="添加一种材料"
-          subtitle="只要名字和厚度，功率不知道也没关系"
-          chevron
-          disabled={!ready || readOnly}
-          disabledReason={!ready ? LIBRARY_NOT_READY_REASON : "只读端不可添加材料"}
-          onClick={() => setAddOpen(true)}
-          data-testid="materials-add-btn"
-        />
-        <Row
-          tile={<Tile tone="gray" icon={<Folder />} />}
+          tile={<Tile tone="gray" icon={<FolderInput />} />}
           title="导入、导出材料库"
           subtitle="换电脑或备份时用"
           chevron

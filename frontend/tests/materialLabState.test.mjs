@@ -186,7 +186,7 @@ test("材料测试载荷：默认功率×速度不变，轴参数、线距测试
   assert.equal(surface.payload.surface, true);
   assert.equal(surface.payload.thickness_mm, 5);
   assert.ok(buildMatrixPreviewPayload({ material: "椴木", thickness: "surface", mode: "cut" }).error);
-  assert.equal(thicknessChipLabel("surface"), "表面通用");
+  assert.equal(thicknessChipLabel("surface"), "表面");
   assert.equal(thicknessChipLabel("3"), "3 mm");
   assert.equal(isSurfaceKey(" surface "), true);
 
