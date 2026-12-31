@@ -88,7 +88,7 @@ export function useLaserDisconnect({ hasInflightJob = false, setConnectionStatus
       });
       return;
     }
-    const ok = await showConfirm("确定要断开当前激光雕刻机的连接吗？", {
+    const ok = await showConfirm("确定要断开当前雕刻机的连接吗？", {
       title: "断开雕刻机？",
       tone: "warning",
       confirmText: "断开",
@@ -152,7 +152,7 @@ export function LaserAlerts({ connectionStatus, activeJobs, airAlerts, homeData 
             <OctagonAlert className="m-alarm-card-ic" aria-hidden="true" />
             <div className="m-alarm-card-body">
               <b>设备停机结果未确认</b>
-              <small>到机器旁看看，激光灭了、激光头停稳了，再点「已经停稳」。</small>
+              <small>到机器旁看看，激光灭了、激光头停稳了，再点「已确认停稳」。</small>
             </div>
             {unknownJob.canAcknowledgeStop ? (
               <Button
@@ -161,7 +161,7 @@ export function LaserAlerts({ connectionStatus, activeJobs, airAlerts, homeData 
                 busy={homeData?.busyAction === "halt"}
                 onClick={() => void homeData?.acknowledgeHalt?.(unknownJob)}
               >
-                已经停稳
+                已确认停稳
               </Button>
             ) : null}
           </div>
@@ -283,7 +283,7 @@ export function DeviceHome({
         <Group>
           <Row
             tile={<Tile tone="gray" icon={<SlidersHorizontal />} />}
-            title="雕刻机设置"
+            title="雕刻机"
             subtitle="移动激光头、对位、走边框、发送记录和 G 码"
             chevron
             data-testid="device-entry-laser"
@@ -332,6 +332,11 @@ export function LaserConnectionCard({
     || (Array.isArray(activeJobs) && activeJobs.some((j) => j?.stateUnknown))
     || (connected && connectionStatus?.liveStatus?.state === "Alarm");
 
+  const rawSummary = String(connectionStatus?.summary || "").trim();
+  const disconnectedSubtitle = rawSummary && rawSummary !== "未连接" && rawSummary !== "还没连接雕刻机"
+    ? rawSummary
+    : "给机器通电，和电脑连同一个 Wi-Fi，或者插 USB 线";
+
   return (
     <>
       <LaserAlerts {...{ connectionStatus, activeJobs, airAlerts, homeData }} />
@@ -340,7 +345,7 @@ export function LaserConnectionCard({
         {connected ? (
           <Row
             tile={<Tile tone={hasBad ? "red" : "blue"} status icon={<Cpu />} />}
-            title="激光雕刻机"
+            title="雕刻机"
             subtitle={connectionChannelText(connectionStatus, activeJobs)}
             trailing={
               <>
@@ -363,7 +368,7 @@ export function LaserConnectionCard({
           <Row
             tile={<Tile tone="gray" icon={<Cpu />} />}
             title={connectionStatus?.connected === null ? "连接状态未知" : "还没连接雕刻机"}
-            subtitle={connectionStatus?.summary || "给机器通电，和电脑连同一个 Wi-Fi，或者插 USB 线"}
+            subtitle={disconnectedSubtitle}
             trailing={
               <Button size="sm" variant="pri" onClick={onOpenConnection}>
                 自动找机器

@@ -16,6 +16,45 @@ function mapDotTone(tone) {
   return "neutral";
 }
 
+/** 解析控制器实时报文状态与采样时间展示：区分“从未读取”与“曾收到报文后收不到/离线”。 */
+export function resolveTwinTelemetryStatusView({
+  channelSync = null,
+  effectiveTelemetry = null,
+  lastTelemetryAt = null,
+} = {}) {
+  const canSample = Boolean(channelSync?.canSampleTelemetry);
+  const online = Boolean(effectiveTelemetry?.online);
+  const priorTime = typeof lastTelemetryAt === "string" ? lastTelemetryAt.trim() : "";
+  const hasPrior = Boolean(priorTime);
+
+  if (canSample && online) {
+    return {
+      label: effectiveTelemetry.stateLabel || "在线",
+      tone: mapPillTone(effectiveTelemetry.tone),
+      timeText: hasPrior ? `采样于 ${priorTime}` : "",
+    };
+  }
+  if (hasPrior) {
+    return {
+      label: canSample ? "已收不到机器报文" : "已离线 · 收不到机器报文",
+      tone: "warn",
+      timeText: `最后采样于 ${priorTime}`,
+    };
+  }
+  if (!canSample) {
+    return {
+      label: "所选通道未连接",
+      tone: "neutral",
+      timeText: "",
+    };
+  }
+  return {
+    label: "尚未读取状态",
+    tone: "neutral",
+    timeText: "",
+  };
+}
+
 export function TwinMonitor({
   connectionView,
   onOpenConnection,
@@ -30,18 +69,25 @@ export function TwinMonitor({
   safetySwitchStatus,
   peripherals,
 }) {
+  const telemetryStatus = resolveTwinTelemetryStatusView({
+    channelSync,
+    effectiveTelemetry,
+    lastTelemetryAt,
+  });
+
   return (
     <section className="m-twin-card">
       <div className="m-twin-card-head">
         <h3>控制器状态</h3>
-        <span className="m-twin-telemetry-time m-mono">
-          {channelSync.canSampleTelemetry && lastTelemetryAt ? `采样于 ${lastTelemetryAt}` : "尚未采样"}
-        </span>
+        {telemetryStatus.timeText ? (
+          <span className="m-twin-telemetry-time m-mono">{telemetryStatus.timeText}</span>
+        ) : null}
       </div>
 
       <div className="m-twin-card-body">
         <div className="m-twin-conn-summary" id="twin-conn-summary">
           <div className="m-twin-conn-info">
+            <span className="m-twin-source-tag">连接通道</span>
             <Dot tone={mapDotTone(connectionView.statusTone)} />
             <span className="m-twin-conn-mode">{connectionView.modeLabel}</span>
             <span className="m-twin-conn-sep" aria-hidden="true">·</span>
@@ -65,9 +111,12 @@ export function TwinMonitor({
         </div>
 
         <div className="m-twin-telemetry-head">
-          <Pill tone={channelSync.canSampleTelemetry ? mapPillTone(effectiveTelemetry.tone) : "neutral"}>
-            {channelSync.canSampleTelemetry ? effectiveTelemetry.stateLabel : "所选通道未连接"}
-          </Pill>
+          <div className="m-twin-telemetry-status">
+            <span className="m-twin-source-tag">实时报文</span>
+            <Pill tone={telemetryStatus.tone} id="twin-telemetry-state">
+              {telemetryStatus.label}
+            </Pill>
+          </div>
           <div className="m-twin-chip-row">
             <button
               type="button"
@@ -156,7 +205,7 @@ export function TwinMonitor({
 
         {peripherals && (
           <div className="m-twin-safety-row" id="twin-machine-peripherals">
-            <span className="m-twin-field-label">固件外设与功率映射</span>
+            <span className="m-twin-field-label">气泵与功率映射</span>
             <div className="m-twin-pin-state">
               <span>
                 {peripherals.airAssistLabel ? `气泵：${peripherals.airAssistLabel}` : ""}

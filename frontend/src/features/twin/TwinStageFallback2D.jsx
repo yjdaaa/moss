@@ -178,9 +178,7 @@ export function TwinStageFallback2D({
         />
       </svg>
       <div className="m-twin-fallback-note" role="status">
-        {minimal
-          ? "当前浏览器不支持三维画面，已切换为平面路线图"
-          : "当前环境未启用 WebGL，已自动切换为 2D 矢量孪生视图"}
+        当前浏览器不支持三维画面，已切换为平面路线图
       </div>
     </div>
   );

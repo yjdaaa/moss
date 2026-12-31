@@ -11,7 +11,7 @@ import { isModelPage } from "../features/voice/voiceRoutes.js";
 import { Button, CardBlock, Empty, Group, SplitLayout } from "../ui/index.js";
 import { RouteLoadingCard } from "./BootErrorView.jsx";
 import { VoiceErrorBoundary } from "./VoiceErrorBoundary.jsx";
-import { isAndroidClient, routeLabel } from "./routes.js";
+import { buildLaserFixPath, isAndroidClient, routeLabel } from "./routes.js";
 import { AiCenterPage, CameraPage, DeviceTwinPage, VoicePage } from "./useAppRouter.js";
 
 function safeDecodeSegment(raw) {
@@ -66,6 +66,8 @@ export function SplitTabView({
   materialsLibrary,
   materialsMachine,
   shellTestBurn,
+  matAddOpen: controlledMatAddOpen = undefined,
+  onMatAddOpenChange = null,
   navigateTo,
   replacePath,
   goUp,
@@ -77,7 +79,12 @@ export function SplitTabView({
 }) {
   const [cameraLive, setCameraLive] = useState(false);
   const [twinFullWidth, setTwinFullWidth] = useState(false);
-  const [matAddOpen, setMatAddOpen] = useState(false);
+  const [innerMatAddOpen, setInnerMatAddOpen] = useState(false);
+  const matAddOpen = controlledMatAddOpen !== undefined ? Boolean(controlledMatAddOpen) : innerMatAddOpen;
+  const setMatAddOpen = (next) => {
+    if (controlledMatAddOpen === undefined) setInnerMatAddOpen(next);
+    onMatAddOpenChange?.(next);
+  };
 
   const { page, params } = resolvedRoute;
   const deviceSection = tab === "device" ? deviceSectionOf(page) : "";
@@ -104,12 +111,14 @@ export function SplitTabView({
           embedded
           connectionStatus={connectionStatus}
           dryRunStatus={dryRunStatus}
+          initialMaterial={params?.mat || ""}
+          initialThickness={params?.thick || ""}
           library={materialsLibrary}
           machine={materialsMachine}
           testBurn={shellTestBurn}
           hideInlineBack={false}
-          backLabel="雕刻机"
-          onBack={() => navigateTo("/device/laser")}
+          backLabel={params?.from === "materials" ? "材料" : "雕刻机"}
+          onBack={goUp}
           onStartTestBurn={openTestBurn}
           onOpenJog={() => navigateTo("/device/laser/jog")}
           onOpenConnection={openConnectionModal}
@@ -267,35 +276,16 @@ export function SplitTabView({
 
   // tab === "materials"
   const sub = params?.subpath || "";
-  const isFix = page === "material-lab-fix" || sub === "fix";
   const explicitName = page === "material-lab-detail"
     ? params?.mat
-    : (sub && sub !== "fix" ? safeDecodeSegment(sub) : "");
+    : safeDecodeSegment(sub);
   const allNames = Object.keys(materialsLibrary.materials || {});
   const defaultName = materialsLibrary.filteredMaterials?.[0] || allNames[0] || "";
-  const activeName = isFix ? "" : (explicitName || defaultName);
-  const paneKey = isFix ? "mat-fix" : activeName ? `mat:${activeName}` : "mat-empty";
+  const activeName = explicitName || defaultName;
+  const paneKey = activeName ? `mat:${activeName}` : "mat-empty";
 
   let matPane = null;
-  if (isFix) {
-    matPane = (
-      <FineCalibrationPage
-        embedded
-        connectionStatus={connectionStatus}
-        dryRunStatus={dryRunStatus}
-        initialMaterial={params?.mat || ""}
-        library={materialsLibrary}
-        machine={materialsMachine}
-        testBurn={shellTestBurn}
-        hideInlineBack
-        backLabel="材料"
-        onBack={goUp}
-        onStartTestBurn={openTestBurn}
-        onOpenJog={() => navigateTo("/device/laser/jog")}
-        onOpenConnection={openConnectionModal}
-      />
-    );
-  } else if (explicitName) {
+  if (explicitName) {
     matPane = (
       <MaterialDetailPage
         embedded
@@ -374,7 +364,6 @@ export function SplitTabView({
         <MaterialsPage
           splitSidebar
           activeMaterial={activeName}
-          activeFix={isFix}
           addSheetOpen={matAddOpen}
           onAddSheetOpenChange={setMatAddOpen}
           connectionStatus={connectionStatus}
@@ -382,7 +371,9 @@ export function SplitTabView({
           machine={materialsMachine}
           onSelectMaterial={(name) => navigateTo(`/material-lab?mat=${encodeURIComponent(name)}`)}
           onStartTestBurn={openTestBurn}
-          onOpenFineCalibration={() => navigateTo("/material-lab?view=fix")}
+          onOpenFineCalibration={({ material, thickness } = {}) =>
+            navigateTo(buildLaserFixPath({ mat: material || activeName, thick: thickness || "", from: "materials" }))
+          }
         />
       }
     >

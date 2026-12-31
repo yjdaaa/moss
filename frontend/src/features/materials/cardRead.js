@@ -27,17 +27,17 @@ export const CARD_READ_ERROR_GUIDES = Object.freeze({
   calibration_missing: {
     title: "找不到这张测试卡记录",
     reason: "服务端没有找到对应的标定记录，可能已被清理或换了运行目录。",
-    advice: "请先去材料实验室重新生成并烧制一张综合测试卡。",
+    advice: "请先到材料页重新生成并试刻一张综合测试卡。",
   },
   not_a_test_card: {
     title: "这条记录不是综合测试卡",
     reason: "选中的标定记录不是综合测试卡（缺少定位标记与灰阶条）。",
-    advice: "请在材料实验室选择「综合测试卡」重新生成后再拍照读卡。",
+    advice: "请在材料页选择「综合测试卡」重新生成后再拍照读卡。",
   },
   card_layout_invalid: {
     title: "测试卡排版数据缺失",
     reason: "这条标定记录的布局信息不完整，无法对齐格子位置。",
-    advice: "请回材料实验室重新生成一张综合测试卡。",
+    advice: "请回材料页重新生成一张综合测试卡。",
   },
   invalid_image_path: {
     title: "照片路径无效",
@@ -92,7 +92,7 @@ function toFiniteNumber(value) {
 }
 
 function formatThicknessText(thicknessMm, surfaceEntry = false) {
-  if (surfaceEntry || isSurfaceKey(thicknessMm)) return "表面通用";
+  if (surfaceEntry || isSurfaceKey(thicknessMm)) return "表面";
   const n = toFiniteNumber(thicknessMm);
   if (n == null || n <= 0) return "";
   const text = Math.abs(n - Math.round(n)) < 1e-9 ? String(Math.round(n)) : String(Number(n.toFixed(2)));

@@ -131,6 +131,7 @@ export function MaterialIoSheet({
       title="导入、导出材料库"
       size="sm"
       canClose={!busy}
+      headerLeft={null}
       data-testid="material-io-sheet"
       footer={
         pendingImport ? (
@@ -166,7 +167,7 @@ export function MaterialIoSheet({
 
         <Group>
           <Row
-            tile={<Tile tone="blue" icon={<Download />} />}
+            tile={<Tile tone="gray" icon={<Download />} />}
             title="导出材料库"
             subtitle="存成一个 JSON 文件，换电脑或备份时用"
             trailing={
@@ -182,7 +183,7 @@ export function MaterialIoSheet({
             }
           />
           <Row
-            tile={<Tile tone="green" icon={<Upload />} />}
+            tile={<Tile tone="gray" icon={<Upload />} />}
             title="导入材料库"
             subtitle="先让你看会新增和覆盖哪些材料，确认后再写入"
             disabled={!canImport}

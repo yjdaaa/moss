@@ -4,6 +4,127 @@ import { formatEstimatedDuration } from "./testBurnDialog.js";
 export const ACTIVE_TEST_BURN_STORAGE_KEY = "moss.activeTestBurn.v1";
 
 export const RUNNING_STATUSES = new Set(["pending", "preparing", "sending", "running", "awaiting_completion"]);
+
+/**
+ * 试刻弹层顶部状态提示显隐判定（纯结构化，默认显示，严禁匹配中文文案）：
+ * - 拿不到明确结构化状态时一律显示；
+ * - 任何停止、断联、失败、未知状态、警告或手工文案一律显示；
+ * - 仅在结构化状态明确是“无需重复展示的正常进行中 / 正常就绪 / 已读卡完成”时隐藏。
+ */
+export function shouldShowTestBurnStatusWarn({
+  step = 0,
+  matrixStatus = "",
+  matrixStatusKind = "",
+  matrixSendState = null,
+  hasCardReading = false,
+} = {}) {
+  const text = String(matrixStatus || "").trim();
+  if (!text || step === 3) return false;
+
+  const sendStatus = String(matrixSendState?.status || "").trim();
+  const hasSendIssue = Boolean(
+    matrixSendState?.connectionLost
+    || matrixSendState?.awaitingLaunch
+    || matrixSendState?.error
+    || matrixSendState?.indeterminate
+    || (Array.isArray(matrixSendState?.warnings) && matrixSendState.warnings.length > 0)
+    || sendStatus === "cancelled"
+    || sendStatus === "failed"
+    || sendStatus === "unknown",
+  );
+  if (hasSendIssue) return true;
+
+  if (step === 1) {
+    const isCleanRunning =
+      matrixStatusKind === "sending_normal"
+      && RUNNING_STATUSES.has(sendStatus);
+    return !isCleanRunning;
+  }
+
+  if (step === 2) {
+    if (matrixStatusKind === "preview_ready" && !sendStatus) return false;
+    if (matrixStatusKind === "completed" && sendStatus === "completed" && hasCardReading) return false;
+  }
+
+  return true;
+}
+
+/** 试刻弹层顶部提示条色调（纯结构化判定，不匹配中文文案）。 */
+export function resolveTestBurnStatusTone({ matrixStatusKind = "", matrixSendState = null } = {}) {
+  const sendStatus = String(matrixSendState?.status || "").trim();
+  const isError = Boolean(
+    matrixSendState?.connectionLost
+    || matrixSendState?.error
+    || matrixSendState?.indeterminate
+    || sendStatus === "cancelled"
+    || sendStatus === "failed"
+    || sendStatus === "unknown"
+    || matrixStatusKind === "error"
+    || matrixStatusKind === "alert",
+  );
+  return isError ? "error" : "info";
+}
+
+/**
+ * 试刻第 3 步底栏唯一主保存按钮的纯判定（严格互斥，绝不把读卡推荐和手动选格混存）：
+ * - 历史卡模式或已切到读卡方式且有读卡结果：只保存读卡推荐；
+ * - 否则：只保存手动选中的格子。
+ */
+export function resolveTestBurnStep2SaveAction({
+  historyMode = false,
+  isCardTest = false,
+  pickMode = "manual",
+  hasCardReading = false,
+  cardCanSave = false,
+  cardNothingChecked = false,
+  cardSaving = false,
+  cardSaveLabels = [],
+  pickedCellIndex = null,
+  manualSaving = false,
+  readOnly = false,
+} = {}) {
+  const effectiveMode = historyMode
+    ? "card"
+    : (isCardTest && hasCardReading && pickMode === "card")
+      ? "card"
+      : "manual";
+
+  if (effectiveMode === "card") {
+    if (!hasCardReading || !cardCanSave) {
+      return {
+        mode: "card",
+        visible: false,
+        disabled: true,
+        busy: false,
+        label: "保存读卡推荐",
+        testId: "card-read-save-btn",
+      };
+    }
+    const suffix = cardSaveLabels.length > 0 ? `（${cardSaveLabels.join("、")}）` : "";
+    return {
+      mode: "card",
+      visible: true,
+      disabled: Boolean(cardNothingChecked || cardSaving),
+      busy: Boolean(cardSaving),
+      label: cardSaving ? "保存中…" : `保存读卡推荐${suffix}`,
+      testId: "card-read-save-btn",
+    };
+  }
+
+  const cellNum = pickedCellIndex != null ? pickedCellIndex + 1 : null;
+  return {
+    mode: "manual",
+    visible: true,
+    disabled: Boolean(cellNum == null || readOnly || manualSaving),
+    busy: Boolean(manualSaving),
+    label: manualSaving
+      ? "保存中…"
+      : cellNum != null
+        ? `保存选中的第 #${cellNum} 格`
+        : "保存选中的格子",
+    testId: "test-burn-save-cell-btn",
+  };
+}
 export const DEFAULT_LIMITS = Object.freeze({ x_travel_mm: 100, y_travel_mm: 100 });
 export const EMPTY_OBJ = Object.freeze({});
 

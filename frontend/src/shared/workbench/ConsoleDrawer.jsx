@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Button, Group, Row, Segmented } from "../../ui/index.js";
+import { Button, Disclosure, Group, Row, Segmented } from "../../ui/index.js";
 import { mcpPillState } from "../../state/mcpStatus.js";
 import "./workbench.css";
 
@@ -34,7 +34,7 @@ export function ConsoleDrawer({
   const isMcpOnline = mcpPill.key === "connected" || mcpPill.key === "waiting_device";
   const hasVoiceDevices = Number(voiceStatus?.device_sessions) > 0;
   const mcpEndpoint =
-    mcpStatus?.endpoint || (onOpenVoice ? "未配置（在语音中心填写官方接入点）" : "未配置（在偏好设置填写接入点）");
+    mcpStatus?.endpoint || (onOpenVoice ? "未配置（在「设备 → 小智」填写小智接入地址）" : "未配置（在「设置」填写小智接入地址）");
 
   // 仅当 G 码标签页实际展开时才拆分 G-code 行，避免在终端视图下拆分几十 MB 的长文本
   const isGcodeViewOpen = activeTab === "gcode";
@@ -127,18 +127,21 @@ export function ConsoleDrawer({
                 : hasVoiceDevices ? "已连接（" + voiceStatus.device_sessions + " 台在线）" : "未连接（等待小智接入）"} />
             </> : <>
               <Row title="客户端标识" subtitle={mcpStatus?.client_info || "未知"} />
-              <Row title="网关端点" subtitle={mcpEndpoint} />
+              <Row title="小智接入地址" subtitle={mcpEndpoint} />
               <Row title="协议版本" value={mcpStatus?.protocol_version || "未知"} />
               <Row title="连接状态" value={mcpPill.label} />
             </>}
-            {onOpenVoice && <Row title="打开语音中心" onClick={onOpenVoice} chevron />}
+            {onOpenVoice && <Row title="打开小智" onClick={onOpenVoice} chevron />}
           </Group>
           <Group label="AI 工具路由与安全门禁">
             <Row title="工具数量" value={mcpStatus?.tools_count ?? "未知"} />
-            <Row title="核心调度工具（固定）" subtitle={mcpStatus?.core_tool || "laser_workflow_tool"} />
+            <Row title="核心调度能力" subtitle="雕刻任务调度（预览、开刻、走边框）" />
             <Row title="最新处理请求" subtitle={mcpStatus?.last_request || "未知"} />
-            <Row title="发送门禁（固定规则）" subtitle={mcpStatus?.safety_gate || "发送前校验 G-code 文件完整性，确保与确认时一致"} />
+            <Row title="发送门禁（固定规则）" subtitle={mcpStatus?.safety_gate || "发送前校验 G 码文件完整性，确保与确认时一致"} />
             <Row title="急停方式（固定规则）" subtitle={mcpStatus?.estop_channel || "急停走实时通道、不排队；发出指令后仍需现场确认停机"} />
+            <Disclosure title="技术详情" summary="工具标识">
+              <p className="m-gnote">调度工具标识：{mcpStatus?.core_tool || "laser_workflow_tool"}</p>
+            </Disclosure>
           </Group>
           <Group label="最近事件">
             <Row title="已收到的帧数" value={mcpStatus?.messages_count ?? "未知"} />
@@ -158,7 +161,7 @@ export function ConsoleDrawer({
           {gcodeLines.length === 0 ? (
             <div className="m-gnote">
               {gcodeLoading ? (
-                "正在按需加载 G-code 刀路..."
+                "正在按需加载 G 码刀路…"
               ) : gcodeFileKey && onRequestGcode ? (
                 <Button
                   onClick={() => {
@@ -166,10 +169,10 @@ export function ConsoleDrawer({
                     void onRequestGcode();
                   }}
                 >
-                  重新加载 G-code 刀路
+                  重新加载 G 码刀路
                 </Button>
               ) : (
-                "暂无 G-code 刀路数据，请先计算加工轨迹"
+                "暂无 G 码刀路数据，请先生成预览"
               )}
             </div>
           ) : (

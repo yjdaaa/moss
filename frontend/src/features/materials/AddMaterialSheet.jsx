@@ -189,6 +189,7 @@ export function AddMaterialSheet({
       title="添加一种材料"
       size="sm"
       canClose={!busy}
+      headerLeft={null}
       data-testid="add-material-sheet"
     >
       <div className="m-mat-stack">
@@ -213,11 +214,11 @@ export function AddMaterialSheet({
             />
           </CardBlock>
           <Row
-            title="不分厚度（表面打标）"
+            title="不分厚度（只刻表面）"
             subtitle="适合阳极氧化铝、涂层金属等只刻表面的材料"
             trailing={
               <Switch
-                label="不分厚度"
+                label="不分厚度（只刻表面）"
                 checked={surfaceOnly}
                 onChange={setSurfaceOnly}
                 disabled={busy}
@@ -246,7 +247,7 @@ export function AddMaterialSheet({
 
         <Group label="功率怎么定">
           <Row
-            tile={<Tile tone="indigo" icon={<Grid3X3 />} />}
+            tile={<Tile tone="gray" icon={<Grid3X3 />} />}
             title="试刻一小块，自动挑"
             subtitle="先建好材料，马上进入试刻自动找合适功率"
             chevron

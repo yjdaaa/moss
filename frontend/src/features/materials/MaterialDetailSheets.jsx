@@ -86,6 +86,7 @@ export function AddThicknessSheet({
       title={`给「${materialName}」加一种厚度`}
       size="sm"
       canClose={!busy}
+      headerLeft={null}
       data-testid="add-thickness-sheet"
       footer={
         <div className="m-mat-sheet-foot">
@@ -108,11 +109,11 @@ export function AddThicknessSheet({
         {error ? <Warn tone="error">{error}</Warn> : null}
         <Group note="新厚度会先复制当前材料的参考雕刻参数，之后可以单独改或试刻。">
           <Row
-            title="表面通用（不分厚度）"
-            subtitle="只刻表面时使用"
+            title="不分厚度（只刻表面）"
+            subtitle="适合阳极氧化铝、涂层金属等"
             trailing={
               <Switch
-                label="表面通用"
+                label="不分厚度（只刻表面）"
                 checked={surfaceOnly}
                 onChange={setSurfaceOnly}
                 disabled={busy}
@@ -223,6 +224,7 @@ export function MaterialManageSheet({
       title="备注、别名与删除"
       size="sm"
       canClose={!busy}
+      headerLeft={null}
       data-testid="material-manage-sheet"
       footer={
         !readOnly ? (
@@ -247,8 +249,8 @@ export function MaterialManageSheet({
         {error ? <Warn tone="error">{error}</Warn> : null}
 
         <Group note="机器实测参数按材料名关联，暂不支持直接改名。">
+          <Row title="材料名字" value={materialName} />
           <CardBlock className="m-mat-stack">
-            <Field label="材料名字（不可改名）" value={materialName} readOnly />
             <Field
               label="别的叫法（小智听到这些词也认得）"
               value={aliases}
@@ -258,7 +260,7 @@ export function MaterialManageSheet({
               data-testid="material-meta-aliases"
             />
             <Field
-              label="备注"
+              label="涂满备注（通用库）"
               type="textarea"
               rows={2}
               value={notes}
@@ -275,7 +277,11 @@ export function MaterialManageSheet({
             {thicknessCount > 1 ? (
               <Row
                 leading={<Trash2 size={17} aria-hidden="true" />}
-                title={`删掉 ${thicknessChipLabel(selectedThickness)} 这个厚度`}
+                title={
+                  isSurfaceKey(selectedThickness)
+                    ? "删掉「只刻表面」条目"
+                    : `删掉 ${thicknessChipLabel(selectedThickness)} 这个厚度`
+                }
                 danger
                 disabled={!libraryReady || busy}
                 onClick={() => void onDeleteThickness?.()}

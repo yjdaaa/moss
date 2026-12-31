@@ -31,7 +31,7 @@ import { useDeviceConnection } from "../../shared/device/useDeviceConnection.js"
  * 拍照读卡 hook（material.md §3.6）：
  * - 支持两种入口：
  *   1) 传入固定 `calibrationId`（新试刻第三步直接读刚刚刻好的卡）；
- *   2) 不传 `calibrationId`（历史卡列表下拉选择，用于旧 CardReadCard 与新版“以前的卡”）；
+ *   2) 不传 `calibrationId`（历史卡列表下拉选择，用于试刻弹层“读以前刻过的卡”）；
  * - 完整保留三道防串台序号（`readSeqRef` / `saveSeqRef` / `selectedCardIdRef`）；
  * - 上传照片必带 `{ purpose: "card" }`；
  * - 固定先雕刻（`/api/material-lab/select-cell`）后照片（`/api/machines`）顺序保存；

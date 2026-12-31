@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronRight, Grid3X3, Layers, PencilLine, Plus } from "lucide-react";
 import { postJson } from "../../api/client.js";
 import { showConfirm } from "../../ui/appDialog.js";
@@ -9,7 +9,7 @@ import {
   powerScaleToPercent,
   thicknessChipLabel,
 } from "./materialLabState.js";
-import { notifyMaterialsUpdated } from "../../shared/materials/materialSelectState.js";
+import { notifyMaterialsUpdated, thicknessesEqual } from "../../shared/materials/materialSelectState.js";
 import {
   Button,
   CardBlock,
@@ -29,12 +29,39 @@ import { useMaterialLibrary } from "./useMaterialLibrary.js";
 import "./materials.css";
 import "./materialDetail.css";
 
-function detailHeroDescription(rows, thicknessCount) {
+function readThicknessFromUrl() {
+  if (typeof window === "undefined") return "";
+  try {
+    return new URLSearchParams(window.location.search).get("thick") || "";
+  } catch {
+    return "";
+  }
+}
+
+function writeThicknessToUrl(thicknessKey) {
+  if (typeof window === "undefined") return;
+  try {
+    const url = new URL(window.location.href);
+    if (thicknessKey) url.searchParams.set("thick", String(thicknessKey));
+    else url.searchParams.delete("thick");
+    const next = `${url.pathname}${url.search}${url.hash}`;
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (next !== current) {
+      window.history.replaceState(window.history.state, "", next);
+    }
+  } catch {
+    // 非标准 URL（如测试环境）跳过地址栏同步
+  }
+}
+
+function detailHeroDescription(rows, thicknessCount, machineName = "") {
   if (thicknessCount === 0) {
     return "还没设厚度，先添加厚度或试刻一小块";
   }
   const hasMachine = rows.some((r) => r.sourceKind === "machine" || r.sourceKind === "machine_fallback");
-  if (hasMachine) return "软件自动选功率和速度，你不用记";
+  if (hasMachine) {
+    return machineName ? `已记录「${machineName}」实测参数` : "已记录当前机器实测参数";
+  }
   const hasLibrary = rows.some((r) => r.sourceKind === "library");
   if (hasLibrary) return "用的是通用推荐，建议先试刻一小块";
   return "还没试过参数，建议先试刻一小块";
@@ -74,10 +101,26 @@ export function MaterialDetailPage({
   const materialObj = materials?.[name] || null;
   const thicknessKeys = useMemo(() => sortedThicknessKeys(materialObj), [materialObj]);
 
-  const [selectedThickness, setSelectedThickness] = useState("");
-  const effectiveThickness = thicknessKeys.includes(selectedThickness)
-    ? selectedThickness
-    : thicknessKeys[0] || "";
+  const [selectedThickness, setSelectedThickness] = useState(() => readThicknessFromUrl());
+  const prevNameRef = useRef(name);
+  useEffect(() => {
+    if (prevNameRef.current !== name) {
+      prevNameRef.current = name;
+      setSelectedThickness(readThicknessFromUrl());
+    }
+  }, [name]);
+
+  const effectiveThickness = useMemo(() => {
+    if (!selectedThickness) return thicknessKeys[0] || "";
+    if (thicknessKeys.includes(selectedThickness)) return selectedThickness;
+    const matched = thicknessKeys.find((k) => thicknessesEqual(k, selectedThickness));
+    return matched || thicknessKeys[0] || "";
+  }, [selectedThickness, thicknessKeys]);
+
+  const handleSelectThickness = (nextKey) => {
+    setSelectedThickness(nextKey);
+    writeThicknessToUrl(nextKey);
+  };
 
   const [editingMode, setEditingMode] = useState("");
   const [addThicknessOpen, setAddThicknessOpen] = useState(false);
@@ -96,8 +139,8 @@ export function MaterialDetailPage({
   );
 
   const heroSubtitle = useMemo(
-    () => detailHeroDescription(purposeView.rows, thicknessKeys.length),
-    [purposeView.rows, thicknessKeys.length],
+    () => detailHeroDescription(purposeView.rows, thicknessKeys.length, purposeView.machineName),
+    [purposeView.rows, thicknessKeys.length, purposeView.machineName],
   );
 
   const handleUseMaterial = () => {
@@ -234,7 +277,7 @@ export function MaterialDetailPage({
                   <Segmented
                     label="材料厚度"
                     value={effectiveThickness}
-                    onChange={setSelectedThickness}
+                    onChange={handleSelectThickness}
                     options={thicknessKeys.map((key) => ({
                       value: key,
                       label: isSurfaceKey(key) ? "表面" : `${key} mm`,
@@ -314,7 +357,7 @@ export function MaterialDetailPage({
                             {powerPct}%
                           </span>
                           <span className="m-matd-metric m-num">
-                            <small>速度</small>
+                            <small>速度 mm/min</small>
                             {speedVal}
                           </span>
                           {passesVal > 1 ? (
@@ -404,7 +447,7 @@ export function MaterialDetailPage({
         libraryReady={ready}
         readOnly={readOnly}
         onAdded={(nextKey) => {
-          setSelectedThickness(nextKey);
+          handleSelectThickness(nextKey);
           void reload({ material: name, thickness: nextKey });
         }}
       />

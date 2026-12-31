@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../../api/client.js";
-import { showAlert, showChoice, showConfirm } from "../../ui/appDialog.js";
+import { showAlert, showConfirm } from "../../ui/appDialog.js";
 import { isReadOnlyReferenceClient } from "../../shared/api/authSession.js";
-import { unwrapImportedMaterialLibrary } from "./materialLabState.js";
 import { notifyMaterialsUpdated, subscribeMaterialsUpdated } from "../../shared/materials/materialSelectState.js";
 import { exportFile } from "../../shared/lib/saveFile.js";
 import { buildMaterialDeletePayload } from "../../shared/materials/materialPayloads.js";
@@ -174,77 +173,6 @@ export function useMaterialLibrary({
   );
 
   /**
-   * 旧版一步式文件导入：先展示种类数并询问合并或替换（替换再次确认；Esc/dismiss 不执行）。
-   */
-  const importLibraryFile = useCallback(
-    async (file) => {
-      if (!file || !ready || readOnly) return { ok: false, cancelled: true };
-      const text = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ""));
-        reader.onerror = () => reject(new Error("读取本地 JSON 文件失败"));
-        reader.readAsText(file);
-      }).catch((err) => {
-        showAlert(err.message, { title: "导入失败", tone: "error" });
-        return null;
-      });
-      if (text == null) return { ok: false };
-
-      try {
-        const rawJson = JSON.parse(text);
-        const unwrapped = unwrapImportedMaterialLibrary(rawJson);
-        if (unwrapped.error) {
-          showAlert(unwrapped.error, { title: "导入失败", tone: "error" });
-          return { ok: false, error: unwrapped.error };
-        }
-        const choice = await showChoice(
-          `文件「${file.name}」共包含 ${unwrapped.materialCount} 种材料。\n\n• 合并到现有库：新增或更新同名参数，保留当前库中其他材料（推荐）\n• 替换整个库：清空当前材料库，仅保留导入文件中的材料`,
-          {
-            title: "选择材料库导入方式",
-            tone: "info",
-            confirmText: "合并到现有库（推荐）",
-            cancelText: "替换整个库",
-          },
-        );
-        if (choice === "dismiss") return { ok: false, cancelled: true };
-
-        let importMode = "merge";
-        if (choice === "cancel") {
-          const confirmedReplace = await showConfirm(
-            `确定用「${file.name}」替换整个材料库吗？当前库中未包含在该文件里的自定义材料将被清空。`,
-            {
-              title: "确认替换整个材料库",
-              tone: "warning",
-              danger: true,
-              confirmText: "替换整个材料库",
-              cancelText: "取消",
-            },
-          );
-          if (!confirmedReplace) return { ok: false, cancelled: true };
-          importMode = "replace";
-        }
-
-        const outcome = await commitImportLibrary({
-          library: unwrapped.library,
-          importMode,
-          materialCount: unwrapped.materialCount,
-        });
-        if (outcome.ok) {
-          showAlert(outcome.message, { title: "导入成功", tone: "success" });
-        } else {
-          showAlert(outcome.error, { title: "导入失败", tone: "error" });
-        }
-        return outcome;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        showAlert(msg, { title: "导入解析异常", tone: "error" });
-        return { ok: false, error: msg };
-      }
-    },
-    [ready, readOnly, commitImportLibrary],
-  );
-
-  /**
    * 删除整项材料（先确认，不可逆）。
    */
   const deleteMaterial = useCallback(
@@ -298,7 +226,6 @@ export function useMaterialLibrary({
       retry,
       exportLibrary,
       commitImportLibrary,
-      importLibraryFile,
       deleteMaterial,
     }),
     [
@@ -315,7 +242,6 @@ export function useMaterialLibrary({
       retry,
       exportLibrary,
       commitImportLibrary,
-      importLibraryFile,
       deleteMaterial,
     ],
   );

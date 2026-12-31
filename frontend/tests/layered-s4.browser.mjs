@@ -591,7 +591,7 @@ try {
   await page.click("#draw-twin-history");
   await page.waitForURL("**/device/twin");
   await page.getByTestId("twin-sheet").getByRole("button", { name: "更多", exact: true }).click();
-  const twinLayerBox = page.locator("#twin-layer-status");
+  const twinLayerBox = page.locator("#twin-timeline-layer");
   // /device/twin 懒加载 Three.js + 回退 Worker 解析刀路；Linux CI 无头 SwiftShader 并发下 15s 易超
   await twinLayerBox.waitFor({ state: "visible", timeout: 45_000 });
   assert.match(await twinLayerBox.innerText(), /第 [123] \/ 3 层/);
@@ -604,12 +604,11 @@ try {
     slider.dispatchEvent(new Event("change", { bubbles: true }));
   });
   await page.waitForFunction(
-    () => document.querySelector("#twin-layer-status")?.textContent?.includes("第 3 / 3 层"),
+    () => document.querySelector("#twin-timeline-layer")?.textContent?.includes("第 3 / 3 层"),
     null,
     { timeout: 5_000 },
   );
   assert.match(await twinLayerBox.innerText(), /第 3 \/ 3 层 · 切割（轮廓切割）· 气泵 开\(M8\)/);
-  assert.match(await page.locator("#twin-timeline-layer").innerText(), /第 3 \/ 3 层 · 切割（轮廓切割）· 气泵 开\(M8\)/);
 
   assert.deepEqual(pageErrors, [], `页面不应出现未捕获异常: ${pageErrors.join("; ")}`);
 } finally {
