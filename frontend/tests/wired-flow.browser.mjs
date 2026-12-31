@@ -280,14 +280,23 @@ try {
       await dlg.waitFor();
       await dlg.locator('[data-dialog-action="confirm"]').click();
       await dlg.waitFor({ state: "detached" });
-      await page.waitForTimeout(200);
-      const resumeReq = st.posts.find((p) => p.body?.action === "resume");
-      assert.ok(resumeReq && resumeReq.body.workflow_id === "wf-stop-40" && resumeReq.body.confirmed === true);
+      // 弹窗关闭时请求可能还在路上，等它真正到达再核对；等不到就把现场写进报错
+      const resumes = () => st.posts.filter((p) => p.body?.action === "resume");
+      const resumeDeadline = Date.now() + 5_000;
+      while (resumes().length === 0 && Date.now() < resumeDeadline) await page.waitForTimeout(20);
+      const [resumeReq] = resumes();
+      if (!resumeReq) {
+        const recent = st.posts.slice(-6).map((p) => `${p.path} ${p.body?.action || ""}`).join("；");
+        assert.fail(`确认后 5 秒内没有发出续刻请求。弹窗：${(await dlg.allInnerTexts()).join() || "无"}；最近请求：${recent}`);
+      }
+      assert.equal(resumeReq.body.workflow_id, "wf-stop-40");
+      assert.equal(resumeReq.body.confirmed, true);
 
       // 后端轮询进入 completed，刷新首页看到“刻好了”横条
       resumePollPhase = "completed";
       recentState = "completed";
       await page.waitForTimeout(1_100);
+      assert.equal(resumes().length, 1, "确认一次只发一次续刻请求");
       await open("/");
       const doneBanner = page.locator('[data-testid="home-banner"][data-banner-kind="done"]');
       await doneBanner.waitFor();

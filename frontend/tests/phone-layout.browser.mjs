@@ -306,8 +306,10 @@ const jobScene = (vp) => scene(`任务浮层 ${vp}`, { viewport: PHONES[vp], job
     assert.ok(await hit(page, "#job-progress-pill-estop"), "胶囊上能急停");
     await page.locator("#job-progress-pill-cancel").click();
     await page.locator('[data-dialog-action="confirm"]').click();
-    await page.waitForTimeout(200);
-    assert.ok(st.posts.some((post) => post.body.action === "cancel"), "胶囊上能取消");
+    const cancelSent = () => st.posts.some((post) => post.body.action === "cancel");
+    const cancelDeadline = Date.now() + 5_000;
+    while (!cancelSent() && Date.now() < cancelDeadline) await page.waitForTimeout(20);
+    assert.ok(cancelSent(), "胶囊上能取消");
     await page.locator("#nav-hardware-status").click();
     await page.locator("#job-progress-dock").waitFor();
   }
