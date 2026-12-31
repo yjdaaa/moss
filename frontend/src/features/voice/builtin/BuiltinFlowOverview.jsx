@@ -6,6 +6,7 @@ import {
   Mic,
   Play,
   Square,
+  Volume2,
 } from "lucide-react";
 import { ModelStep, StepContext } from "./ModelStep.jsx";
 import { BuiltinModelGroup } from "./BuiltinModelGroup.jsx";
@@ -208,32 +209,32 @@ export function BuiltinFlowOverview({ builtin, flow, section, onNavigate, addons
           const warning = !["off", "energy"].includes(view.source) && !isBuiltinModelSectionReady(key, status);
           const picker = <>
             <span className="m-vm-muted">切换来源立即生效</span>
-              <select
-                className="m-vm-select"
-                value={view.selectValue}
-                disabled={testBlocked}
-                onChange={(e) => void flow.handleSelectSource(key, label, e.target.value)}
-                id={`voice-builtin-mix-select-${key}`}
-                aria-label={`${label}当前使用模型`}
-              >
-                {view.options.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+            <select
+              className="m-vm-select"
+              value={view.selectValue}
+              disabled={testBlocked}
+              onChange={(e) => void flow.handleSelectSource(key, label, e.target.value)}
+              id={`voice-builtin-mix-select-${key}`}
+              aria-label={`${label}当前使用模型`}
+            >
+              {view.options.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </>;
           const result = stepResult ? (
-                <span
-                  className={`m-vm-flow-test${stepResult.ok ? " is-ok" : stepResult.ok === false ? " is-fail" : ""}`}
-                  id={`voice-builtin-test-${key}`}
-                  role={stepResult.ok === false ? "alert" : undefined}
-                >
-                  {stepResult.running
-                    ? "测试中…"
-                    : `${stepResult.skipped ? "—" : stepResult.ok ? "✓" : "✗"} ${stepResult.detail}`}
-                </span>
-              ) : null;
+            <span
+              className={`m-vm-flow-test${stepResult.ok ? " is-ok" : stepResult.ok === false ? " is-fail" : ""}`}
+              id={`voice-builtin-test-${key}`}
+              role={stepResult.ok === false ? "alert" : undefined}
+            >
+              {stepResult.running
+                ? "测试中…"
+                : `${stepResult.skipped ? "—" : stepResult.ok ? "✓" : "✗"} ${stepResult.detail}`}
+            </span>
+          ) : null;
           return <StepContext.Provider key={key} value={{ name: key, selected, select, picker, result, warning }}>
             {key === "vad" ? <ModelStep id="builtin-model-vad" title={label} summary={view.activeText}>{addons}</ModelStep>
               : key === "jev" ? <BuiltinJevGroup builtin={builtin} />

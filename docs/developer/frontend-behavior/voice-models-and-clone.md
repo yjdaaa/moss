@@ -46,14 +46,14 @@
     - 列表行、模型行、出品方分组摘要、底部状态条和「跟生图用同一个模型」都读 `slotSourceState.js::boundSlotState`，只有真的在用才写「正在用」；服务没运行、处于回声模式、看图工具被关掉、加工反馈没开启、改动还在同步时写「已选用」；后端说这个模型用不了（如豆包合成没选音色）写「暂不可用」，语音服务同步失败写「没有生效」，两者都带原因；其余写「已停用」「缺少密钥」「需重新确认」「已保存」。
     - 能不能确认由同文件的 `slotChoiceProblem` 统一判断，按钮与快捷键共用；停用、缺必填密钥、模型已删或能力不符时不保存，原来的绑定不变（Colab 接管时密钥齐全的仍可只保存）。
   - 改图（跟随生图供应商）没有第一层，直接显示绑定供应商的模型。
-  - **一键套用方案**（`SchemeCardsSection.jsx::runQuickPreset`）：先读最新账本，再依次新建供应商、载入模型、写绑定，最后才切换运行来源，每次写入都用最新版本号。哪一步没成就停在哪，不切来源，写明已保存什么、没做什么；再点一次从没做的接着来，不重复新建。供应商账本首次读到之前，快捷方案按钮显示“读取配置…”且不能点，不误报缺密钥；读取失败时恢复可点。
+  - **换一整套方案**（`useVoiceSchemes.js::runQuickPreset`）：先读最新账本，再依次新建供应商、载入模型、写绑定，最后才切换运行来源，每次写入都用最新版本号。哪一步没成就停在哪，不切来源，写明已保存什么、没做什么；再点一次从没做的接着来，不重复新建。供应商账本首次读到之前，快捷方案按钮显示“读取配置…”且不能点，不误报缺密钥；读取失败时恢复可点。
   - **共享账本 `aiRegistryStore.js`**：写入成功后作废更早发出的读取并强制重读；读到更低的版本号时再读一次，以第二次为准，账本重建后不会卡住。视觉卡（`VoiceVisionCard`）的读取也按序号作废，旧响应不会把刚关掉的视觉改回开启。
 - 模型搭配使用 `SchemeCardsSection` 和 `VOICE_SCHEME_CARDS`。
   - “拾音判停”组用 `#voice-local-vad-legend` 说明判停模型几选一、命令词抗噪配合主判停工作，各组标题旁 `.voice-role-tag`（`data-role` 为 `replace` / `addon`）与 `#voice-local-kws-note`；全量补字库不再在界面显示：去掉 `#voice-local-group-font` 与副屏预览的 `#voice-screen-full-font-tip`，由内置服务启动时自动补齐。
   - 每类本地模型的推荐项（`voiceState.js::RECOMMENDED_LOCAL_MODELS`：判停 `silero_vad_v6`、识别 `qwen3_asr_0_6b`、合成 `qwen3_tts_1_7b`）在行内下拉框选项后加“ · 推荐”，在“本地模型包”列表里显示 `#voice-local-recommended-<id>` “推荐”标签；
   - 判停附加插件跟随拾音判停展开，保留原锚点。
   - 「换一整套方案」内的本机组合由 `features/voice/builtin/SchemeCardsSection.jsx`（`#voice-scheme-cards`，纯逻辑 `voiceState/schemeCards.js`），列出 4 张卡片——「抗噪最稳 · MOSS 推荐」（`moss_recommended`：Silero v6.2 + 命令词抗噪 + Qwen3-ASR + Qwen3-TTS 1.7B，说明抗噪与约 2.3 GB 合成包硬件要求）、「轻量省内存 · 老电脑友好」（`echokit`：Silero v6.2 + SenseVoice + Kokoro，整套约 510 MB、核显友好）、「边说边识别 · 快响应」（`pipecat`：Silero v6.2 + X-ASR 流式 + Kokoro）、「安静环境 · 超轻判停」（`ten`：TEN-VAD + X-ASR 流式 + Kokoro）；
-  - 全部映射现有 `local_models.rs` 模型 ID 且固定写明“大模型：沿用当前”（不改大模型与五栏混搭行为，不展示硬编码固定秒数或异构外部参考延迟）；
+  - 全部映射现有 `local_models.rs` 模型 ID 且固定写明“大模型：沿用当前”（不改大模型与各步混搭行为，不展示硬编码固定秒数或异构外部参考延迟）；
   - 每卡展示标题、不换行的胶囊小标签模型说明（n173：每段 `.voice-scheme-seg` 独立成胶囊并靠间距分开，不再使用“｜”分隔符，窄卡片任意换行都不留孤立符号）、真实体积与场景说明 `#voice-scheme-desc-<id>`、三档优先级耗时行 `#voice-scheme-measured-<id>`（n199 / n231：按 `{vad}|{kws}|{asr}|{tts}@{llm}` 落盘于后端 `<runtime_root>/voice-scheme-latencies.json`［旧 `localStorage["moss_voice_scheme_latency_v1"]` 仅只读兼容，不再写入］，与顶部「对话流程」栏 `#voice-builtin-combo-latency` 共用 `comboLatencyView` 中位数口径——有非模拟小智真机有效出声轮次时最高优先显示最近 10 轮中位数：卡片写 `真机实测：约 X.X 秒开口（最近 N 轮中位数）`［1 轮写 `最近 1 轮`］、顶部链路栏写 `这套组合真机约 X.X 秒（最近 N 轮）`，悬停保留最快 / 最慢与本机试跑估算，重跑「测一下」不冲掉真机显示；
   - 尚无真机记录但有试跑估算时卡片写 `本机试跑：约 X.X 秒（估算，不含小智收发音）`、顶部链路栏写 `本机试跑约 X.X 秒（估算）`；均无记录时卡片显示 `本机耗时：还没测`、顶部链路栏不展示胶囊）及 `#voice-scheme-apply-<id>`「一键使用」/ `#voice-scheme-test-<id>`「测一下」两枚按钮——点「一键使用」时自动并发下载缺失模型并实时聚合显示“下载中 XX%”、
   - 全部就绪后自动调用 `voice_local_save(comboPatch)` 套用并变为置灰的“使用中”，下载失败显示大白话原因与「重试」；
@@ -72,19 +72,19 @@
   - ②「试跑整个流程」`#voice-builtin-test-chain`（调用 `voice_builtin_models_test("chain", {})`，后端由 `chain_test_lock` 保证单飞互斥（重入返回 `409 chain_test_busy`），当内置服务已在运行且加载同款本地模型时直接复用现有 `LocalHelper` 免重载，否则按需拉起临时子进程；免麦测试音频不是内置录音，而是先用当前 TTS（本地或云端）或本地降级 TTS 将工坊日常测试句生成真实中文人声并补前 500ms / 后 800ms 静音，再严格按用户在链路中选定的模型与真机同一处理规则依次接力跑通 **`测试录音 → 拾音判停（1000ms 前置缓冲防吞句首字 + 句中逗号气口多段合并 + 已开启的命令词抗噪） → 语音识别（优先走 StreamingAsr 流式会话识别并回退整段识别 + 同音纠偏 + 命令词融合） → Jev 前置粗筛 → 大模型回复（真实角色提示词与本机时钟 + ThinkFilter 去思考标签 + Segmenter 实时切句 + 剥除仅小智副屏使用的句首表情，不挂任何物理工具） → 语音合成（逐句 Tts::synthesize_stream 流式合成 + 句尾静音裁剪与 12ms 边界淡入淡出）`**）；
   - ③「用麦克风试跑」`#voice-builtin-record-chain`（`getUserMedia` 授权弹窗期间锁定防双击并校验卸载守卫、自动 `ctx.resume()` 唤醒挂起上下文，经浏览器 `AudioContext` 采集最长 3.5s 单声道语音并由 `encodeMonoWavDataUrl` 打包 16-bit WAV 送入同一 `chain` 流水线）。
   - 后端失败原因由 `chainTestPipelineView` 原样展示。
-  - 任一测试的结果写入对应下拉框下方的 `#voice-builtin-test-<环节>` 与底部 `#voice-builtin-test-summary`；
+  - 任一测试的结果写入对应行标题下方的 `#voice-builtin-test-<环节>` 与底部 `#voice-builtin-test-summary`；
   - 试跑整个流程完成后另在 `#voice-builtin-chain-meta` 展示 `#voice-chain-first-audio` `首音频约 X.X 秒（估算）`（n159，一位小数，悬停提示“识别 + 想出第一句 + 合成第一段的大概用时”，`chainTestPipelineView` 读取后端 `first_audio_ms`）、音源、识别文本、大模型回复及「听测试原音」`#voice-chain-play-input` /「试听合成回复」`#voice-chain-play-reply` 播放按钮。
   - 测试期间整栏下拉禁用，切换来源或组件卸载时自动停止试听与录音并清空结果。
   - 浏览器测试 `tests/voice-center.browser.mjs`，单元测试 `tests/voiceState.test.mjs` 与 `voice_builtin::tests::chain_test_runs_five_steps_end_to_end_and_reports_exact_failing_stage`。
 - **下载并启用（n254）**：公用逻辑在 `features/voice/builtin/enableAfterDownload.jsx`。
-  - 视觉理解的本地模型、语音合成的本地模型（含顶部第 5 栏下拉）与音色弹窗里没下载的项都可点，确认后调 `localDownload(id, {enable: true, speaker})`；下载中显示进度、“下载完自动启用”和「取消」，顶部流程栏也有一行。
+  - 视觉理解的本地模型、语音合成的本地模型（含第 5 行展开后的下拉框）与音色弹窗里没下载的项都可点，确认后调 `localDownload(id, {enable: true, speaker})`；下载中显示进度、“下载完自动启用”和「取消」，顶部流程栏也有一行。
   - 切换由后端完成，页面卸载不影响；没切成时卡片里写“没有自动启用「X」：原因”；因服务没切换成功的，服务用上它之后自动消失。Colab 接管时不能点。
   - 语音识别、「本机模型」和弹窗里的「缺此模型 · 一键下载」仍只下载。
 - 模型标签“一个设置一个可编辑位置”（2026-12-04 n213 ④，取代上文各处与之冲突的旧写法）：
   - ①「对话流程」栏头（2026-12-23 n247 起）有「换成推荐模型」（`#voice-builtin-use-recommended`，先弹确认框逐条列出“环节：现用 → 新模型”，确认后把各栏推荐项合成一次 `localSave` 补丁；`recommendedModelPlan` 先看能不能用再看是否已选，每个环节只落一类：已生效 / 待下载 / 缺推理组件 / 接管中（跳过，Colab 或本机声音克隆在用时不写任何合成字段）；没有可换的环节时按钮改为「下载推荐模型」或「准备推理组件」，点了定位到模型表那一行，全部已生效才显示“已是推荐模型”；点确认后按最新状态重算，与弹窗里那份不一致就作废并重新列出，正有别的保存进行中则中止）与唯一主按钮「试跑整个流程」（`#voice-builtin-test-chain`）；
   - 「逐项检查」`#voice-builtin-test-all`、「用麦克风试跑」`#voice-builtin-record-chain` 收进默认折叠的「更多」`#voice-builtin-more-tests`（录音期间自动展开；2026-12-24 n255 起「换成推荐模型」与「管理全部密钥」`#voice-builtin-open-keys` 也在里面，栏头只剩「试跑整个流程」和「更多」）；各栏下方不再有单独的推荐行，点栏标题（带小箭头）进这一步的设置。
   - 受管 IndexTTS 启用后合成栏显示“本机声音克隆（IndexTTS 2.5）”。
-  - ② 本地来源在顶部选择，云端模型在账本分配：本地模型表里判停行与“改用内置能量判停”改成跳转顶部第 1 栏的「去顶部选用 / 去顶部改判停」（`shared.js::focusMixSelect`）；合成表的「设为云端出错时备用」保留（它只设云端合成出错时顶替的本地模型，不改顶部来源，tooltip 说明）；受管克隆的「使用这个引擎」（须先有试听回执）、方案卡的「使用这套方案」是各自对象上的显式动作，应用后顶部栏同步显示。
+  - ② 本地来源在顶部选择，云端模型在账本分配：本地模型表里判停行与“改用内置能量判停”改成跳转到第 1 行的「去顶部选用 / 去顶部改判停」（`shared.js::focusMixSelect`）；合成表的「设为云端出错时备用」保留（它只设云端合成出错时顶替的本地模型，不改顶部来源，tooltip 说明）；受管克隆的「使用这个引擎」（须先有试听回执）、方案卡的「使用这套方案」是各自对象上的显式动作，应用后顶部栏同步显示。
   - ③ 本地合成音色两处一致即时保存：`LocalTtsSettings` 的音色下拉（读不到音色表时为编号框，回车 / 失焦保存）与「试听选音色」弹窗的「选用此音色」都走 `LocalModelsGroup::saveVoice`，只写 `tts_model` + `tts_speaker`、不再顺带打开本地合成；本地合成没开时提示“顶部语音合成现在没用本机模型，要用请到上方选用”，弹窗里已选音色显示“已选此音色 / 使用中”；语速仍随组底“保存”。
   - ④ 克隆参考录音只在「本机声音克隆」（`ManagedCloneGroup`）上传、移除（确认弹窗沿用 `cloneReference.js`）、改参考原话；`LocalTtsSettings` 只读显示“参考录音：xxx.wav（在「本机声音克隆」里更换）”与「去本机声音克隆」跳转；该组、阿里百炼克隆音色区、Colab 参考音频各有一行灰字说明三份录音互相独立。
   - ⑤ 本地模型只在模型表下载：方案卡片（n213 ⑤ 起收在本地模型的「高级」里）缺模型时按钮写“缺 N 个模型 · 一键下载并使用”，下载走模型表同一个 `modelAct` 下载动作（失败弹窗后不套用），弹窗里未下载提示为“缺此模型 · 一键下载”。
@@ -93,7 +93,7 @@
   - ⑦ n253 起快速回答、快捷查询、加工结束播报、旁人说话不接话、同音纠偏、X-ASR 热词识别、雕刻同步与 Jev 四个细项固定开启，界面不再给开关。
 - 模型标签高级折叠（2026-12-04 n213 ⑤）：
   - 通用折叠组件 `features/voice/builtin/AdvancedFold.jsx`（原生 `<details class="voice-advanced-fold">`，`autoOpen` 变真时自动展开、变假时收起，用户手动开合或焦点在里面时不自动收；`focusVoiceGroup` 会展开祖先折叠）。
-  - 「换一整套方案」统一展示推荐模型安装状态、三种快捷方案和四套本机组合。展开「缺什么」查看未安装的模型和缺少的云端配置，各方案自己的按钮负责补齐。独立的「本机模型」行负责磁盘、下载与运行环境。
+  - 「换一整套方案」统一展示三种快捷方案和四套本机组合。推荐组合的下载进度和缺项按实际模型清单计算，包含命令词抗噪。展开「缺什么」查看未安装的模型和缺少的云端配置，各方案自己的按钮负责补齐。独立的「本机模型」行负责磁盘、下载与运行环境。
   - 即时生效优先：Jev 细项与等待提示选了即存（r99 ②）；同组仍有需保存的项时在保存栏旁用一行灰字（`#voice-experience-save-hint`）说明哪些即时生效、哪些要点保存。
 - **模型总控台、两层收起与先选后确认（n242～n244 / r123～r125）**：
   - 「换一整套方案」（3 列低高度快捷方案条，完整本地 4 套收进默认折叠区）；顶部「对话流程」（`#voice-builtin-mix-bar`）支持点击节点原地展开配置并附「管理全部密钥」入口（呼出顶层 `KeyManagerDrawer`，不再跳去 `/draw`）；各路云端模型在原位嵌入 `InlineSlotConfigurator` 与共享出品方分组 `ModelMakerGroups`——

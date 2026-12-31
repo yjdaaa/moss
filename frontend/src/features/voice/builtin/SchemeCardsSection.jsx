@@ -126,7 +126,7 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
       <details className="m-vm-details m-vm-scheme-local-fold" id="voice-scheme-local-fold">
         <summary>
           <ChevronRight size={14} className="m-vm-details-chev" aria-hidden="true" />
-          <span className="m-vm-summary-title">只换本机的判停、识别和合成（4 套）</span>
+          <span className="m-vm-summary-title" id="voice-local-recommended">只换本机的判停、识别和合成（4 套）</span>
           {activeLocalScheme ? <span className="m-vm-tag is-ok">{activeLocalScheme.title}</span> : null}
           <span className="m-vm-muted m-vm-summary-hint">沿用当前大模型，支持一键下载与实测耗时</span>
         </summary>
@@ -162,6 +162,11 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
                     {view.sceneNote}
                   </div>
                 ) : null}
+                {view.primaryButton.state !== "loading" && view.missingModels.length > 0 && (
+                  <div className="m-vm-muted" role="status" id={`voice-scheme-missing-${view.id}`}>
+                    还缺：{view.missingModels.map((m) => m.label).join("、")}
+                  </div>
+                )}
                 {view.errorText ? (
                   <div className="m-vm-bad" id={`voice-scheme-error-${view.id}`} role="alert">
                     {view.errorText}

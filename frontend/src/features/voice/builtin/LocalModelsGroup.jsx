@@ -210,66 +210,54 @@ export function LocalModelsGroup({ builtin, renderFlow }) {
   };
 
   const addons = m.layout.addons.length > 0 ? (
-            <details className="m-vm-details m-vm-fold-row" id="voice-local-vad-addons" open>
-              <FoldSummary
-                title="判停附加插件"
-                value={addonSummary.text}
-                tone={addonSummary.tone}
-                valueId="voice-local-addons-summary"
+    <details className="m-vm-details m-vm-fold-row" id="voice-local-vad-addons" open>
+      <FoldSummary
+        title="判停附加插件"
+        value={addonSummary.text}
+        tone={addonSummary.tone}
+        valueId="voice-local-addons-summary"
+      />
+      <div className="m-vm-details-body">
+        {m.vadNote?.scope === "addon" ? (
+          <Warn
+            tone={m.vadNote.tone === "bad" ? "error" : m.vadNote.tone === "warn" ? "warn" : "info"}
+            id="voice-local-vad-action-note"
+            data-tone={m.vadNote.tone}
+          >
+            {m.vadNote.text}
+          </Warn>
+        ) : null}
+        {m.layout.addons.map((item) => {
+          const prereq = localAddonPrereqNote(item.kind, m.form, m.models);
+          return (
+            <div className="m-vm-stack" key={item.kind} id={`voice-local-group-${item.kind}`}>
+              <Check
+                id={`voice-local-${item.kind}-toggle`}
+                label="启用命令词抗噪"
+                checked={Boolean(m.form[item.kind])}
+                disabled={Boolean(busy)}
+                onChange={(checked) => m.toggleAddon(item, checked)}
               />
-              <div className="m-vm-details-body">
-                {m.vadNote?.scope === "addon" ? (
-                  <Warn
-                    tone={m.vadNote.tone === "bad" ? "error" : m.vadNote.tone === "warn" ? "warn" : "info"}
-                    id="voice-local-vad-action-note"
-                    data-tone={m.vadNote.tone}
-                  >
-                    {m.vadNote.text}
-                  </Warn>
-                ) : null}
-                {m.layout.addons.map((item) => {
-                  const prereq = localAddonPrereqNote(item.kind, m.form, m.models);
-                  return (
-                    <div className="m-vm-stack" key={item.kind} id={`voice-local-group-${item.kind}`}>
-                      <Check
-                        id={`voice-local-${item.kind}-toggle`}
-                        label="启用命令词抗噪"
-                        checked={Boolean(m.form[item.kind])}
-                        disabled={Boolean(busy)}
-                        onChange={(checked) => m.toggleAddon(item, checked)}
-                      />
-                      <p className="m-vm-muted" id={`voice-local-${item.kind}-note`}>
-                        机器轰鸣时听清“停 / 退下”等短命令，勾选即存；要先启用本地主判停。
-                      </p>
-                      {prereq ? (
-                        <Warn tone="warn" id={`voice-local-${item.kind}-prereq`}>{prereq}</Warn>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            </details>
-          ) : null;
+              <p className="m-vm-muted" id={`voice-local-${item.kind}-note`}>
+                机器轰鸣时听清“停 / 退下”等短命令，勾选即存；要先启用本地主判停。
+              </p>
+              {prereq ? (
+                <Warn tone="warn" id={`voice-local-${item.kind}-prereq`}>{prereq}</Warn>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+    </details>
+  ) : null;
   return <>
     {renderFlow ? renderFlow(addons) : addons}
     <VoiceGroup id="schemes" title="换一整套方案" persistFold={false}>
-        <div className="m-vm-rec-bar" id="voice-local-recommended">
-          <span className={m.recView.installed ? "m-vm-ok" : ""} id="voice-local-recommended-status" role="status">
-            {m.recView.installed ? "✓ " : ""}
-            {m.recView.text}
-          </span>
-          {m.recView.failedText ? (
-            <span className="m-vm-bad" role="alert" id="voice-local-recommended-error">
-              {m.recView.failedText}
-            </span>
-          ) : null}
-        </div>
-
-        <SchemeCardsSection
-          builtin={builtin}
-          onApplied={m.syncDraftAfterSchemeApply}
-          downloadModel={(id) => m.modelAct(id, "下载模型", () => voiceApi.localDownload(id))}
-        />
+      <SchemeCardsSection
+        builtin={builtin}
+        onApplied={m.syncDraftAfterSchemeApply}
+        downloadModel={(id) => m.modelAct(id, "下载模型", () => voiceApi.localDownload(id))}
+      />
     </VoiceGroup>
     <VoiceGroup id="local-models" title="本机模型" summary={groupSummary} dirty={m.groupDirty}>
       <div className="m-vm-stack" id="voice-local-default">
@@ -278,7 +266,6 @@ export function LocalModelsGroup({ builtin, renderFlow }) {
             没有找到本地模型程序 moss-voice-local（应与 MOSS 放在同一目录）。可以先下载模型，但打开本地开关后内置服务将无法启动。
           </Warn>
         ) : null}
-
       </div>
 
       <div className="m-vm-stack" id="voice-local-models">

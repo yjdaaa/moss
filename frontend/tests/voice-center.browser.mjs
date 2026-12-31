@@ -377,6 +377,8 @@ try {
   assert.deepEqual(mixOrder, ["voice-builtin-mix-vad", "voice-builtin-mix-asr", "voice-builtin-mix-jev", "voice-builtin-mix-llm", "voice-builtin-mix-tts", "voice-builtin-mix-vision"]);
   // 5d-1. 栏头「更多 › 逐项检查」：按当前选用逐个测，不通的环节在对应下拉框下方报错。
   assert.equal(last("voice_builtin_models_test").args.section, "chain");
+  assert.equal(await page.locator("#voice-chain-play-input").innerText(), "听测试原音");
+  assert.equal(await page.locator("#voice-chain-play-reply").innerText(), "试听合成回复");
   const testsBefore = calls.filter((call) => call.command === "voice_builtin_models_test").length;
   await page.locator("#voice-builtin-more-tests > summary").click();
   await page.locator("#voice-builtin-test-all").click();
@@ -553,7 +555,7 @@ try {
   assert.equal(await page.locator("#voice-panel-features #voice-group-vision").count(), 0, "视觉理解从扩展移到模型标签");
   // 6. 本地模型与对话体验分开保存：Neon 平铺展示容量条、紧凑方案条、分类胶囊、平铺模型表与单行底栏
   await openGroup("local-models");
-  assert.equal(await page.locator("#voice-local-recommended-status").isVisible(), true, "本地模型首屏有推荐方案状态");
+  assert.equal(await page.locator("#voice-local-install-recommended").count(), 0, "下载只在方案自己的按钮上");
   assert.equal(await page.locator("#voice-scheme-cards").isVisible(), true, "本地模型首屏直接显示紧凑一键套用方案");
   assert.equal(await page.locator("#voice-local-summary").count(), 0, "不再重复渲染与顶部链路栏重叠的 5 行文字摘要");
   // 高对比分段分类胶囊可按用途筛选并切回全部
@@ -1310,6 +1312,7 @@ try {
   await page.locator("#voice-scheme-test-echokit").click();
   await page.locator("#voice-scheme-note-echokit").filter({ hasText: "请先点「一键下载并使用」下载" }).waitFor();
   assert.equal((await page.locator("#voice-scheme-apply-echokit").innerText()).trim(), "缺 1 个模型 · 一键下载并使用", "缺模型时按钮直接写明缺几个");
+  assert.match(await page.locator("#voice-scheme-missing-echokit").innerText(), /SenseVoice/);
   await page.locator("#voice-scheme-apply-echokit").click();
   await page.locator("#voice-scheme-apply-echokit").filter({ hasText: "下载中 37%" }).waitFor();
   assert.equal(last("voice_local_model_download").args.id, "sense_voice", "自动下载缺失模型");
@@ -1438,6 +1441,20 @@ try {
   state.builtin.local.settings.tts = prevLocalTts;
   await page.evaluate(() => localStorage.removeItem("moss_ui_fold_voice-builtin-model-llm"));
 
+  // 直接访问和刷新旧地址都要能找到实际配置，不依赖上一页的跳转事件。
+  for (const [route, group] of Object.entries({
+    "model/vad": "builtin-model-vad", "model/asr": "builtin-model-asr", "model/more": "builtin-model-jev",
+    "model/llm": "builtin-model-llm", "model/tts": "builtin-model-tts", "model/vis": "vision",
+    tts: "builtin-model-tts", dl: "local-models", clone: "managed-clone", role: "experience", words: "experience",
+  })) {
+    await page.goto(new URL("/device/voice/" + route, local).href);
+    const header = page.locator("#voice-group-" + group + " > [data-voice-group-header][aria-expanded=true]");
+    await header.waitFor();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await onPage(route);
+    await header.waitFor();
+    if (route === "words") await page.locator("#voice-experience-accuracy[open] > summary").waitFor();
+  }
 
   assert.deepEqual(errors, [], "不应有前端未处理异常");
 

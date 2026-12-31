@@ -4,6 +4,7 @@ import { VOICE_GOTO_EVENT, voicePathFor } from "./voiceRoutes.js";
 function resolveAnchor(anchor) {
   const direct = document.getElementById(anchor);
   if (direct) return direct;
+  if (anchor === "voice-builtin-mix-select-vision") return document.querySelector("[data-mix-node=vision]");
   if (anchor === "voice-local-group-speaker") {
     return (
       document.querySelector('#voice-group-local-models [data-model-kind="speaker"]')
@@ -66,7 +67,7 @@ export function useVoiceNavigation(path, navigate) {
     else if (path.startsWith("/device/voice/")) {
       const key = path.split("/")[3];
       const group = { dl: "local-models", clone: "managed-clone", role: "experience", words: "experience" }[key];
-      if (group) cleanup.current = focusDestination({ group, anchor: "voice-group-" + group });
+      if (group) cleanup.current = focusDestination({ group, anchor: key === "words" ? "voice-experience-accuracy" : "voice-group-" + group });
     }
     return () => cleanup.current?.();
   }, [path]);

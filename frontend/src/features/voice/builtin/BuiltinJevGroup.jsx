@@ -130,7 +130,7 @@ export function BuiltinJevGroup({ builtin }) {
   };
 
   const activeLocalId = canonicalLocalJevModel(localSettingsForm(status?.local?.settings).jev_model || status?.jev?.model);
-  const cleanSummary = `语音 ${view.activeText} · 加工反馈${status.jev?.feedback_enabled ? "开" : "关"}`;
+  const cleanSummary = `${view.activeText} · 加工反馈${status.jev?.feedback_enabled == null ? "未知" : status.jev.feedback_enabled ? "开" : "关"}`;
   const anyDraftDirty = jevDraftDirty || feedbackDraftDirty;
   const jevRuntimeOverride = useMemo(() => {
     if (!enabled) {
@@ -240,7 +240,7 @@ export function BuiltinJevGroup({ builtin }) {
   }];
 
   return (
-    <ModelStep id="builtin-model-jev" title="前置粗筛与加工反馈" persistFold={false} summary={cleanSummary} dirty={anyDraftDirty}>
+    <ModelStep id="builtin-model-jev" title="前置粗筛" persistFold={false} summary={cleanSummary} dirty={anyDraftDirty}>
       <div className="m-vm-jev-block" id="voice-builtin-jev-voice-block">
         <div className="m-vm-inline" id="voice-builtin-jev-voice-state">
           <b>语音前置粗筛</b>

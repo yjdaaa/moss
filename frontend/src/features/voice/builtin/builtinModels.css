@@ -281,7 +281,13 @@ html.is-phone .m-vm-select {
 
 .m-vm-flow-list .m-vgroup { border-radius: 0; box-shadow: none; }
 .m-vm-flow-list .m-vgroup-sum { display: block; white-space: normal; overflow-wrap: anywhere; }
-.m-vm-flow-list .m-vgroup-title { max-width: 42%; }
+.m-vm-flow-list .m-vgroup-title { max-width: 42%; text-wrap: balance; }
+html.is-phone .m-voice-models-inner {
+  padding-bottom: var(--m-h-row);
+}
+html.is-phone .m-voice-models-inner .m-vgroup-h {
+  scroll-margin-bottom: calc(2 * var(--m-h-row));
+}
 .m-vm-flow-list > div + div { border-top: 1px solid var(--m-line); }
 .m-vm-flow-list .m-vm-flow-test { display: block; padding: 0 16px 8px; }
 
@@ -867,17 +873,6 @@ html[data-theme="dark"]:not(.is-phone) .m-vm-disk-seg-jev { background: var(--m-
   flex-wrap: wrap;
   gap: 6px;
 }
-
-.m-vm-rec-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 10px;
-  padding: 0 0 10px;
-  border-bottom: 1px solid var(--m-line);
-  background: transparent;
-}
-
 
 .m-vm-footer-bar {
   display: flex;
