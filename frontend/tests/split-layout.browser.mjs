@@ -164,7 +164,10 @@ try {
 
       await open("/settings/out");
       assert.equal(await page.getByTestId("settings-entry-general").getAttribute("aria-current"), "page", "/settings/out 左栏高亮常用");
-      assert.equal(await page.locator('[data-page="settings-sub"] .m-link-back').count(), 1, "/settings/out 保留返回常用");
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.getByTestId("settings-export-location").waitFor();
+      assert.equal(await page.getByTestId("settings-entry-out").count(), 0);
+      assert.equal(await page.locator('[data-page="settings"] .m-link-back').count(), 0, "导出位置并入常用");
 
       await open("/settings/advanced/checkup");
       assert.equal(await page.getByTestId("settings-entry-advanced").getAttribute("aria-current"), "page", "深层工具左栏高亮高级");

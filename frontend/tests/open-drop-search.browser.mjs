@@ -557,6 +557,7 @@ try {
           entryId: "settings-out",
           verify: async () => {
             await page.waitForFunction(() => location.pathname === "/settings/out");
+            await page.getByTestId("settings-export-location").waitFor();
           },
         },
         {

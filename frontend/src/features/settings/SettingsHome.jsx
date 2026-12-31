@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Bell,
-  Folder,
   KeyRound,
   Monitor,
   RefreshCw,
@@ -231,7 +230,7 @@ function SettingsAdvancedExtras({ systemInfo, voiceEnabled, canEdit }) {
 /**
  * 新「设置」首页（`/settings`）及其各子页（`/settings/{phone,ai,out,update,advanced}`）：
  * - 电脑两栏（`embedded`）：`/settings` 直接在右栏展示「常用」（外观、通知、导出到哪里、关窗口时），
- *   各第二层分区无返回链接，第三层（导出到哪里、高级工具子页）保留返回链接；
+ *   各第二层分区无返回链接，第三层（高级工具子页）保留返回链接；
  * - 手机端与窄窗口单列：保持一层层列表与原有返回导航。
  */
 export function SettingsHome({
@@ -262,6 +261,16 @@ export function SettingsHome({
   const canManageAiModels = hasDesktopSession() && canEdit;
   const showDesktopTray = shouldShowExportSettings() && !isRemoteMode();
   const showExport = shouldShowExportSettings();
+  const exportRef = useRef(null);
+  useEffect(() => {
+    if (section === "out") exportRef.current?.scrollIntoView({ block: "center" });
+  }, [section, embedded]);
+  const exportPanel = (showExport || section === "out") && (
+    <section ref={exportRef} aria-label="导出到哪里" data-testid="settings-export-location">
+      <h2 className="m-glabel">导出到哪里</h2>
+      {showExport ? <ExportSettingsSection /> : <p>保存位置由浏览器或系统决定。</p>}
+    </section>
+  );
   const showJev = preferencesShowJev({ hasVoiceCenter: voiceEnabled });
 
   const { snapshot: aiSnapshot, error: aiError } = useAiRegistry({
@@ -324,21 +333,6 @@ export function SettingsHome({
           {showJev && canEdit && <div className="m-settings-sub-gap"><JevSettingsSection frame="settings" /></div>}
         </SubPageShell>
       )} />
-    );
-  }
-
-  if (section === "out") {
-    return (
-      <SubPageShell
-        title="导出到哪里"
-        parentLabel={embedded ? "常用" : "设置"}
-        onBack={onBack}
-        phone={phone}
-        embedded={embedded}
-        showEmbeddedBack={embedded}
-      >
-        <ExportSettingsSection />
-      </SubPageShell>
     );
   }
 
@@ -462,15 +456,6 @@ export function SettingsHome({
                 }
               />
             ) : null}
-            {showExport ? (
-              <Row
-                title="导出到哪里"
-                subtitle="图片、G 码和材料库保存位置"
-                chevron
-                data-testid="settings-entry-out"
-                onClick={() => onNavigate?.("/settings/out")}
-              />
-            ) : null}
             {showDesktopTray ? (
               <Row
                 ref={closeRowRef}
@@ -483,6 +468,7 @@ export function SettingsHome({
             ) : null}
           </Group>
 
+          {exportPanel}
           {!voiceEnabled ? (
             <Group>
               <Row
@@ -572,18 +558,9 @@ export function SettingsHome({
           ) : null}
         </Group>
 
-        {showExport || showDesktopTray || canEdit ? (
+        {exportPanel}
+        {showDesktopTray || canEdit ? (
           <Group>
-            {showExport ? (
-              <Row
-                tile={<Tile tone="gray" icon={<Folder />} />}
-                title="导出到哪里"
-                subtitle="图片、G 码和材料库保存位置"
-                chevron
-                data-testid="settings-entry-out"
-                onClick={() => onNavigate?.("/settings/out")}
-              />
-            ) : null}
             {showDesktopTray ? (
               <Row
                 ref={closeRowRef}
