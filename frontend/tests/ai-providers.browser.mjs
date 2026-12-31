@@ -1564,8 +1564,8 @@ try {
   await page.locator("#draw-ai-modal").waitFor({ state: "detached" });
 
   // ── 7) 画板底部选中浮条安全红线（A06 / I11 / P1-B 全部保留） ──
-  const canvasBox = await page.locator("[data-testid=draw-stage] canvas.interactive").boundingBox();
-  await page.mouse.click(canvasBox.x + 660, canvasBox.y + 200);
+  const hit = await page.locator("[data-testid=draw-stage] canvas.interactive").evaluate((el) => { const b = el.getBoundingClientRect(), a = JSON.parse(localStorage.getItem("moss.draw.scene.v1") || "{}").appState || {}, z = Number(a.zoom?.value) || 1; return { x: b.x + (660 + (Number(a.scrollX) || 0)) * z, y: b.y + (200 + (Number(a.scrollY) || 0)) * z }; });
+  await page.mouse.click(hit.x, hit.y);
   await page.locator("#draw-ai-bar").waitFor({ state: "visible", timeout: 10_000 });
 
   async function editSelection(instruction) {

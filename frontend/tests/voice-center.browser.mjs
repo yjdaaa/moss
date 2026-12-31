@@ -39,7 +39,8 @@ try {
   assert.equal(await page.locator("#voice-group-ai-bench-hub").count(), 0, "语音中心记录与诊断不再直接挂载 AI 联调与测试");
   await openAdvanced();
   await page.locator("#ai-center-page").waitFor();
-  for (const tool of ["checkup", "card", "read", "testing", "records"]) {
+  // 综合测试卡和拍照读卡已并入材料试刻，AI 中心只留这三项。
+  for (const tool of ["checkup", "testing", "records"]) {
     assert.ok(await page.getByTestId("advanced-" + tool).isVisible());
   }
   assert.equal(await page.locator("#voice-ai-bench-card, #ai-task-records").count(), 0);
@@ -937,7 +938,7 @@ try {
   await cloneSetup.getByLabel("本机引擎").selectOption("index_tts");
   assert.equal(await page.locator("#voice-group-managed-clone > [data-voice-group-header]").getAttribute("aria-expanded"), "true", "点按钮后展开本机声音克隆");
   await cloneSetup.getByLabel("本机引擎").waitFor();
-  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "index_tts");
+  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone .m-picker-btn")?.value === "index_tts");
   assert.equal(await cloneSetup.getByText(/未列出/).count(), 0, "两个引擎都在候选里时不提示未列出");
   // 只剩 Qwen 且显卡空闲显存不足：说明原因、自动重检，条件好转后 IndexTTS 自己出现，已选引擎不被打断
   state.cloneDetect = {
@@ -950,10 +951,12 @@ try {
   await cloneSetup.getByText("IndexTTS 未列出：显卡空闲显存只有 3.1 GB").waitFor();
   await cloneSetup.getByText("关掉占用显卡的程序后会自动重新检测").waitFor();
   const detectsBeforeRescan = state.cloneDetectCalls;
-  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "qwen");
+  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone .m-picker-btn")?.value === "qwen");
   state.cloneDetect = { candidates: [qwenOnly, indexCandidate], index_fix: null, index_note: "", qwen_note: "" };
   await page.clock.fastForward(250);
-  await cloneSetup.getByRole("option", { name: /IndexTTS 2\.5/ }).waitFor({ state: "attached" });
+  await cloneSetup.getByLabel("本机引擎").click();
+  await page.locator('[data-modal-layer="picker"]').getByRole("option", { name: /IndexTTS 2\.5/ }).waitFor();
+  await page.keyboard.press("Escape");
   assert.ok(state.cloneDetectCalls > detectsBeforeRescan, "显存好转后由定时重检发现");
   assert.equal(await cloneSetup.getByText("关掉占用显卡的程序后会自动重新检测").count(), 0, "IndexTTS 可用后提示消失");
   assert.equal(await cloneSetup.getByLabel("本机引擎").inputValue(), "qwen", "静默重检不改变用户已选引擎");
@@ -1145,7 +1148,7 @@ try {
     ],
   };
   await leaveAndReturnToVoiceClone();
-  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "gpt_sovits");
+  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone .m-picker-btn")?.value === "gpt_sovits");
   await cloneSetup.locator("#voice-managed-clone-sample-hint").filter({ hasText: "当前试听与使用的是内置示例声音（晓晓）" }).waitFor();
   await cloneSetup.locator("#voice-managed-clone-active-state").filter({ hasText: "已启用 · 正在使用" }).waitFor();
   assert.equal(await cloneSetup.getByRole("button", { name: "重新准备" }).count(), 1, "已启用引擎把准备降为重新准备");
@@ -1170,7 +1173,7 @@ try {
     tested: { engine: "gpt_sovits_v5", generation_ok: true, warm: false },
   };
   await leaveAndReturnToVoiceClone();
-  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "gpt_sovits_v5");
+  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone .m-picker-btn")?.value === "gpt_sovits_v5");
   await cloneSetup.getByRole("button", { name: "使用这个引擎" }).waitFor();
   await cloneSetup.locator("#voice-managed-clone-cold-hint").filter({ hasText: /启用时需重新加载约 \d+ 秒/ }).waitFor();
   await cloneSetup.locator("#voice-managed-clone-preview-meta").filter({
@@ -1179,7 +1182,7 @@ try {
 
   state.cloneDetect = { ...state.cloneDetect, tested: null };
   await leaveAndReturnToVoiceClone();
-  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "gpt_sovits");
+  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone .m-picker-btn")?.value === "gpt_sovits");
   assert.equal(await cloneSetup.getByRole("button", { name: "使用这个引擎" }).count(), 0, "detect.tested 为空时不再提供启用");
 
   // 上传用户参考录音后：示例音色提示消失；参考原话说明随引擎切换；试听显示“音色来自：你的参考录音”

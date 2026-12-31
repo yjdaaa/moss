@@ -616,8 +616,9 @@ try {
   }
   async function checkBackdrop(message) {
     await page.locator("#draw-clear-reference-chip").waitFor({ timeout: 20_000 });
-    // 状态栏优先显示「移除底图」，完整的临时性与标定警告在工艺弹层。
-    await page.locator("#draw-tab-craft-btn").click();
+    // 状态栏优先显示「移除底图」。标定警告在「预览与任务」，工艺弹层不再重复这段。
+    await page.locator("#draw-more").click();
+    await page.locator("#draw-tab-send-btn").click();
     await page.locator("#draw-panel").getByRole("status").filter({ hasText: message }).waitFor();
     await page.locator("#draw-panel-close").click();
   }

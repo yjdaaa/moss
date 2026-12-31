@@ -283,6 +283,7 @@ await scenario("轮询更新到新绑定后，混搭栏仍能切云端", readyLo
   await page.locator("#voice-builtin-mix-select-asr").click();
   await page.locator('[data-modal-layer="picker"] [role="option"][data-option-value="cloud"]', { hasText: "AssemblyAI" }).waitFor({ timeout: 8000 });
   await page.keyboard.press("Escape");
+  await openGroup(page, "builtin-model-tts");
   await page.locator("#voice-builtin-mix-select-tts").click();
   await page.locator('[data-modal-layer="picker"] [role="option"][data-option-value="cloud"]', { hasText: "Deepgram" }).waitFor({ timeout: 8000 });
   await page.keyboard.press("Escape");

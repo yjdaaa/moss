@@ -1,7 +1,7 @@
 // 内置模式下的权限、诊断、设备和窄屏布局。独立运行，不依赖模型配置分组先跑。
 import assert from "node:assert/strict";
 import path from "node:path";
-import { openTestEnv } from "./_harness.mjs";
+import { openTestEnv, readPickerMenu } from "./_harness.mjs";
 import { bindLocalLlm, openVoiceCenter } from "./_voice-center-fixture.mjs";
 
 const env = await openTestEnv();
@@ -711,7 +711,7 @@ try {
   assert.equal(await page.locator("#voice-chat-log-retention").inputValue(), "0", "保留时长默认永久");
   assert.ok(await page.locator('#voice-history-settings').evaluate((el) => parseFloat(getComputedStyle(el).marginTop) > 0), "分组标题与上一组留有间距");
   assert.match(await page.locator("#voice-chat-log-stats").innerText(), /最早 20\d\d-\d\d-\d\d。其中文字约 .+，过程记录与录音 .+（2 天）。$/);
-  assert.deepEqual(await page.locator("#voice-chat-log-retention option").allInnerTexts(), ["永久", "1 年", "90 天", "30 天"]);
+  assert.deepEqual((await readPickerMenu(page.locator("#voice-chat-log-retention"))).map((item) => item.label), ["永久", "1 年", "90 天", "30 天"]);
   await historyList();
   await page.locator("#voice-live-debug").getByText("很久以前的一句").waitFor();
   assert.equal(await page.locator("#voice-live-debug").getByText(/本机最多保留最近 500 条/).count(), 0, "不再有 500 条上限的说法");

@@ -185,6 +185,21 @@ async function pickPickerOption(locator, values, options = {}) {
   await target.click({ timeout });
 }
 
+/** 打开 PickerSelect，读浮层选项的文案和 data-option-value，再关掉。选项不在按钮子树里。 */
+export async function readPickerMenu(locator) {
+  await locator.click();
+  const page = locator.page();
+  const optionLoc = page.locator('[data-modal-layer="picker"] [role="option"]');
+  await optionLoc.first().waitFor({ state: "visible" });
+  const items = await optionLoc.evaluateAll((nodes) => nodes.map((node) => ({
+    value: node.getAttribute("data-option-value") ?? "",
+    label: (node.innerText || "").replace(/\s+/g, " ").trim(),
+  })));
+  await page.keyboard.press("Escape");
+  await page.locator('[data-modal-layer="picker"]').waitFor({ state: "hidden" });
+  return items;
+}
+
 function wrapBrowserForPicker(browser) {
   if (browser.__mossPickerWrapped) return;
   const rawNewContext = browser.newContext.bind(browser);
