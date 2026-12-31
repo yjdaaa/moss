@@ -56,6 +56,7 @@ export function VendorConnectFlow({
   onOpenKeyManager,
   onDirtyChange,
   onDiscard,
+  onFormActiveChange,
   showFooterLink = false,
 }) {
   const [query, setQuery] = useState("");
@@ -71,6 +72,10 @@ export function VendorConnectFlow({
   useEffect(() => {
     if (!formState) searchInputRef.current?.focus();
   }, [formState]);
+  useEffect(() => {
+    onFormActiveChange?.(Boolean(formState));
+    return () => onFormActiveChange?.(false);
+  }, [formState, onFormActiveChange]);
 
   const slotAllowedProtocols = useMemo(
     () => (slotId ? new Set(allowedProtocolsForSlot(slotId, effectiveCatalog)) : null),

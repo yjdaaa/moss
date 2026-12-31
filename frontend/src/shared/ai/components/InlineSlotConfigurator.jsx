@@ -1,11 +1,12 @@
 // 原地模型与密钥配置器（版本三）：
 // 第一层是来源列表（选实际用哪一家），第二层自上而下是地址、密钥、模型；语音中心、创作画板与偏好设置共用。
-import React from "react";
+import React, { useState } from "react";
 import { ArrowLeft, Info } from "lucide-react";
 import { Button, Empty, Spinner, Warn } from "../../../ui/index.js";
 import { providerNeedsKey, selectedSourceLabel } from "../slotSourceState.js";
 import { partitionSlotModels, resolveProviderVendorId } from "../aiProviders.js";
 import { openKeyManagerDrawer } from "../aiRegistryStore.js";
+import { usePhoneLayout } from "../../lib/phoneLayout.js";
 import { SlotProviderList } from "./SlotProviderList.jsx";
 import { VendorMark } from "./VendorMark.jsx";
 import { VendorConnectFlow } from "./VendorConnectFlow.jsx";
@@ -51,6 +52,8 @@ export function InlineSlotConfigurator({
   boundProviderContent = null,
   initialView = LIST_VIEW,
 }) {
+  const phoneLayout = usePhoneLayout();
+  const [connectFormOpen, setConnectFormOpen] = useState(false);
   const cfg = useSlotConfigurator({
     slotId,
     disabled,
@@ -246,7 +249,7 @@ export function InlineSlotConfigurator({
 
       {cfg.screen === "add" ? (
         <>
-          {cfg.hasSources ? renderBackHeader("添加服务商", null) : null}
+          {cfg.hasSources && !(phoneLayout && connectFormOpen) ? renderBackHeader("添加服务商", null) : null}
           <VendorConnectFlow
             slotId={slotId}
             catalog={cfg.effectiveCatalog}
@@ -255,6 +258,7 @@ export function InlineSlotConfigurator({
             disabled={cfg.isReadonly}
             busy={Boolean(cfg.busyTag)}
             showFooterLink={!cfg.hasSources}
+            onFormActiveChange={setConnectFormOpen}
             onOpenKeyManager={onOpenKeyManager}
             onSelectExisting={(prov) => cfg.openSource(prov.id)}
             onCreatedProvider={async (created, createRes, refreshRes, note) => {

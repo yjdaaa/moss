@@ -31,7 +31,9 @@ export function KeyManagerContent({
   onJumpToSlot,
   onChanged,
 }) {
-  const phone = usePhoneLayout() && !renderPage;
+  const phoneLayout = usePhoneLayout();
+  const phone = phoneLayout && !renderPage;
+  const [connectFormOpen, setConnectFormOpen] = useState(false);
   const km = useKeyManager({ disabled, openAdd, onChanged });
   const closeBtnRef = useRef(null);
   const [expanded, setExpanded] = useState(focusProviderId);
@@ -75,7 +77,7 @@ export function KeyManagerContent({
     ? `共 ${km.providers.length} 家 · ${keyedCount} 家已存密钥`
     : km.storeError || km.forbidden ? "" : km.loading || !km.snapshot ? "读取中…" : "暂未接入";
 
-  const headerLeft = km.effectiveAddMode ? (
+  const headerLeft = km.effectiveAddMode && !(phoneLayout && connectFormOpen) ? (
     <LinkButton
       back
       aria-label="返回列表"
@@ -86,7 +88,7 @@ export function KeyManagerContent({
     >
       返回
     </LinkButton>
-  ) : phone ? null : (
+  ) : km.effectiveAddMode || phone ? null : (
     <span className="m-ai-note m-ai-km-count">
       {providerCount}
     </span>
@@ -171,6 +173,7 @@ export function KeyManagerContent({
         <VendorConnectFlow
           slotId=""
           onDirtyChange={setEditing}
+          onFormActiveChange={setConnectFormOpen}
           onDiscard={leave}
           catalog={km.effectiveCatalog}
           snapshot={km.snapshot}
