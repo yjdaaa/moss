@@ -108,6 +108,11 @@ test("Agent 审批卡用任务确认文案，不用加工现场确认文案（20
   assert.equal(kindLabel("agent_run"), "运行本机 Agent（Claude Code / Codex）");
   assert.equal(approvedInPrivateWindow("agent_run"), false);
   assert.match(approvalErrorText("agent_strict_mode_required", "后端原话"), /严格模式/);
+  assert.match(approvalErrorText("agent_strict_mode_required", "后端原话"), /小智 → 刻东西、查材料、看图/);
+  assert.match(approvalErrorText("agent_result_unknown", "后端原话"), /不会自动重跑/);
+  assert.match(approvalErrorText("agent_result_unknown", "后端原话"), /小智 → 高级 → 外部工具和本机代理/);
+  assert.doesNotMatch(approvalErrorText("agent_strict_mode_required", "后端原话"), /语音中心/);
+  assert.doesNotMatch(approvalErrorText("agent_result_unknown", "后端原话"), /语音中心/);
   assert.equal(approvalErrorText("something_new", "后端原话"), "后端原话");
 });
 
