@@ -18,7 +18,8 @@ import {
 } from "../../ui/index.js";
 import { AddMaterialSheet } from "./AddMaterialSheet.jsx";
 import { MaterialIoSheet } from "./MaterialIoSheet.jsx";
-import { formatThicknessSummary, resolveMaterialListSource } from "./materialHelpers.js";
+import { formatThicknessSummary, resolveMaterialListSource, sortedThicknessKeys } from "./materialHelpers.js";
+import { thicknessesEqual } from "../../shared/materials/materialSelectState.js";
 import { useCurrentMachine } from "./useCurrentMachine.js";
 import { useMaterialLibrary } from "./useMaterialLibrary.js";
 import "./materials.css";
@@ -34,7 +35,6 @@ export function MaterialsPage({
   hidePageTitle = false,
   splitSidebar = false,
   activeMaterial = "",
-  activeFix = false,
   addSheetOpen = undefined,
   onAddSheetOpenChange = null,
   onSelectMaterial = null,
@@ -85,6 +85,20 @@ export function MaterialsPage({
     : !loaded
       ? "正在读取材料库…"
       : "只读端不可添加材料";
+
+  const handleOpenFineCalibration = () => {
+    if (!onOpenFineCalibration) return;
+    const mat = activeMaterial || "";
+    let thick = "";
+    if (mat && materials?.[mat]) {
+      const keys = sortedThicknessKeys(materials[mat]);
+      const urlThick = typeof window !== "undefined"
+        ? (new URLSearchParams(window.location.search).get("thick") || "")
+        : "";
+      thick = (urlThick && keys.find((k) => thicknessesEqual(k, urlThick))) || keys[0] || "";
+    }
+    onOpenFineCalibration({ material: mat, thickness: thick });
+  };
 
   const sheets = (
     <>
@@ -199,7 +213,7 @@ export function MaterialsPage({
                     icon={look.hasTexture ? null : <Layers />}
                     title={matName}
                     subtitle={formatThicknessSummary(matObj)}
-                    active={!activeFix && activeMaterial === matName}
+                    active={activeMaterial === matName}
                     onClick={() => onSelectMaterial?.(matName)}
                     data-testid="material-item"
                     data-material-name={matName}
@@ -232,8 +246,7 @@ export function MaterialsPage({
                 plain
                 icon={<SlidersHorizontal />}
                 title="让它刻得更准"
-                active={activeFix}
-                onClick={onOpenFineCalibration}
+                onClick={handleOpenFineCalibration}
                 data-testid="materials-fine-cal-btn"
               />
             ) : null}
@@ -403,7 +416,7 @@ export function MaterialsPage({
             title="让它刻得更准"
             subtitle="边缘发毛、两头黑点、切下来偏小，按毛病找"
             chevron
-            onClick={onOpenFineCalibration}
+            onClick={handleOpenFineCalibration}
             data-testid="materials-fine-cal-btn"
           />
         ) : null}

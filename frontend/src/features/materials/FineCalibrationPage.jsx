@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { readFillSettings } from "../../shared/materials/fillOptions.js";
 import { readFillSettingsWithMachineCalibration } from "../../shared/device/machineProfileSync.js";
+import { thicknessesEqual } from "../../shared/materials/materialSelectState.js";
 import { isSurfaceKey } from "./materialLabState.js";
 import { materialLook } from "../../materials/materialLook.js";
 import {
@@ -40,7 +41,7 @@ function FineCalibrationView({
   dryRunStatus = null,
   embedded = false,
   hideInlineBack = false,
-  backLabel = "材料",
+  backLabel = "雕刻机",
   onBack = null,
   onOpenJog = null,
   onOpenConnection = null,
@@ -340,25 +341,37 @@ function FineCalibrationView({
   );
 }
 
+function matchThicknessKey(keys, raw) {
+  if (!raw || !Array.isArray(keys) || keys.length === 0) return "";
+  const text = String(raw);
+  if (keys.includes(text)) return text;
+  return keys.find((k) => thicknessesEqual(k, text)) || "";
+}
+
 function useFineCalibrationSelection({ initialMaterial, initialThickness, library }) {
   const materialNames = useMemo(() => Object.keys(library.materials || {}), [library.materials]);
   const [selectedMaterial, setSelectedMaterial] = useState(initialMaterial || "");
-  const [selectedThickness, setSelectedThickness] = useState(initialThickness || "");
+  const [selectedThickness, setSelectedThickness] = useState(initialThickness ? String(initialThickness) : "");
 
-  const activeMaterial = selectedMaterial && library.materials[selectedMaterial]
+  useEffect(() => {
+    setSelectedMaterial(initialMaterial || "");
+    setSelectedThickness(initialThickness ? String(initialThickness) : "");
+  }, [initialMaterial, initialThickness]);
+
+  const activeMaterial = selectedMaterial && library.materials?.[selectedMaterial]
     ? selectedMaterial
-    : initialMaterial && library.materials[initialMaterial]
+    : initialMaterial && library.materials?.[initialMaterial]
       ? initialMaterial
       : materialNames[0] || initialMaterial || "椴木";
   const thicknessKeys = useMemo(
     () => sortedThicknessKeys(library.materials?.[activeMaterial]),
     [library.materials, activeMaterial],
   );
-  const activeThickness = selectedThickness && thicknessKeys.includes(selectedThickness)
-    ? selectedThickness
-    : initialThickness && thicknessKeys.includes(String(initialThickness))
-      ? String(initialThickness)
-      : thicknessKeys[0] || initialThickness || "3";
+  const activeThickness =
+    matchThicknessKey(thicknessKeys, selectedThickness)
+    || matchThicknessKey(thicknessKeys, initialThickness)
+    || thicknessKeys[0]
+    || (initialThickness ? String(initialThickness) : "3");
 
   return {
     materialNames,

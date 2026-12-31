@@ -1006,3 +1006,56 @@ test("B-08：试刻第 3 步底栏主保存按钮严格区分读卡推荐与手�
   assert.equal(manualReadOnly.mode, "manual");
   assert.equal(manualReadOnly.disabled, true);
 });
+
+test("B-09：FineCalibrationPage 支持带入初始材料与厚度（含浮点等价键与表面条目）及按来源显示返回文案", async () => {
+  const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { getViteSsrServer } = await import("./_viteSsr.mjs");
+  const server = await getViteSsrServer();
+  const { FineCalibrationPage } = await server.ssrLoadModule("/src/features/materials/FineCalibrationPage.jsx");
+
+  const library = {
+    ready: true,
+    loaded: true,
+    error: "",
+    readOnly: false,
+    materials: {
+      椴木: { thicknesses: { "3.0": {}, "5.0": {} } },
+      亚克力: { thicknesses: { "3.0": {}, "5": {} } },
+      阳极氧化铝: { thicknesses: { surface: {} } },
+    },
+  };
+  const machine = { connected: false, registeredMachine: null, target: "", form: {}, limits: {} };
+  const testBurn = { matrixPreview: null, generateWizardPattern: () => {} };
+
+  const fromMaterialsHtml = renderToStaticMarkup(
+    React.createElement(FineCalibrationPage, {
+      embedded: true,
+      initialMaterial: "亚克力",
+      initialThickness: "3",
+      backLabel: "材料",
+      onBack: () => {},
+      library,
+      machine,
+      testBurn,
+    }),
+  );
+  assert.match(fromMaterialsHtml, /data-cal-material="亚克力"/);
+  assert.match(fromMaterialsHtml, /data-cal-thickness="3\.0"/, "传入 3 应匹配材料库中的 3.0 厚度键");
+  assert.match(fromMaterialsHtml, /data-testid="fine-cal-back"[^>]*>[\s\S]*?材料/);
+
+  const fromLaserDefaultHtml = renderToStaticMarkup(
+    React.createElement(FineCalibrationPage, {
+      embedded: true,
+      initialMaterial: "阳极氧化铝",
+      initialThickness: "surface",
+      onBack: () => {},
+      library,
+      machine,
+      testBurn,
+    }),
+  );
+  assert.match(fromLaserDefaultHtml, /data-cal-material="阳极氧化铝"/);
+  assert.match(fromLaserDefaultHtml, /data-cal-thickness="surface"/);
+  assert.match(fromLaserDefaultHtml, /data-testid="fine-cal-back"[^>]*>[\s\S]*?雕刻机/, "默认返回文案归雕刻机");
+});
