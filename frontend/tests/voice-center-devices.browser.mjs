@@ -136,7 +136,12 @@ try {
   await page.locator("#voice-agent-save").click();
   await agentGroup.locator("[role=status]").filter({ hasText: "已保存Agent 设置" }).waitFor();
   assert.equal(last("voice_agent_save").args.input.enabled, false, "可以再关掉");
-  await visit("tools/strict", "刻东西、查材料、看图", "严格模式");
+  await visit("tools", "刻东西、查材料、看图");
+  assert.equal(await surface.locator("#voice-strict-state").count(), 1);
+  await page.goto(new URL("/device/voice/tools/strict", local).href);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await onPage("tools/strict");
+  await surface.locator("#voice-strict-state").waitFor();
   const strictToggle = surface.getByRole("switch", { name: "严格模式" });
   assert.equal(await strictToggle.isChecked(), true);
   await strictToggle.click();
@@ -147,7 +152,7 @@ try {
     await strictToggle.click();
     await confirmDialog(verb);
     await page.getByTestId("app-dialog").getByRole("button", { name: "确定", exact: true }).click();
-    await surface.locator('[aria-checked="' + (verb === "开启") + '"]').waitFor();
+    await surface.locator('#voice-strict-state[aria-checked="' + (verb === "开启") + '"]').waitFor();
   }
   assert.deepEqual(strictCalls().slice(strictBefore).map(c => c.args.enabled), [true, false, true]);
   await visit("music", "音乐、资料、联网、家居", "本机音乐");

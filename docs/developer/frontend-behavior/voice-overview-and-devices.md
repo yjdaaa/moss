@@ -12,7 +12,7 @@
 - `features/voice/VoiceHome.jsx` 的 `LiveSummary` 用 `mossEyeTwinView` 生成机械眼与状态文字，分别显示检测中、读取失败、已停止、等待小智连接和正在对话。展开「连接详情」可看链路、四项指标和具体原因。内置服务的配通提示来自 `builtinSetupChecklist`，按启动服务、配置模型、配网并允许设备的实际状态引导用户。
 - 与后端通信全部经 Tauri 命令（`voice_status`、`voice_save_settings`、`voice_mode_changes`、`voice_set_mode`、`voice_strict_set`，内置服务另有 `voice_builtin_*` 等），不走 HTTP；审批记录读 `GET /v1/approvals?status=all`。页面每 4 秒刷新语音状态；供应商账本一变（`moss:ai-registry-changed`）且页面可见时立刻再读语音状态和视觉状态，短时间里的重复变更合并成一次，页面隐藏或卡片卸掉时不额外请求。小智首页的待批准数由外壳传入。
 - 链路单选（2026-11-17 起只有官方小智 / MOSS 内置服务两项，自建服务端链路及其服务端卡、自建服务端程序 / 自建接入点设置组、外部模型向导 `ExternalModelGroup`、服务端日志、Python 自动探测一并删除）：先取 `voice_mode_changes` 的改动项显示确认框，确认后才切换。
-- [小智页面与回归核对表](../../integration/voice-pages.md)列出分层入口。运行方式切换前列出变化并确认，严格模式开关也要确认。官方链路不挂载内置服务的私密页面。旧入口由 `voiceRoutes.js` 映射到相应子页和锚点。
+- [小智页面与回归核对表](../../integration/voice-pages.md)列出分层入口。运行方式切换前列出变化并确认，严格模式开关在工具页第一组，保留二次确认与审批说明。旧地址 `/device/voice/tools/strict` 直接定位到该开关。官方链路不挂载内置服务的私密页面。旧入口由 `voiceRoutes.js` 映射到相应子页和锚点。
 - 「小智硬件」先选择设备，唤醒词、画风和固件推送逐台确认。常连模式改动需重启内置服务和小智。
   - USB 配网在独立页面进行。步骤条标明当前步骤，换步清除上一步成功提示。「写入板子」仍须在页内二次确认，写入和等待报到期间不能离开。
   - 唤醒词的灵敏度在「自己写一个与灵敏度」里。先选画风再选试看场景。固件记录按设备名展示，设备标识、完整 SHA-256 在详情中。

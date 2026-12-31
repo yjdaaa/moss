@@ -7,7 +7,7 @@ import { isModelPage } from "../features/voice/voiceRoutes.js";
 import { useVoiceLeaveGuard } from "../shared/voice/voiceLeave.js";
 import { useVoiceBuiltin, useVoiceRuntime } from "../features/voice/VoiceRuntimeProvider.jsx";
 import { VoiceHome, MorePage, ModelPage } from "../features/voice/VoiceHome.jsx";
-import { ModePage, OfficialPage, ToolsPage, AdvancedPage, StrictPage } from "../features/voice/SettingsPages.jsx";
+import { ModePage, OfficialPage, ToolsPage, AdvancedPage } from "../features/voice/SettingsPages.jsx";
 import { HelpPage, OtaPage, EventsPage } from "../features/voice/DiagnosticPages.jsx";
 import { MusicPage, DocsPage, WebPage, DeveloperPage } from "../features/voice/ExtensionPages.jsx";
 import { DevicesPage, DevicePage, UsbPage } from "../features/voice/HardwarePages.jsx";
@@ -20,7 +20,7 @@ const pages = {
   mode: ["由谁来回答", ModePage],
   "mode/off": ["用小智官方", OfficialPage],
   tools: ["刻东西、查材料、看图", ToolsPage],
-  "tools/strict": ["严格模式", StrictPage],
+  "tools/strict": ["刻东西、查材料、看图", ToolsPage],
   more: ["音乐、资料、联网、家居", MorePage],
   music: ["本机音乐", MusicPage],
   docs: ["我的资料", DocsPage],
@@ -56,6 +56,7 @@ export function VoicePage({ path, onBack, onNavigate, embedded = false, ...props
   const model = isModelPage(path);
   const [title, Page] = model ? [mode === "official" ? "加工反馈模型" : "用什么模型", ModelPage] : pages[section] || pages[""];
   const parentSection = mode === "official" && model ? ""
+    : section === "tools/strict" ? ""
     : section === "who" ? "priv"
     : ["music", "docs", "web", "home"].includes(section) ? "more" : null;
   const parent = parentSection !== null ? pages[parentSection][0] : section.includes("/") ? pages[section.split("/")[0]]?.[0] || "用什么模型" : section ? "小智" : "设备";

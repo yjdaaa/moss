@@ -121,7 +121,7 @@ export function OfficialPage() {
   </>;
 }
 
-export function StrictPage() {
+function StrictSettings() {
   const { status, toggleStrict, busy } = useVoiceRuntime();
   const enabled = status.strict?.enabled;
   return <Group note="严格模式下，小智、局域网或网关请求机器移动或出光，每次都需要在电脑上批准。急停、取消和降低倍率不受影响。">
@@ -130,13 +130,16 @@ export function StrictPage() {
   </Group>;
 }
 
-export function ToolsPage({ go }) {
+export function ToolsPage({ section }) {
+  useEffect(() => {
+    if (section === "tools/strict") document.getElementById("voice-strict-state")?.scrollIntoView({ block: "center" });
+  }, [section]);
   const { status, mode, busy, run } = useVoiceRuntime();
   const tools = status.mcp?.tools || [];
   const strict = status.strict?.enabled;
   const groups = groupedTools(tools, { hideDesktop: mode === "builtin" || strict !== false, hideBuiltinOnly: mode !== "builtin" });
   return <>
-    <Group><Row title="严格模式" value={strict == null ? "未知" : strict ? "已开启" : "未开启"} chevron onClick={() => go("tools/strict")} /></Group>
+    <StrictSettings />
     {groups.map((group) => <Group label={group.title} key={group.id}>
       {group.tools.map((tool) => <Row key={tool.name} data-tool={tool.name} title={tool.label}
         subtitle={[tool.summary, toolStatText(tool)].filter(Boolean).join(" · ")}
