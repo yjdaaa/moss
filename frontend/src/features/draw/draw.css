@@ -278,7 +278,19 @@ html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1p
 .m-draw-bar-form { display: flex; gap: 10px; align-items: center; }
 .m-draw-bar-form .m-field { flex: 1; }
 .m-draw-bar-hint { color: var(--m-muted); }
-.m-draw-layer-select { min-width: 104px; cursor: pointer; }
+.m-draw-layer-select {
+  width: auto;
+  min-width: 104px;
+  min-height: 36px;
+  padding: 0 10px;
+  background: transparent;
+  box-shadow: none;
+  border-radius: var(--m-r-in);
+  font-size: var(--m-fs-13);
+  color: var(--m-ink);
+  cursor: pointer;
+}
+.m-draw-selection > .m-draw-layer-select svg { color: var(--m-muted); }
 
 /* AI 生图弹层样式位于 aiGenerateModal.css */
 

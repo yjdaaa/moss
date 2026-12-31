@@ -179,6 +179,8 @@ try {
       await sheetBtn.click();
       await page.locator('[data-testid="gallery-sheet"]').waitFor({ state: "visible" });
       await page.waitForTimeout(150);
+      const headerCloseBtns = await page.locator('[data-testid="gallery-sheet"] .m-sb button').count();
+      assert.equal(headerCloseBtns, 1, `${cfg.name} Sheet：默认顶栏只保留右上角 1 个关闭入口`);
       const sheetCheck = await inspectEstopAndOverlay(page, '[data-testid="gallery-sheet"]');
       assert.equal(sheetCheck.reachableIds.length, 1, `${cfg.name} Sheet：最上层有且仅有一个中心+四角可点的急停 (${JSON.stringify(sheetCheck.reachableIds)})`);
       assert.equal(sheetCheck.overlap, false, `${cfg.name} Sheet：面板不得压着急停`);

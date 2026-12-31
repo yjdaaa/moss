@@ -1,8 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Button, CardBlock, Field, Group, LinkButton, Row, Sheet, Tile } from "../ui/index.js";
+import { Button, CardBlock, Field, Group, LinkButton, PickerSelect, Row, Sheet, Tile } from "../ui/index.js";
 import "../features/device/laser.css";
-import "./deviceConnectionModal.css";
-import { AlertTriangle, CheckCircle2, ChevronDown, RefreshCw, Usb, Wifi } from "lucide-react";
+import { AlertTriangle, CheckCircle2, RefreshCw, Usb, Wifi } from "lucide-react";
 import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../api/client.js";
 import { showPrompt } from "../ui/appDialog.js";
 import { controllerLabel, discoveryOutcome } from "../shared/device/controllerDiscovery.js";
@@ -392,54 +391,59 @@ function DeviceConnectionModalBody({
         <Group label="插 USB 线连接" note={<span id="wb-serial-probe-hint">连接时会打开所选串口，部分控制板可能自动重启；请尽量在空闲时连好并保持在线（同机最多 1 串口 + 4 Wi-Fi）。</span>}>
           <CardBlock>
             <label htmlFor="conn-serial-port">USB 串口</label>
-            <div className="m-conn-select-wrap">
-              <select id="conn-serial-port" value={serialPort} disabled={editLocked}
-                onChange={async (e) => {
-                  const selectEl = e.target;
-                  const chosen = selectEl.value;
-                  if (chosen === "__custom__") {
-                    selectEl.value = serialPort || "";
-                    const serialHint = defaultSerialPortHint();
-                    const custom = await showPrompt(serialHint.prompt, {
-                      title: "手动输入串口号",
-                      defaultValue: serialPort || serialHint.fallback,
-                      placeholder: serialHint.fallback,
-                    });
-                    if (custom && custom.trim()) {
-                      const p = custom.trim();
-                      if (!serialPorts.includes(p)) {
-                        setSerialPorts((prev) => [...prev, p]);
-                      }
-                      setSerialPort(p);
-                      setNotice(null);
+            <PickerSelect
+              id="conn-serial-port"
+              title="USB 串口"
+              value={serialPort}
+              placeholder="请先刷新串口或手动输入"
+              disabled={editLocked}
+              options={[
+                ...(serialPort && !serialPorts.includes(serialPort) ? [{ value: serialPort, label: serialPort }] : []),
+                ...(!serialPorts.length && !serialPort ? [{ value: "", label: "请先刷新串口或手动输入", disabled: true }] : []),
+                ...serialPorts.map((port) => ({ value: port, label: port })),
+                { value: "__custom__", label: "手动输入串口…" },
+              ]}
+              onSelect={async (chosen) => {
+                if (chosen === "__custom__") {
+                  const serialHint = defaultSerialPortHint();
+                  const custom = await showPrompt(serialHint.prompt, {
+                    title: "手动输入串口号",
+                    defaultValue: serialPort || serialHint.fallback,
+                    placeholder: serialHint.fallback,
+                  });
+                  if (custom && custom.trim()) {
+                    const p = custom.trim();
+                    if (!serialPorts.includes(p)) {
+                      setSerialPorts((prev) => [...prev, p]);
                     }
-                  } else {
-                    setSerialPort(chosen);
+                    setSerialPort(p);
                     setNotice(null);
                   }
-                }}
-              >
-                {serialPort && !serialPorts.includes(serialPort) && <option value={serialPort}>{serialPort}</option>}
-                {!serialPorts.length && !serialPort && <option value="" disabled>请先刷新串口或手动输入</option>}
-                {serialPorts.map((port) => <option key={port} value={port}>{port}</option>)}
-                <option value="__custom__">手动输入串口…</option>
-              </select>
-              <ChevronDown className="m-conn-select-chev" aria-hidden="true" />
-            </div>
+                } else {
+                  setSerialPort(chosen);
+                  setNotice(null);
+                }
+              }}
+            />
           </CardBlock>
           <Row id="conn-refresh-ports" title={portsBusy ? "正在找串口…" : "刷新串口"} tile={<Tile tone="gray" icon={<RefreshCw />} />}
             disabled={portsBusy || editLocked} onClick={refreshSerialPorts} chevron />
           <CardBlock>
             <label htmlFor="conn-baudrate">通信速率（波特率）</label>
-            <div className="m-conn-select-wrap">
-              <select id="conn-baudrate" value={baudrate} disabled={editLocked}
-                onChange={(e) => { setBaudrate(Number(e.target.value)); setNotice(null); }}>
-                {SERIAL_BAUDRATES.map((rate) => (
-                  <option key={rate} value={rate}>{rate === 115200 ? "115200（默认）" : rate}</option>
-                ))}
-              </select>
-              <ChevronDown className="m-conn-select-chev" aria-hidden="true" />
-            </div>
+            <PickerSelect
+              id="conn-baudrate"
+              title="通信速率（波特率）"
+              value={String(baudrate)}
+              disabled={editLocked}
+              options={SERIAL_BAUDRATES.map((rate) => ({
+                value: String(rate),
+                label: rate === 115200 ? "115200（默认）" : String(rate),
+              }))}
+              onSelect={(val) => {
+                setBaudrate(Number(val));
+                setNotice(null);
+              }}
+            />
           </CardBlock>
         </Group>
       ) : (
@@ -451,28 +455,28 @@ function DeviceConnectionModalBody({
             {discoveredChoices.length > 1 && (
               <CardBlock>
                 <label htmlFor="wb-discovered-controllers">选择发现的雕刻机</label>
-                <div className="m-conn-select-wrap">
-                  <select id="wb-discovered-controllers" disabled={editLocked}
-                    value={
-                      discoveredChoices.find((c) => c.ip === networkHost && c.telnet_port === telnetPort)
-                        ? `${networkHost}:${telnetPort}`
-                        : ""
+                <PickerSelect
+                  id="wb-discovered-controllers"
+                  title="选择发现的雕刻机"
+                  disabled={editLocked}
+                  placeholder={`找到 ${discoveredChoices.length} 台，请选择…`}
+                  value={
+                    discoveredChoices.find((c) => c.ip === networkHost && c.telnet_port === telnetPort)
+                      ? `${networkHost}:${telnetPort}`
+                      : ""
+                  }
+                  options={discoveredChoices.map((c) => ({
+                    value: `${c.ip}:${c.telnet_port}`,
+                    label: controllerLabel(c),
+                  }))}
+                  onSelect={(val) => {
+                    const picked = discoveredChoices.find((c) => `${c.ip}:${c.telnet_port}` === val);
+                    if (picked) {
+                      pickController(picked);
+                      setNotice(null);
                     }
-                    onChange={(e) => {
-                      const picked = discoveredChoices.find((c) => `${c.ip}:${c.telnet_port}` === e.target.value);
-                      if (picked) {
-                        pickController(picked);
-                        setNotice(null);
-                      }
-                    }}
-                  >
-                    <option value="" disabled>找到 {discoveredChoices.length} 台，请选择…</option>
-                    {discoveredChoices.map((c) => (
-                      <option key={`${c.ip}:${c.telnet_port}`} value={`${c.ip}:${c.telnet_port}`}>{controllerLabel(c)}</option>
-                    ))}
-                  </select>
-                  <ChevronDown className="m-conn-select-chev" aria-hidden="true" />
-                </div>
+                  }}
+                />
               </CardBlock>
             )}
           </Group>

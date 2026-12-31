@@ -18,7 +18,7 @@ export class VoiceErrorBoundary extends React.Component {
 
   componentDidCatch(error) {
     // Log only the error class, never raw message/stack/voice credentials.
-    console.error("语音中心渲染异常，已隔离该页面：", error?.name || "RenderError");
+    console.error("小智页面渲染异常，已隔离该页面：", error?.name || "RenderError");
     reportBoundaryError(error);
   }
 
@@ -29,12 +29,12 @@ export class VoiceErrorBoundary extends React.Component {
         <div className="m-page-in">
           <Group id="voice-render-error" role="alert">
             <CardBlock>
-              <Warn tone="error" title="语音中心暂时无法显示">
-                语音中心的某个模块发生了页面异常。其他页面仍可正常使用；这不代表设备已停止。
+              <Warn tone="error" title="小智暂时无法显示">
+                小智的某个模块发生了页面异常。其他页面仍可正常使用；这不代表设备已停止。
               </Warn>
               <div className="m-sub-actions">
-                <Button variant="pri" onClick={() => this.setState({ failed: false })}>重试语音中心</Button>
-                <Button variant="sec" onClick={() => this.props.onBack?.("/")}>{this.props.backLabel || "返回工作台"}</Button>
+                <Button variant="pri" onClick={() => this.setState({ failed: false })}>重试小智</Button>
+                <Button variant="sec" onClick={() => this.props.onBack?.("/")}>{this.props.backLabel || "返回首页"}</Button>
               </div>
             </CardBlock>
           </Group>

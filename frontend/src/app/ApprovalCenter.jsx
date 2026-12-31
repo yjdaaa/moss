@@ -98,8 +98,10 @@ export function ApprovalCenter({
           title={<span id="approval-title">{source}{isWorkflow ? "想开始雕刻" : `请求${kindLabel(shown.kind)}`}</span>}
           onClose={dismissApproval} canClose={!busy}
           headerLeft={failure ? null : <LinkButton id="approval-later" onClick={handleLater} disabled={busy}>稍后处理</LinkButton>}
-          headerRight={<IconButton shape="square" size="sm" id="approval-dismiss" label={failure ? "关闭" : "稍后处理"} disabled={busy}
-            onClick={dismissApproval}><X /></IconButton>}
+          headerRight={failure ? (
+            <IconButton shape="square" size="sm" id="approval-dismiss" label="关闭" disabled={busy}
+              onClick={dismissApproval}><X /></IconButton>
+          ) : null}
           footer={failure ? (
             <div className="m-request-footer-actions">
               <Button id="approval-close" onClick={() => removeShown(shown.approval_id)}>关闭</Button>
@@ -152,7 +154,7 @@ export function ApprovalCenter({
             </div>
           )}
           {privateOnly && (
-            <div className="m-request-note" id="approval-private-hint">家居控制要在“语音中心 → 隐私与家居 → 家居审批”里核对参数后批准。批准后会实际操作设备。不确定时请拒绝。</div>
+            <div className="m-request-note" id="approval-private-hint">家居控制要在「设备 → 小智 → 音乐、资料、联网、家居 → 控制家里的设备」里核对参数后批准。批准后会实际操作设备。不确定时请拒绝。</div>
           )}
           <div className="m-request-more">
             <Disclosure title="详细" id="approval-more-details" summary={sourceLabel(shown.source, shown.session_id)} keepMounted>

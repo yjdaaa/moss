@@ -64,7 +64,7 @@ function SheetPortal({
   originSelector = "",
   headerLeft = undefined,
   headerRight = undefined,
-  closeLabel = "取消",
+  closeLabel = "",
   preserveInputFocus = false,
   backdropProps = null,
   escapeCheck = null,
@@ -158,25 +158,27 @@ function SheetPortal({
 
   const resolvedSize = SHEET_SIZES.has(size) ? size : "lg";
   const zIndex = resolveSheetLayerZIndex(layer);
+  const explicitCloseLabel = typeof closeLabel === "string" ? closeLabel.trim() : "";
 
+  // 每个弹窗只留一个关闭入口：普通弹窗右上角“×”；传了“完成 / 收起 / 稍后处理”等文字时显示文字按钮并去掉“×”。
   const leftNode =
     headerLeft !== undefined ? (
       headerLeft
-    ) : (
+    ) : explicitCloseLabel ? (
       <LinkButton
         disabled={!canClose}
         onClick={() => {
           if (canClose) onClose?.("close");
         }}
       >
-        {closeLabel}
+        {explicitCloseLabel}
       </LinkButton>
-    );
+    ) : null;
 
   const rightNode =
     headerRight !== undefined ? (
       headerRight
-    ) : (
+    ) : explicitCloseLabel ? null : (
       <IconButton
         shape="square"
         size="sm"

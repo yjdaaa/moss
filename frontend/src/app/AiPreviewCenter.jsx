@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
-import { Button, Check, Disclosure, IconButton, LinkButton, Sheet } from "../ui/index.js";
+import { Button, Check, Disclosure, LinkButton, Sheet } from "../ui/index.js";
 import { RequestDetails } from "../features/run/RequestDetails.jsx";
 import { DEFAULT_READ_TIMEOUT_MS, fetchPreviewBlobUrl, getJson, postJson } from "../api/client.js";
 import { hasDesktopSession } from "../shared/api/authSession.js";
@@ -678,7 +677,7 @@ export function AiPreviewCenter({
           title={<span id="ai-preview-title">{aiOriginLabel(shown.origin)}生成了雕刻预览</span>}
           onClose={later} canClose={!busy}
           headerLeft={<LinkButton id="ai-preview-later" onClick={later} disabled={busy}>稍后再看</LinkButton>}
-          headerRight={<IconButton shape="square" size="sm" id="ai-preview-close" label="稍后再看" disabled={busy} onClick={later}><X /></IconButton>}
+          headerRight={null}
           footer={<>
             <div className="m-request-footer-checks">
               <Check id="ai-preview-site-check" checked={checked} disabled={busy || targetChanged} label={SITE_CHECK_TEXT}

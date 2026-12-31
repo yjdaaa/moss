@@ -61,7 +61,7 @@ export {
   shouldCloseOnBackdropClick,
 } from "./Sheet.jsx";
 export { DialogFrame } from "./DialogFrame.jsx";
-export { Picker, computePickerPosition } from "./Picker.jsx";
+export { Picker, PickerSelect, computePickerPosition, normalizePickerGroups } from "./Picker.jsx";
 export { RollingNumber, diffRollingChars } from "./RollingNumber.jsx";
 export { Toast, ToastStack } from "./Toast.jsx";
 export { SplitLayout, SplitNavItem, SplitNavList, SplitPaneHeader } from "./SplitLayout.jsx";

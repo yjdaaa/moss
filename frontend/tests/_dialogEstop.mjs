@@ -88,7 +88,7 @@ export const CASES = [
     open: openTwinSheet,
   },
   {
-    name: "material", path: "/material-lab", box: '[data-testid="add-material-sheet"]', close: ".m-sb .m-link", after: "keep",
+    name: "material", path: "/material-lab", box: '[data-testid="add-material-sheet"]', close: '[aria-label="关闭"]', after: "keep",
     open: async (page) => {
       await page.locator('[data-testid="materials-add-btn"]:enabled').click();
       await page.locator('[data-testid="add-material-name"]').fill("胡桃木");
@@ -177,11 +177,11 @@ export const CASES = [
     }))),
   },
   {
-    name: "approval", path: "/", kinds: ["desktop"], approvals: () => [APPROVAL()], box: "#approval-card", close: "#approval-dismiss", after: "abandon",
+    name: "approval", path: "/", kinds: ["desktop"], approvals: () => [APPROVAL()], box: "#approval-card", close: "#approval-later", after: "abandon",
     open: async (page) => { await page.locator('#approval-card input[type="checkbox"]').check(); },
   },
   {
-    name: "ai-preview", path: "/", kinds: ["desktop"], recent: true, box: "#ai-preview-card", close: "#ai-preview-close", after: "abandon",
+    name: "ai-preview", path: "/", kinds: ["desktop"], recent: true, box: "#ai-preview-card", close: "#ai-preview-later", after: "abandon",
     open: async (page) => { await page.locator('#ai-preview-card input[type="checkbox"]').check(); },
   },
 ];
@@ -319,10 +319,10 @@ export async function dropdownCoversEstop(pointer) {
     const cover = async () => {
       const select = page.locator("#conn-baudrate");
       // 聚焦引起的滚动会收起菜单，先滚到位
-      await select.focus();
-      await page.waitForTimeout(150);
-      await select.dispatchEvent("mousedown", { button: 0, bubbles: true });
-      const popover = page.locator(".ob-select-popover");
+      await select.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(100);
+      await select.click();
+      const popover = page.locator('[data-testid="conn-baudrate-picker"]');
       await popover.waitFor();
       // 菜单位置随页面布局变，这里直接把它挪到急停上面
       await popover.evaluate((el) => {
@@ -338,7 +338,7 @@ export async function dropdownCoversEstop(pointer) {
       // 按下后拖到别处再松手：与普通按钮一样不触发，松手后补位随菜单一起撤掉
       await page.mouse.move(x, y);
       await page.mouse.down();
-      await page.locator(".ob-select-popover").waitFor({ state: "detached" });
+      await page.locator('[data-testid="conn-baudrate-picker"]').waitFor({ state: "detached" });
       await page.waitForTimeout(150);
       const heldBox = await page.locator("#app-dialog-estop").boundingBox();
       // 悬停样式自带 1px 上浮
