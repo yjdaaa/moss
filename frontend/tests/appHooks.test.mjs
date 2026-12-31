@@ -25,6 +25,13 @@ test("routes.js：resolveRoute 覆盖新地址表、全部旧地址跳转、权�
   const desktop = { voiceEnabled: true, cameraEnabled: true };
   assert.deepEqual(resolveRoute("/", desktop), { tab: "home", page: "home", params: {} });
   assert.deepEqual(resolveRoute("/?p=works", desktop), { tab: "home", page: "works", params: { p: "works" } });
+  assert.deepEqual(resolveRoute("/?p=works&tab=ai&q=%E6%9D%AF%E5%9E%AB", desktop), {
+    tab: "home",
+    page: "works",
+    params: { p: "works", tab: "ai", q: "杯垫" },
+  });
+  assert.equal(canonicalRoutePath("/?p=works&tab=ai&q=%E6%9D%AF%E5%9E%AB", desktop), "/?p=works&tab=ai&q=%E6%9D%AF%E5%9E%AB");
+  assert.equal(canonicalRoutePath("/?p=works&tab=all&q=", desktop), "/?p=works");
   assert.deepEqual(resolveRoute("/draw", desktop), { tab: "draw", page: "draw", params: {} });
   assert.deepEqual(resolveRoute("/material-lab", desktop), { tab: "materials", page: "material-lab", params: {} });
   assert.deepEqual(resolveRoute("/material-lab/basswood", desktop), {

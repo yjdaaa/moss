@@ -13,6 +13,7 @@ export const TABS = Object.freeze([
 const DEVICE_SECTIONS = new Set(["laser", "voice", "camera", "twin"]);
 const SETTINGS_SECTIONS = new Set(["phone", "ai", "out", "update", "advanced"]);
 const MAKE_TOOLS = new Set(["text", "image", "gcode"]);
+const WORKS_TABS = new Set(["completed", "incomplete", "ai"]);
 
 const ROUTE_TITLES = Object.freeze({
   "/": "首页",
@@ -172,7 +173,13 @@ export function resolveRoute(input, caps = {}) {
   if (pathname === "/") {
     const p = url.searchParams.get("p");
     if (p === "works") {
-      return { tab: "home", page: "works", params: { p: "works" } };
+      const rawTab = url.searchParams.get("tab") || "";
+      const tab = WORKS_TABS.has(rawTab) ? rawTab : "";
+      const q = (url.searchParams.get("q") || "").trim();
+      const params = { p: "works" };
+      if (tab) params.tab = tab;
+      if (q) params.q = q;
+      return { tab: "home", page: "works", params };
     }
     if (p === "workbench") {
       const rawTool = url.searchParams.get("tool");
@@ -221,7 +228,15 @@ export function canonicalRoutePath(input, caps = {}) {
   const pathname = normalizePathname(url.pathname);
   if (pathname === "/") {
     const p = url.searchParams.get("p");
-    if (p === "works") return "/?p=works";
+    if (p === "works") {
+      const rawTab = url.searchParams.get("tab") || "";
+      const tab = WORKS_TABS.has(rawTab) ? rawTab : "";
+      const q = (url.searchParams.get("q") || "").trim();
+      const qs = new URLSearchParams({ p: "works" });
+      if (tab) qs.set("tab", tab);
+      if (q) qs.set("q", q);
+      return `/?${qs.toString()}`;
+    }
     return "/";
   }
   if (pathname === "/material-lab") {

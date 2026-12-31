@@ -1,6 +1,6 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Folder, Image as ImageIcon, PenTool, Type } from "lucide-react";
-import { Button, LinkButton, Tile, Warn, useTheme } from "../../ui/index.js";
+import { Button, LinkButton, Spinner, Tile, Warn, useTheme } from "../../ui/index.js";
 import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
 import textLight from "./shots/text-light.webp";
 import textDark from "./shots/text-dark.webp";
@@ -54,11 +54,33 @@ const MAKE_CARDS = Object.freeze([
   },
 ]);
 
+const HOME_HAS_WORKS_CACHE_KEY = "moss_home_has_works_v1";
+
+function readCachedHasWorks() {
+  try {
+    const raw = globalThis.localStorage?.getItem?.(HOME_HAS_WORKS_CACHE_KEY);
+    if (raw === "1") return true;
+    if (raw === "0") return false;
+  } catch {
+    // 禁用存储时退回默认
+  }
+  return null;
+}
+
+function writeCachedHasWorks(hasWorks) {
+  try {
+    globalThis.localStorage?.setItem?.(HOME_HAS_WORKS_CACHE_KEY, hasWorks ? "1" : "0");
+  } catch {
+    // 禁用存储时静默忽略
+  }
+}
+
 /**
  * 新首页（版本三）：打开就问“想刻点什么？”，顶部状态横条 + 四张大图卡片 + 最近刻过。
  */
 export function HomePageV3({
   homeData,
+  runItems: injectedRunItems = null,
   hasRunningJob = false,
   resumeBusy = false,
   onResumeWork = null,
@@ -70,10 +92,11 @@ export function HomePageV3({
   const phone = usePhoneLayout();
   const isDark = theme === "dark";
   const run = homeData.banners?.run || null;
+  const [cachedHasWorks, setCachedHasWorks] = useState(readCachedHasWorks);
 
   const runItems = useMemo(
-    () => (run ? buildHomeRunItems({ ...run, recentWorks: homeData.recentWorks }) : []),
-    [run, homeData.recentWorks],
+    () => (Array.isArray(injectedRunItems) ? injectedRunItems : (run ? buildHomeRunItems({ ...run, recentWorks: homeData.recentWorks }) : [])),
+    [injectedRunItems, run, homeData.recentWorks],
   );
   const hasRunCards = runItems.length > 0;
   const pageHeading = resolveHomeRunHeading(runItems);
@@ -91,17 +114,34 @@ export function HomePageV3({
     return ids;
   }, [runItems]);
 
-  const cards = useMemo(
-    () =>
-      (homeData.recentWorks || []).slice(0, 8).map((wf) => {
-        const card = formatWorkCard(wf);
-        return runningWorkflowIds.has(card.id) && !card.badge ? { ...card, badge: "正在刻" } : card;
-      }),
-    [homeData.recentWorks, runningWorkflowIds],
+  const rawRecentWorks = useMemo(
+    () => (Array.isArray(homeData.recentWorks) ? homeData.recentWorks : []),
+    [homeData.recentWorks],
   );
+  useEffect(() => {
+    if (homeData.loading || homeData.error) return;
+    const next = rawRecentWorks.length > 0;
+    setCachedHasWorks(next);
+    writeCachedHasWorks(next);
+  }, [homeData.loading, homeData.error, rawRecentWorks.length]);
 
-  // 空的时候（且无在刻任务）电脑端放大成 2×2 稳住整屏，不留一大片白
-  const useLargeMakeGrid = !phone && !hasRunCards && !homeData.loading && cards.length === 0;
+  const cards = useMemo(() => {
+    const source = hasRunCards && runningWorkflowIds.size > 0
+      ? rawRecentWorks.filter((wf) => !runningWorkflowIds.has(String(wf?.workflow_id || "")))
+      : rawRecentWorks;
+    return source.slice(0, 8).map((wf) => {
+      const card = formatWorkCard(wf);
+      return runningWorkflowIds.has(card.id) && !card.badge ? { ...card, badge: "正在刻" } : card;
+    });
+  }, [rawRecentWorks, hasRunCards, runningWorkflowIds]);
+
+  const isInitialLoading = Boolean(homeData.loading && rawRecentWorks.length === 0 && !homeData.error);
+  // 空库且无在刻任务时电脑端放大成 2×2；加载期沿用上次是否空库的缓存避免四列骤跳
+  const useLargeMakeGrid =
+    !phone
+    && !hasRunCards
+    && cards.length === 0
+    && (isInitialLoading ? cachedHasWorks === false : !homeData.error);
 
   const bannerNode = (
     <HomeBanner
@@ -172,6 +212,12 @@ export function HomePageV3({
             </button>
           ))}
         </div>
+
+        {isInitialLoading && !useLargeMakeGrid ? (
+          <div className="m-recent-loading" data-testid="home-recents-loading">
+            <Spinner label="正在读取最近刻过…" />
+          </div>
+        ) : null}
 
         {homeData.error ? (
           <div className="m-recent-error">

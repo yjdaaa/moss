@@ -330,23 +330,29 @@ try {
       assert.equal((await page.getByTestId("works-count").innerText()).trim(), "2 件");
       assert.equal(await page.locator('[data-testid="works-grid"] mark').first().innerText(), "杯垫");
 
-      // 与“小智刻的”分类叠加
+      // 与“小智刻的”分类叠加，且筛选和搜索同步进 URL（replaceState，刷新可恢复）
       await page.locator('[role="radiogroup"][aria-label="筛选作品"]').getByRole("radio", { name: "小智刻的" }).click();
       assert.equal(await page.getByTestId("work-item").count(), 1);
       assert.match(await page.getByTestId("work-item").first().innerText(), /小狗杯垫/);
+      await page.waitForFunction(() => new URLSearchParams(location.search).get("tab") === "ai" && new URLSearchParams(location.search).get("q") === "杯垫");
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.locator('[data-page="works"]').waitFor();
+      assert.equal(await page.getByTestId("works-search-input").inputValue(), "杯垫", "刷新作品页后搜索词自动恢复");
+      assert.equal(await page.getByTestId("work-item").count(), 1, "刷新作品页后分类与搜索结果保持一致");
 
       // 搜材料（胡桃木）+ 没刻完分类
-      await worksInput.fill("胡桃木");
+      const reloadedWorksInput = page.getByTestId("works-search-input");
+      await reloadedWorksInput.fill("胡桃木");
       await page.locator('[role="radiogroup"][aria-label="筛选作品"]').getByRole("radio", { name: "没刻完" }).click();
       assert.equal(await page.getByTestId("work-item").count(), 1);
       assert.match(await page.getByTestId("work-item").first().innerText(), /客厅门牌 301/);
       assert.equal(await page.locator('[data-testid="works-grid"] mark').first().innerText(), "胡桃木");
 
       // 没找到时的提示与“清空搜索”
-      await worksInput.fill("根本不存在");
+      await reloadedWorksInput.fill("根本不存在");
       await page.getByText("没有找到“根本不存在”").waitFor();
       await page.getByTestId("works-empty-clear-search").click();
-      assert.equal(await worksInput.inputValue(), "");
+      assert.equal(await reloadedWorksInput.inputValue(), "");
       await page.locator('[role="radiogroup"][aria-label="筛选作品"]').getByRole("radio", { name: "全部" }).click();
       assert.equal(await page.getByTestId("work-item").count(), 8);
 

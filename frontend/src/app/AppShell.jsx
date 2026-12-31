@@ -14,6 +14,7 @@ import { VoiceRuntimeProvider } from "../features/voice/VoiceRuntimeProvider.jsx
 import { VoiceErrorBoundary } from "./VoiceErrorBoundary.jsx";
 import { DeviceHome } from "../features/device/DeviceHome.jsx";
 import { HomePageV3 } from "../features/home/HomePageV3.jsx";
+import { buildHomeRunItems, resolveHomeRunHeading } from "../features/home/homeState.js";
 import { useLaserProbe } from "../features/device/useLaserProbe.js";
 import { LaserPage } from "../features/device/LaserPage.jsx";
 import { WorksPage } from "../features/home/WorksPage.jsx";
@@ -299,11 +300,19 @@ export function AppShell() {
   const splitTab = split && ["device", "settings", "materials"].includes(resolvedRoute.tab)
     ? resolvedRoute.tab
     : "";
+  const homeRunItems = useMemo(
+    () => (run?.banner ? buildHomeRunItems({ ...run.banner, recentWorks: homeData.recentWorks }) : []),
+    [run?.banner, homeData.recentWorks],
+  );
+  const homeHeading = useMemo(() => resolveHomeRunHeading(homeRunItems), [homeRunItems]);
+
   const singlePaneKey = isModelPage(currentPath)
     ? "voice-models"
     : currentPath.startsWith("/device/voice/home")
       ? "voice-home"
-      : currentPath;
+      : resolvedRoute.page === "works"
+        ? "works"
+        : currentPath;
 
   const renderMainPage = () => {
     const { page, params } = resolvedRoute;
@@ -312,6 +321,7 @@ export function AppShell() {
       return (
         <HomePageV3
           homeData={{ ...homeData, banners: { ...homeData.banners, run: run.banner } }}
+          runItems={homeRunItems}
           hasRunningJob={hasRunningJob}
           resumeBusy={engrave.send.isPreparing}
           onResumeWork={sheets.handleResumeWork}
@@ -326,6 +336,8 @@ export function AppShell() {
       return (
         <WorksPage
           homeData={homeData}
+          initialTab={params?.tab || "all"}
+          initialQuery={params?.q || ""}
           onOpenMake={openMake}
           onNavigate={navigateTo}
           onBack={goUp}
@@ -503,6 +515,7 @@ export function AppShell() {
           <ShellTopBar
             run={run}
             activeTab={resolvedRoute.tab}
+            homeTitle={homeHeading}
             parentPath={splitTab ? null : parentPath}
             phone={phone}
             onNavigate={navigateTo}
