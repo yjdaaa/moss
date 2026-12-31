@@ -51,7 +51,7 @@ export function UsbStepWifi({ usb }) {
                 <select
                   id="xiaozhi-usb-port-select"
                   className="m-usb-select"
-                  style={{ width: "auto", minHeight: 34 }}
+                  style={{ width: "auto" }}
                   aria-label="USB 串口"
                   value={selectedPort}
                   disabled={Boolean(busy)}
@@ -72,7 +72,7 @@ export function UsbStepWifi({ usb }) {
         </Group>
       )}
 
-      <Group label="第 2 步 · 选择要连接的 Wi-Fi" note="不添新 Wi-Fi 可以直接点下一步，只改已存顺序或连接地址。">
+      <Group note="不添新 Wi-Fi 可以直接点下一步，只改已存顺序或连接地址。">
         <CardBlock className="m-usb-block">
           <div className="m-usb-chips">
             <Chip

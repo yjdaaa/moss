@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { CircleHelp, FolderOpen, Globe, Hammer, House, Music, Play, Plus, ScrollText, Volume2, Wrench } from "lucide-react";
+import { Cpu, FolderOpen, Globe, Hammer, House, Music, Play, ScrollText, Volume2, Wrench } from "lucide-react";
 import { MossEye } from "../../ui/MossEye.jsx";
 import { BuiltinModelGroups, BuiltinJevModelGroup, ExperienceGroup, LocalModelsGroup, ManagedCloneGroup } from "./VoiceBuiltinCard.jsx";
 import VoiceVisionCard from "./VoiceVisionCard.jsx";
@@ -51,13 +51,13 @@ function InterruptSwitch() {
   const busy = useVoiceBuiltin((state) => state.busy);
   const act = useVoiceBuiltin((state) => state.act);
   return <Row title="说话时可以打断它" value={!current ? "未知" : null}
-    trailing={<Switch label="说话时可以打断它" checked={Boolean(current && current !== "off")}
-      disabled={!current || Boolean(busy)} onChange={(on) => act("设置插话", () => voiceApi.localSave({ barge_in_mode: on ? "auto" : "off" }))} />} />;
+    trailing={current && <Switch label="说话时可以打断它" checked={current !== "off"}
+      disabled={Boolean(busy)} onChange={(on) => act("设置插话", () => voiceApi.localSave({ barge_in_mode: on ? "auto" : "off" }))} />} />;
 }
 
 export function VoiceHome({ go, embedded = false, mcpStatus, approvalCount }) {
   const summary = useLiveSummaryData(mcpStatus, approvalCount);
-  const { mode, status, eye, title } = summary;
+  const { mode, status } = summary;
   const count = useVoiceBuiltin((state) => state.status?.devices?.length);
   const builtin = mode === "builtin";
 
@@ -66,7 +66,6 @@ export function VoiceHome({ go, embedded = false, mcpStatus, approvalCount }) {
       <>
         <SplitPaneHeader
           title="小智"
-          subtitle={[title, eye.headline].filter(Boolean).join(" · ")}
           actions={
             builtin ? (
               <Button
@@ -82,15 +81,6 @@ export function VoiceHome({ go, embedded = false, mcpStatus, approvalCount }) {
         />
 
         <div className="m-split-cols2">
-          {builtin ? (
-            <Group label="说话">
-              <Row title="声音" chevron onClick={() => requestVoiceGoto({ group: "local-models", target: "voice-local-group-tts" })} />
-              <Row title="性格" chevron onClick={() => requestVoiceGoto({ group: "experience" })} />
-              <Row title="唤醒词" chevron onClick={() => go("wake")} />
-              <InterruptSwitch />
-            </Group>
-          ) : null}
-
           <Group label="这台小智" id="voice-mode-card">
             <LiveSummaryRows summary={summary} go={go} showTestButton={false} />
             <Row title="由谁来回答" subtitle="用自己电脑上的 MOSS，或小智官方" value={builtin ? "MOSS" : "小智官方"}
@@ -99,6 +89,15 @@ export function VoiceHome({ go, embedded = false, mcpStatus, approvalCount }) {
               <Row title="用什么模型" subtitle="听、想、说各用哪个" chevron onClick={() => go("model")} />
             ) : null}
           </Group>
+
+          {builtin ? (
+            <Group label="说话">
+              <Row title="声音" chevron onClick={() => requestVoiceGoto({ group: "local-models", target: "voice-local-group-tts" })} />
+              <Row title="性格" chevron onClick={() => requestVoiceGoto({ group: "experience" })} />
+              <Row title="唤醒词" chevron onClick={() => go("wake")} />
+              <InterruptSwitch />
+            </Group>
+          ) : null}
 
           {!builtin ? (
             <Group label="官方链路">
@@ -125,10 +124,10 @@ export function VoiceHome({ go, embedded = false, mcpStatus, approvalCount }) {
                 <span className="m-split-card-sub">按需打开</span>
               </button>
               <button type="button" className="m-split-card-btn" onClick={() => go("hw")}>
-                <span className="m-split-card-ic" aria-hidden="true"><Plus /></span>
+                <span className="m-split-card-ic" aria-hidden="true"><Cpu /></span>
                 <b className="m-split-card-title">小智硬件</b>
                 <span className="m-split-card-sub">连接新的、屏幕、固件</span>
-                {count != null ? <span className="m-split-card-val">{count} 台</span> : null}
+                {count > 0 ? <span className="m-split-card-val">{count} 台</span> : null}
               </button>
             </>
           ) : (
@@ -141,7 +140,7 @@ export function VoiceHome({ go, embedded = false, mcpStatus, approvalCount }) {
               <button type="button" className="m-split-card-btn" onClick={() => go("adv")}>
                 <span className="m-split-card-ic" aria-hidden="true"><Wrench /></span>
                 <b className="m-split-card-title">高级</b>
-                <span className="m-split-card-sub">端口、外部工具与本机代理</span>
+                <span className="m-split-card-sub">外部工具、本机代理与联调</span>
               </button>
             </>
           )}
@@ -150,7 +149,7 @@ export function VoiceHome({ go, embedded = false, mcpStatus, approvalCount }) {
         {builtin ? (
           <Group className="m-voice-more-group">
             <Row title="记忆和隐私" chevron onClick={() => go("priv")} />
-            <Row title="没反应？查一查" subtitle="一项项帮你看哪里断了" tile={<Tile icon={<CircleHelp />} tone="gray" />} chevron onClick={() => go("help")} />
+            <Row title="没反应？查一查" subtitle="一项项帮你看哪里断了" chevron onClick={() => go("help")} />
             <Row title="最近发生了什么" subtitle="服务事件和审批记录" chevron onClick={() => go("events")} />
             <Row title="高级" chevron onClick={() => go("adv")} />
           </Group>
@@ -180,14 +179,14 @@ export function VoiceHome({ go, embedded = false, mcpStatus, approvalCount }) {
       {builtin ? <>
         <Row title="用什么模型" subtitle="听、想、说各用哪个" chevron onClick={() => go("model")} />
         <Row title="记忆和隐私" chevron onClick={() => go("priv")} />
-        <Row title="小智硬件" subtitle="连接新的、屏幕、固件" value={count != null && `${count} 台`} chevron onClick={() => go("hw")} />
+        <Row title="小智硬件" subtitle="连接新的、屏幕、固件" value={count > 0 ? `${count} 台` : null} chevron onClick={() => go("hw")} />
       </> : <>
         <Row title="官方接入点" chevron onClick={() => go("mode/off")} />
         <Row title="加工反馈模型" chevron onClick={() => go("model/more")} />
       </>}
     </Group>
     <Group>
-      {builtin && <Row title="没反应？查一查" subtitle="一项项帮你看哪里断了" tile={<Tile icon={<CircleHelp />} tone="gray" />} chevron onClick={() => go("help")} />}
+      {builtin && <Row title="没反应？查一查" subtitle="一项项帮你看哪里断了" chevron onClick={() => go("help")} />}
       <Row title="最近发生了什么" subtitle={builtin ? "服务事件和审批记录" : "审批记录"} chevron onClick={() => go("events")} />
       <Row title="高级" chevron onClick={() => go("adv")} />
     </Group>

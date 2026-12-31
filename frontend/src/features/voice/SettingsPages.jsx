@@ -85,7 +85,7 @@ function Endpoints() {
     <CardBlock className="m-voice-card-form">
       <Field id="voice-extra-endpoint" label={`添加附加接入点（最多 ${max} 个）`} type="password" value={extra} autoComplete="off" onChange={setExtra} />
       {error && <Warn>{error}</Warn>}
-      <div><Button size="sm" variant="pri" id="voice-extra-endpoint-add" disabled={Boolean(busy) || !extra.trim()} onClick={add}>添加并连接</Button></div>
+      <div><Button size="sm" variant="sec" id="voice-extra-endpoint-add" disabled={Boolean(busy) || !extra.trim()} onClick={add}>添加并连接</Button></div>
     </CardBlock>
   </Group>;
 }
@@ -94,6 +94,7 @@ export function OfficialPage() {
   const { mode, status, switchMode } = useVoiceRuntime();
   const { field, dirty, busy, save, result } = useGroupSave("official");
   const [stopped, setStopped] = useState(false);
+  const [editing, setEditing] = useState(false);
   const official = mode === "official";
   const configured = status.settings?.official_mcp_endpoint || status.settings?.official_mcp_endpoint_set;
   const apply = async () => {
@@ -103,11 +104,15 @@ export function OfficialPage() {
   };
   return <>
     <Group note="在小智官方控制台打开智能体，复制 MCP 接入点。切换后要把小智的 OTA 地址改回官方服务器。">
-      <Row title="当前接入点" subtitle={status.settings?.official_mcp_endpoint || "未设置"} />
+      {!official && <Row title="当前接入点" subtitle={status.settings?.official_mcp_endpoint || "未设置"} />}
       <CardBlock className="m-voice-card-form">
-        {field("official_mcp_endpoint", "粘贴官方接入点（wss://）", "voice-official-endpoint")}
-        <div><Button size="sm" variant="pri" id="voice-settings-save-official" disabled={busy || (!dirty && (official || !configured))}
-          onClick={apply}>{official ? "保存" : dirty ? "保存并切过去" : "切到小智官方"}</Button></div>
+        {official && configured && !editing && !dirty ? (
+          <Button size="sm" onClick={() => setEditing(true)}>更换主接入点</Button>
+        ) : <>
+          {field("official_mcp_endpoint", "粘贴官方接入点（wss://）", "voice-official-endpoint")}
+          <div><Button size="sm" variant="pri" id="voice-settings-save-official" disabled={busy || (!dirty && (official || !configured))}
+            onClick={apply}>{official ? "保存" : dirty ? "保存并切过去" : "切到小智官方"}</Button></div>
+        </>}
         {result && <p role={result.error ? "alert" : "status"}>{result.error ? result.text : official ? result.text : "接入点已保存。"}</p>}
         {stopped && !official && <Warn>没有切换运行方式，仍由 MOSS 回答。</Warn>}
       </CardBlock>
@@ -134,7 +139,7 @@ export function ToolsPage({ go }) {
     <Group><Row title="严格模式" value={strict == null ? "未知" : strict ? "已开启" : "未开启"} chevron onClick={() => go("tools/strict")} /></Group>
     {groups.map((group) => <Group label={group.title} key={group.id}>
       {group.tools.map((tool) => <Row key={tool.name} data-tool={tool.name} title={tool.label}
-        subtitle={`${tool.summary} ${toolStatText(tool)}`}
+        subtitle={[tool.summary, toolStatText(tool)].filter(Boolean).join(" · ")}
         trailing={<Switch id={`voice-tool-${tool.name}`} label={tool.label} checked={tool.enabled !== false}
           disabled={Boolean(busy) || tool.can_disable === false || tool.name === "laser_safe_action_tool"}
           onChange={(on) => run("切换工具", () => voiceApi.saveSettings({ disabled_tools: toolSwitchPayload(tools, tool.name, on) }))} />} />)}
@@ -152,14 +157,14 @@ function Ports({ group }) {
       trailing={<Switch id="voice-builtin-mqtt-enabled" label="一直在线" checked={form.builtin_mqtt_enabled === "true"}
         disabled={busy} onChange={(on) => changeSetting("builtin_mqtt_enabled", String(on))} />} />}
     <CardBlock className="m-voice-card-form">
-      {mqtt ? <>
+      {mqtt ? (dirty || form.builtin_mqtt_enabled === "true") && <>
         {field("builtin_mqtt_port", "MQTT 端口（不能用 8883）", "voice-builtin-mqtt-port")}
         {field("builtin_udp_port", "语音 UDP 端口", "voice-builtin-udp-port")}
       </> : <>
         {field("builtin_ws_port", "小智连电脑的端口", "voice-builtin-ws-port")}
         {field("builtin_http_port", "小智取地址的端口", "voice-builtin-http-port")}
       </>}
-      <div><Button size="sm" variant="pri" id={`voice-settings-save-${group}`} disabled={!dirty || busy} onClick={save}>保存{mqtt ? "常连设置" : "端口"}</Button></div>
+      <div><Button size="sm" variant={dirty ? "pri" : "sec"} id={`voice-settings-save-${group}`} disabled={!dirty || busy} onClick={save}>保存{mqtt ? "常连设置" : "端口"}</Button></div>
       {result && <p role={result.error ? "alert" : "status"}>{result.text}</p>}
     </CardBlock>
   </Group>;

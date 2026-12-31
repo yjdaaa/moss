@@ -72,6 +72,7 @@ export function HardwareAcceptanceCard({ defaultOpen = false } = {}) {
       </Group>
 
       <Sheet
+        headerLeft={null}
         open={open}
         onClose={() => setOpen(false)}
         size="md"

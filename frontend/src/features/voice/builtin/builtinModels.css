@@ -72,10 +72,6 @@
   font-size: var(--m-fs-13);
 }
 
-.m-vm-warn {
-  color: var(--m-amber-ink);
-  font-size: var(--m-fs-13);
-}
 
 .m-vm-bad {
   color: var(--m-red-ink);
@@ -183,12 +179,10 @@ html.is-phone .m-vm-select {
   color: var(--m-sel-ink);
 }
 
-/* ---------- 可折叠分组卡片（唯一外框，取代旧 VoiceGroup） ---------- */
 .m-vm-slot-wrap {
   min-width: 0;
 }
 
-/* ---------- 保存栏（取代旧 SaveBar） ---------- */
 /* ---------- 5 步对话流程总览 ---------- */
 .m-vm-flow-card {
   display: flex;
@@ -602,6 +596,10 @@ html.is-phone .m-vm-select {
 }
 
 /* ---------- 原生 details 折叠（方案、可下载模型、测试统计、Colab，单层细线分隔） ---------- */
+[data-test-history][data-empty]:not([open]) {
+  display: none;
+}
+
 .m-vm-details {
   border-top: 1px solid var(--m-line);
   border-radius: 0;
@@ -930,13 +928,6 @@ html[data-theme="dark"]:not(.is-phone) .m-vm-disk-seg-jev { background: var(--m-
   background: transparent;
 }
 
-.m-vm-flat-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 12px;
-  border-top: 1px solid var(--m-line);
-}
 
 .m-vm-footer-bar {
   display: flex;

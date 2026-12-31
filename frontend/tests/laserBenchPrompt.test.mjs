@@ -156,7 +156,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
     assert.match(disconnectedOffHtml, /class="m-advanced-switch-wrap is-locked"/);
     assert.match(disconnectedOffHtml, /id="voice-laser-dry-run-toggle"[^>]*disabled=""/);
     assert.doesNotMatch(disconnectedOffHtml, />连接设备<|未连接 ·/);
-    assert.match(disconnectedOffHtml, /id="voice-laser-bench-hint"[^>]*>请先连接激光雕刻机后再开启真机空跑/);
+    assert.match(disconnectedOffHtml, /id="voice-laser-bench-hint"[^>]*>请先连接雕刻机后再开启真机空跑/);
 
     const disconnectedOnHtml = renderToStaticMarkup(
       React.createElement(LaserBenchSection, {
@@ -230,7 +230,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
       }),
     );
     assert.match(officialHubHtml, /id="voice-group-ai-bench-hub"/);
-    assert.match(officialHubHtml, /激光雕刻机测试 · 空跑关闭/, "非 builtin 模式摘要须调整为激光状态");
+    assert.match(officialHubHtml, /雕刻机测试 · 空跑关闭/, "非 builtin 模式摘要须调整为激光状态");
     assert.match(officialHubHtml, /id="voice-laser-bench-box"/);
     assert.doesNotMatch(
       officialHubHtml,
@@ -304,7 +304,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
     const { aiBenchSummaryView } = await server.ssrLoadModule("/src/shared/voice/voiceState.js");
     assert.deepEqual(
       aiBenchSummaryView({ mode: "official", connectionStatus: { connected: false }, dryRunStatus: { enabled: false } }),
-      { summary: "激光雕刻机测试 · 空跑关闭", tone: undefined, benchOrDryRunActive: false },
+      { summary: "雕刻机测试 · 空跑关闭", tone: undefined, benchOrDryRunActive: false },
     );
     assert.equal(aiBenchSummaryView({ mode: "official", dryRunStatus: { enabled: true, max_feed_mm_min: 2000 } }).tone, "warn");
     const failedView = aiBenchSummaryView({ mode: "builtin", status: { error: "IPC" } });

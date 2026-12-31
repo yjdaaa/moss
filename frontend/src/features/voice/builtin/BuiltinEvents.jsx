@@ -79,7 +79,7 @@ function BuiltinEventsInner({ builtin }) {
           </Button>
         </div>
         <p className="m-vb-muted">
-          汇总小智（设备与对话）、激光雕刻机（握手、加工、报警、急停）和 MOSS 软件本身的事件，每条前面标明来源。只存在本机内存，服务停止或重启不清空，退出 MOSS 后清空。诊断包会去掉密钥、令牌、带账号密码的地址和 IP，不含录音与对话记忆。
+          汇总小智（设备与对话）、雕刻机（握手、加工、报警、急停）和 MOSS 软件本身的事件，每条前面标明来源。只存在本机内存，服务停止或重启不清空，退出 MOSS 后清空。诊断包会去掉密钥、令牌、带账号密码的地址和 IP，不含录音与对话记忆。
         </p>
         {notice && <div className="m-vb-ok" id="voice-diagnostics-export-result">{notice}</div>}
         {warnings.map((warning) => <Warn key={warning}>{warning}</Warn>)}

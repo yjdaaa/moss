@@ -1,5 +1,5 @@
 import React from "react";
-import { ArrowUpRight, Check as CheckIcon, ChevronRight, Cpu, Download, FlaskConical, MessageSquare, Sparkles } from "lucide-react";
+import { ArrowUpRight, Check as CheckIcon, ChevronRight, Cpu, Download, FlaskConical, MessageSquare, Eye } from "lucide-react";
 import { Button, Check, LinkButton, Pill, Warn } from "../../ui/index.js";
 import {
   VOICE_CAMERA_SOURCE_LABELS,
@@ -187,7 +187,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null, onNaviga
   const autoSource = {
     id: "auto",
     name: "自动选择",
-    Icon: Sparkles,
+    Icon: Eye,
     sub: savedSource === "auto" ? `现在用 ${autoTargetName}` : "优先专用视觉模型，没配时用对话模型",
     active: savedSource === "auto" && !colabOverride.active,
     warn: savedSource === "auto" && autoResolved.tone !== "ok",
@@ -227,7 +227,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null, onNaviga
         "voice-vision-dialog-status",
         dialogProblem ? "bad" : "ok",
         !dialog.configured
-          ? "还没有可用的对话模型：请先在「大模型」里选好供应商和模型。"
+          ? "还没有可用的对话模型：请先在「大模型」里选好服务商和模型。"
           : dialogTextOnly
             ? `当前对话模型（${dialog.model}）不支持看图，请改用支持多模态的对话模型，或返回列表选专用视觉模型。`
             : `照片会发给当前对话模型 ${dialog.model}（${dialog.url}）${dialogSupport === "supports" ? " · 已确认支持看图" : ""}。`,

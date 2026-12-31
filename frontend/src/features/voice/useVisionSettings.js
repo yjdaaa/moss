@@ -302,7 +302,7 @@ export function useVisionSettings({ builtinStatus = null, onStatus = null } = {}
 
   const switchSource = async (source, { localModel = "", target = null } = {}) => {
     if (source === "cloud" && (!target?.provider_id || !target?.model_id || !target?.expected_binding_scope)) {
-      return { ok: false, changed: true, text: "没有切换：没带上要核对的供应商、模型或地址范围，请重新选择" };
+      return { ok: false, changed: true, text: "没有切换：没带上要核对的服务商、模型或地址范围，请重新选择" };
     }
     const movedText = async (state, prefix) => {
       const text = target && await bindingChangedText(state.registry_binding, target);

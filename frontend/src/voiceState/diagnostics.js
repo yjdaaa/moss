@@ -264,6 +264,7 @@ export function voiceEventView(event) {
   const source = VOICE_EVENT_SOURCES[event?.source] ? event.source : "xiaozhi";
   const category = VOICE_DIAG_CATEGORIES[event?.category] ? event.category : "general";
   const meta = VOICE_DIAG_CATEGORIES[category];
+  const useAdvice = source === "xiaozhi" && level !== "info";
   const own = typeof event?.hint === "string" ? event.hint.trim() : "";
   return {
     key: event?.seq ?? `${event?.at_ms ?? event?.at}-${event?.text}`,
@@ -275,10 +276,10 @@ export function voiceEventView(event) {
     sourceTone: VOICE_EVENT_SOURCES[source].tone,
     category,
     categoryLabel: meta.label,
-    cause: level === "info" ? "" : meta.cause,
+    cause: useAdvice && !own ? meta.cause : "",
     time: formatEventTime(event),
     text: String(event?.text ?? ""),
-    hint: own || (level === "info" ? "" : meta.next),
+    hint: own || (useAdvice ? meta.next : ""),
     detail: typeof event?.detail === "string" ? event.detail : "",
   };
 }
@@ -389,7 +390,7 @@ export function maskLogLine(line) {
 }
 
 export const VOICE_TIMING_STAGES = {
-  barge_in: "自然插话确认",
+  barge_in: "打断确认",
   recording_start: "开始拾音", vad_start: "判停确认开口", vad_end: "判停确认说完", utterance_end: "说完 / 松开", text_injected: "文字直通注入",
   interim_stop: "中间结果命中停止", final_asr: "最终识别", jev_filter: "Jev 筛选分流", fast_route: "快捷路由",
   first_llm_delta: "模型首字", llm_done: "模型完成", first_sentence: "第一句切出", first_synthesis_start: "首次合成开始",

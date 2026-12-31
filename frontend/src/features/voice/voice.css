@@ -160,3 +160,12 @@
     color: var(--m-muted);
   }
 }
+
+.m-voice[data-voice-page="adv/developer"] .m-vgroup-sum {
+  display: block;
+  white-space: normal;
+}
+
+.m-voice #home-approvals .m-vc-fold-body {
+  overflow-wrap: anywhere;
+}

@@ -13,7 +13,7 @@ export function BuiltinModelGroups({ builtin }) {
   return (
     <>
       <BuiltinFlowOverview builtin={builtin} flow={flow} />
-      <h3 className="m-glabel m-vm-group-h">云端与自建服务</h3>
+      <h3 className="m-glabel m-vm-group-h">按环节详细配置</h3>
       <BuiltinModelGroup section="asr" builtin={builtin} />
       <BuiltinModelGroup section="llm" builtin={builtin} />
       <BuiltinModelGroup section="tts" builtin={builtin} />

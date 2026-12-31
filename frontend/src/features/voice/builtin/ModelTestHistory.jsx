@@ -8,7 +8,7 @@ import { exportFile } from "../../../shared/lib/saveFile.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
 import "./builtinModels.css";
 
-export function ModelTestHistory({ disabled }) {
+export function ModelTestHistory({ disabled, historyRef }) {
   const [{ rows, error }, setData] = useState(testHistory);
   const [running, setRunning] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -87,10 +87,11 @@ export function ModelTestHistory({ disabled }) {
   };
 
   return (
-    <details className="m-vm-details" data-test-history="true" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+    <details ref={historyRef} className="m-vm-details" data-test-history="true"
+      data-empty={!rows.length && !running && !error && !note || undefined} onToggle={(event) => setExpanded(event.currentTarget.open)}>
       <summary>
         <ChevronRight size={14} className="m-vm-details-chev" aria-hidden="true" />
-        <span>模型测试统计 · {rows.length} 条{running ? " · 测试中" : ""}{error ? " · 存储异常" : ""}</span>
+        <span>{rows.length ? `模型测试统计 · ${rows.length} 条` : "批量实测"}{running ? " · 测试中" : ""}{error ? " · 存储异常" : ""}</span>
       </summary>
       <div className="m-vm-details-body">
         <div className="m-vm-inline">
@@ -107,7 +108,7 @@ export function ModelTestHistory({ disabled }) {
             <table className="m-vm-table">
               <thead>
                 <tr>
-                  {["用途", "供应商", "模型", "测试方式", "次数", "成功率", "中位数", "P95", "最近一次"].map((h) => <th key={h}>{h}</th>)}
+                  {["用途", "服务商", "模型", "测试方式", "次数", "成功率", "中位数", "P95", "最近一次"].map((h) => <th key={h}>{h}</th>)}
                 </tr>
               </thead>
               <tbody>

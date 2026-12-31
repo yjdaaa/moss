@@ -1,5 +1,5 @@
 import React from "react";
-import { Check, Download, Play, Sparkles, Square, X } from "lucide-react";
+import { Check, Download, Play, CheckCircle2, Square, X } from "lucide-react";
 import {
   Button,
   Chip,
@@ -87,7 +87,7 @@ function LocalTtsVoicesModalDialog({
             {installed ? (
               allCached ? (
                 <div className="m-vm-inline">
-                  <Sparkles size={13} aria-hidden="true" />
+                  <CheckCircle2 size={13} aria-hidden="true" />
                   <span>
                     本机试听已全部自动缓存（<b>{cachedCount} / {totalCount}</b>）· 断网秒播
                   </span>

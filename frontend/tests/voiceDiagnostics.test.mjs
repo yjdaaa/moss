@@ -80,6 +80,11 @@ test("事件视图：级别、分类、下一步（自带优先，问题类缺�
   assert.equal(error.tone, "bad");
   assert.equal(error.categoryLabel, "密钥/权限");
   assert.equal(error.hint, "重新填写密钥");
+  assert.equal(error.cause, "");
+  const laser = voiceEventView({ source: "laser", level: "error", category: "device", hint: "检查连接" });
+  assert.equal(laser.cause, "");
+  assert.equal(laser.hint, "检查连接");
+  assert.equal(voiceEventView({ source: "laser", level: "warn", category: "device" }).hint, "");
   assert.equal(error.detail, "服务方原话：invalid key");
   assert.equal(error.time, "11-07 09:05:03.045");
   assert.equal(error.key, 7);

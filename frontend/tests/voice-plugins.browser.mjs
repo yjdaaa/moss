@@ -43,7 +43,8 @@ try {
     }}};
   });
   await page.goto(fixtureUrl);
-  await page.getByRole('heading',{name:'联网查询插件'}).waitFor();
+  await page.getByRole('button',{name:'保存联网查询插件'}).waitFor();
+  assert.ok(await page.getByRole('button',{name:'保存联网查询插件'}).isDisabled());
 
   // 1) 默认全关，精简掉旧版冗余下拉，直接展示大模型自带联网状态与本机农历
   assert.equal(await page.getByLabel('要设置的服务').count(),0,'不再显示 5 项服务下拉菜单');

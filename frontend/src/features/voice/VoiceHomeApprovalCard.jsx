@@ -3,6 +3,7 @@ import { Button, CardBlock, Pill, Warn } from "../../ui/index.js";
 import { JOB_WAKEUP_EVENT } from "../../api/client.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { showConfirm } from "../../ui/appDialog.js";
+import { deviceName } from "./homePolicy.js";
 import "./voice-cards.css";
 
 function notifyHomeApprovalChanged(action) {
@@ -17,6 +18,12 @@ function notifyHomeApprovalChanged(action) {
     // 非浏览器环境忽略
   }
 }
+
+const HOME_ACTIONS = {
+  turn_on: "打开", turn_off: "关闭", set_temperature: "调节温度",
+  lock: "上锁", unlock: "解锁", alarm_arm_home: "在家布防", alarm_arm_away: "离家布防",
+  alarm_disarm: "撤防", open_cover: "打开", close_cover: "关闭", stop_cover: "停止移动", play_media: "播放媒体",
+};
 
 const HOME_APPROVAL_STATUS_LABELS = {
   pending: "待批准",
@@ -36,7 +43,7 @@ const HOME_OUTCOME_PHASE_LABELS = {
   pending: "执行中",
 };
 
-export default function VoiceHomeApprovalCard({ active = true }) {
+export default function VoiceHomeApprovalCard({ active = true, entities = [] }) {
   const [items, setItems] = useState([]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -135,7 +142,6 @@ export default function VoiceHomeApprovalCard({ active = true }) {
     <CardBlock className="m-vc-stack" aria-label="HomeControl 独立审批收件箱">
       <div className="m-vc-between">
         <div className="m-vc-head">
-          <h3>家居控制审批</h3>
           <p className="m-vc-muted" role="status">语音申请的家居动作在这里逐个批准；批准后会实际控制设备，结果未知时不会自动重发。不确定时请拒绝。</p>
         </div>
         <Button size="sm" variant="sec" disabled={Boolean(busy)} onClick={() => void refresh(false)}>刷新家居审批</Button>
@@ -147,6 +153,12 @@ export default function VoiceHomeApprovalCard({ active = true }) {
       ) : (
         <ul className="m-vc-list" aria-label="家居审批列表">
           {items.map((item) => {
+            const entity = entities.find((entry) => entry.entity_id === item.entity_id);
+            const name = entity ? deviceName(entity) : "设备名称未知";
+            // 后端生成的摘要可能直接包含服务路径与实体标识。
+            const technical = item.summary.includes("/api/services/") || item.summary.includes(item.entity_id);
+            const action = HOME_ACTIONS[item.service.split(".").pop()];
+            const title = technical ? (action && entity ? `${action}${name}` : action || "家居动作") : item.summary;
             const paramText = item.parameters && Object.keys(item.parameters).length > 0
               ? JSON.stringify(item.parameters)
               : "无附加参数";
@@ -154,14 +166,22 @@ export default function VoiceHomeApprovalCard({ active = true }) {
             return (
               <li key={item.approval_id} className="m-vc-item">
                 <div className="m-vc-row">
-                  <strong className="m-mono">{item.entity_id}</strong>
-                  <span className="m-vc-muted">{item.service}</span>
+                  <strong>{title}</strong>
                   <Pill tone={statusTone} className="m-vc-pill-sm">{HOME_APPROVAL_STATUS_LABELS[item.status] || item.status}</Pill>
                   {item.stale && <Pill tone="warn" className="m-vc-pill-sm">白名单或凭据版本已变</Pill>}
                 </div>
-                <p className="m-vc-item-text">{item.summary}</p>
-                <p className="m-vc-muted">动作参数：{paramText} · 来源：语音设备 …{item.device_suffix}</p>
-                <p className="m-vc-muted">摘要：{item.digest.slice(0, 8)}… · 到期时间：{new Date(item.expires_at * 1000).toLocaleString("zh-CN")}</p>
+                {!title.includes(name) && <p className="m-vc-item-text">设备：{name}</p>}
+                <p className="m-vc-muted">来源：语音设备 …{item.device_suffix} · 到期时间：{new Date(item.expires_at * 1000).toLocaleString("zh-CN")}</p>
+                <details className="m-vc-fold">
+                  <summary>详情</summary>
+                  <div className="m-vc-fold-body">
+                    {technical && <p>原始说明：{item.summary}</p>}
+                    <p>实体标识：{item.entity_id}</p>
+                    <p>服务：{item.service}</p>
+                    <p>动作参数：{paramText}</p>
+                    <p>摘要：{item.digest}</p>
+                  </div>
+                </details>
                 {item.outcome && (
                   <p className="m-vc-item-text">结果：{HOME_OUTCOME_PHASE_LABELS[item.outcome.phase] || item.outcome.phase || "未知"} · {item.outcome.message}</p>
                 )}

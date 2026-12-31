@@ -23,7 +23,7 @@ async function bindVoice(binding, voice) {
   ) {
     throw new Error("模型配置已变化，请刷新后重新选择音色");
   }
-  if (bindingScopeStale(slot, provider)) throw new Error("供应商地址改过，请先点「使用这个模型」确认新地址，再选音色");
+  if (bindingScopeStale(slot, provider)) throw new Error("服务商地址改过，请先点「使用这个模型」确认新地址，再选音色");
   const saved = await setAiSlotBinding(
     "voice_tts",
     {

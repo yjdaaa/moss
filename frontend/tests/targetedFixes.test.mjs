@@ -431,7 +431,7 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
   // 结构不变量：VoicePage 初始 status=null 需经挂载后 effect 拉取才展开标签面板，无纯 SSR 等价渲染
   const voicePageSource = readFileSync(path.join(srcRoot, "features/voice/ExtensionPages.jsx"), "utf8");
   assert.doesNotMatch(voicePageSource, /第三方工具（与链路无关）/);
-  assert.match(voicePageSource, /第三方扩展与本机代理（由 MOSS 内置服务调用）/);
+  assert.match(voicePageSource, /第三方 MCP 工具可连接外部服务，本机代理可在指定目录里编写代码。/);
   assert.match(voicePageSource, /第三方 MCP 工具与本机 Agent 仅在“MOSS 内置服务”下对语音开放/);
 
   // 行为测试：Agent 审批预览与未知态确认停稳载荷的纯状态契约

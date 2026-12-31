@@ -9,7 +9,7 @@ import {
   MessageSquare,
   Mic,
   SlidersHorizontal,
-  Sparkles,
+  Play,
   Square,
   Volume2,
 } from "lucide-react";
@@ -58,14 +58,14 @@ function mixSourceBadge(key, view) {
   if (view.source === "colab") return { text: "Colab", tone: "info" };
   if (view.source === "managed_index") return { text: view.localReady ? "克隆" : "待准备", tone: view.localReady ? "info" : "warn" };
   if (view.source === "off") return { text: "已关", tone: "off" };
-  if (view.localOn) return { text: view.localReady ? "本地" : "待下载", tone: view.localReady ? "ok" : "warn" };
-  if (key === "vad") return { text: "内置", tone: "off" };
-  return { text: view.cloudConfigured ? "云端" : "未配", tone: view.cloudConfigured ? "info" : "warn" };
+  if (view.localOn) return view.localReady ? null : { text: "待下载", tone: "warn" };
+  return key === "vad" || view.cloudConfigured ? null : { text: "未配", tone: "warn" };
 }
 
 /** 对话流程 5 步总览卡：每步一行，一眼看清当前用的模型，下拉即换，点击展开细调，支持试跑整个流程。 */
 export function BuiltinFlowOverview({ builtin, flow }) {
   const { status, setStatus, busy } = builtin;
+  const historyRef = React.useRef(null);
   const views = MIX_SECTIONS.map((item) => ({ ...item, view: builtinSectionSourceView(item.key, status) }));
   const recommended = recommendedModelPlan(status);
   const recommendedAction = recommended.applied.length
@@ -110,7 +110,7 @@ export function BuiltinFlowOverview({ builtin, flow }) {
           <Button
             variant="pri"
             size="sm"
-            icon={<Sparkles size={13} aria-hidden="true" />}
+            icon={<Play size={13} aria-hidden="true" />}
             id="voice-builtin-test-chain"
             onClick={() => void flow.runChainTest({})}
             disabled={testBlocked}
@@ -176,6 +176,13 @@ export function BuiltinFlowOverview({ builtin, flow }) {
                     : "已是推荐模型"}
                 </span>
               )}
+              <Button variant="ghost" size="sm" onClick={() => {
+                flow.closeMoreMenu();
+                historyRef.current.open = true;
+                historyRef.current.querySelector("summary").focus();
+              }}>
+                批量实测与统计
+              </Button>
               <Button
                 variant="ghost"
                 size="sm"
@@ -220,7 +227,7 @@ export function BuiltinFlowOverview({ builtin, flow }) {
               key={key}
               id={`voice-builtin-mix-${key}`}
               data-mix-field={key}
-              data-source-tone={badge.tone}
+              data-source-tone={badge?.tone}
               title={hint || ""}
             >
               <div className="m-vm-flow-row-head">
@@ -233,7 +240,7 @@ export function BuiltinFlowOverview({ builtin, flow }) {
                 >
                   <NodeIcon size={14} className="m-muted" aria-hidden="true" />
                   <b>{label}</b>
-                  <span className={`m-vm-tag${badge.tone !== "off" ? ` is-${badge.tone}` : ""}`}>{badge.text}</span>
+                  {badge && <span className={`m-vm-tag${badge.tone !== "off" ? ` is-${badge.tone}` : ""}`}>{badge.text}</span>}
                   <ChevronRight size={13} className="m-muted" aria-hidden="true" />
                 </button>
                 {view.source !== "off" && view.source !== "energy" && !isBuiltinModelSectionReady(key, status) ? (
@@ -326,7 +333,7 @@ export function BuiltinFlowOverview({ builtin, flow }) {
         </Warn>
       ) : null}
 
-      <ModelTestHistory disabled={testBlocked} />
+      <ModelTestHistory historyRef={historyRef} disabled={testBlocked} />
       <EnableWaitingLines status={status} setStatus={setStatus} />
 
       {flow.mixBusy ? (

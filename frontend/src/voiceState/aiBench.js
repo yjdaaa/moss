@@ -524,12 +524,12 @@ export function aiBenchSummaryView({ mode = "builtin", status = null, connection
     connected: Boolean(connectionStatus?.connected),
     dryRun: dryRunStatus,
   });
-  let summary = `激光雕刻机测试 · ${laserLine}`;
+  let summary = `雕刻机测试 · ${laserLine}`;
   let benchWindow = false;
   if (failed) {
-    summary = `小智语音联调状态读取失败 · 激光雕刻机测试（${laserLine}）`;
+    summary = `小智语音联调状态读取失败 · 雕刻机测试（${laserLine}）`;
   } else if (isBuiltin && !status) {
-    summary = `小智语音联调（正在读取状态…） · 激光雕刻机测试（${laserLine}）`;
+    summary = `小智语音联调（正在读取状态…） · 雕刻机测试（${laserLine}）`;
   } else if (isBuiltin) {
     const checklist = aiBenchChecklistView(status);
     benchWindow = checklist.activeBenchWindows.length > 0;
@@ -541,7 +541,7 @@ export function aiBenchSummaryView({ mode = "builtin", status = null, connection
         ? `小智语音联调 · 激光空跑开启（${formatDryRunFeedSummary(dryRunStatus)}）`
         : checklist.regression.totalCases > 0
           ? `小智语音联调 · ${checklist.regression.statusText}`
-          : "小智语音联调与激光雕刻机测试（空跑开关、一键复制提示词）";
+          : "小智语音联调与雕刻机测试（空跑开关、一键复制提示词）";
   }
   const benchOrDryRunActive = benchWindow || dryRun;
   return { summary, tone: benchOrDryRunActive || failed ? "warn" : undefined, benchOrDryRunActive };
@@ -576,7 +576,7 @@ export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}
 
   const debugStateText = view.debugEnabled
     ? "已开启"
-    : "未开启（需用户在「AI 中心 › AI 测试与验收」开启）";
+    : "未开启（需用户在「设置 → 高级 › AI 测试与验收」开启）";
   const deviceStateText =
     view.onlineDevices.length === 0
       ? "暂无在线小智（端到端回放需 1 台小智在线；离线仅测识别层可用 --asr-only）"

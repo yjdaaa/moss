@@ -270,7 +270,7 @@ test("渲染无弹窗暗色双标签小智配网卡片、服务页入口且设�
       }),
     );
     assert.match(writeHtml, /高级选项/);
-    assert.match(writeHtml, /连接 \/ 写入板子/);
+    assert.match(writeHtml, /写入板子/);
 
     const stoppedCardHtml = renderToStaticMarkup(
       React.createElement(XiaozhiUsbProvisionCard, {

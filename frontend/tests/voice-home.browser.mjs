@@ -34,6 +34,12 @@ try {
       const input = args.input;
       window.__calls.push({ command, input: input === undefined ? undefined : JSON.parse(JSON.stringify(input)) });
       if (command === 'voice_home_status') return status();
+      if (command === 'voice_home_approvals') return { can_control: false, approvals: [{
+        approval_id: 'desk-action', entity_id: 'light.desk', service: 'light.turn_on', status: 'pending',
+        summary: '家居动作 /api/services/light/turn_on → light.desk，等待电脑批准',
+        parameters: { brightness: 80 }, digest: 'desk-digest', can_approve: false,
+        device_suffix: 'desk', expires_at: 1790000000,
+      }] };
       if (command === 'voice_home_token_save') { credential += 1; configured = input.action === 'set'; return { credential_revision: credential, key_configured: configured }; }
       if (command === 'voice_home_save') { assertRevision(input);
         policy += 1;
@@ -58,7 +64,7 @@ try {
     } } };
   });
   await page.goto(fixtureUrl);
-  await page.getByRole('heading', { name: '连接 Home Assistant', exact: true }).waitFor();
+  await page.locator('#voice-home-connection-state').waitFor();
   await page.locator('#voice-home-connect').waitFor();
   await page.waitForFunction(() => window.__calls.some((c) => c.command === 'voice_home_status'));
 
@@ -195,6 +201,17 @@ try {
   await page.waitForFunction(() => window.__calls.filter(c => c.input?.settings?.base_url === 'https://other.example.test/').length === 2);
   assert.ok(await page.evaluate(() => window.__calls.filter(c => c.input?.settings?.base_url === 'https://other.example.test/')
     .every(c => c.input.settings.entities.every(e => e.policy === 'ask'))));
+  await page.evaluate(() => window.renderHome('home'));
+  const approval = page.locator('#home-approvals li');
+  await approval.waitFor();
+  assert.match(await approval.innerText(), /打开书桌灯/);
+  assert.doesNotMatch(await approval.innerText(), /light\.desk|turn_on|brightness|desk-digest/);
+  assert.ok(await approval.getByRole('button').isDisabled());
+  await approval.locator('summary').click();
+  const details = await approval.innerText();
+  for (const field of ['light.desk', 'light.turn_on', 'brightness', '80', 'desk-digest', '/api/services/light/turn_on']) {
+    assert.ok(details.includes(field), field);
+  }
   assert.equal(errors.length, 0, errors.join('\n'));
   console.log('Home card: click-only entity list, single connect flow, checkbox picker with search/domain filter, manual fallback, token never in page PASS');
 } finally { await close(); }

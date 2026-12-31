@@ -250,7 +250,7 @@ export function useVoiceContext({ active = true, status: builtinStatus = null } 
     if (
       next &&
       !(await ask(
-        "开启后，小智会在本机自动记住你的偏好与常用习惯；使用云端大模型时，过滤后的对话文字会发给该模型服务商（不上传录音，自动拦截密码、密钥、网址与 G-code）。确定开启？",
+        "开启后，小智会在本机自动记住你的偏好与常用习惯；使用云端大模型时，过滤后的对话文字会发给该模型服务商（不上传录音，自动拦截密码、密钥、网址与 G 码）。确定开启？",
       ))
     ) {
       return;
@@ -310,9 +310,8 @@ export default function VoiceContextCard({ active = true, status: builtinStatus 
       <Group>
         <CardBlock className="m-vc-stack">
           <div className="m-vc-head">
-            <h3 className="m-vc-subhead">对话记忆</h3>
             <p className="m-vc-muted">
-              内容只保存在本机，自动拦截密码、密钥与 G-code，不能授权任何设备操作。
+              内容只保存在本机，自动拦截密码、密钥与 G 码，不能授权任何设备操作。
             </p>
           </div>
           <details className="m-vc-fold m-vc-fold-flat">
@@ -334,7 +333,7 @@ export default function VoiceContextCard({ active = true, status: builtinStatus 
                 checked={memoryEnabled}
                 disabled={busy}
                 onChange={toggleMaster}
-                label="让小智记住我的习惯（默认关闭）"
+                label="让小智记住我的习惯"
               />
               {!memoryEnabled && (retrievalOnly || extractionOnly || rows.length > 0) && (
                 <Warn
@@ -404,52 +403,50 @@ export default function VoiceContextCard({ active = true, status: builtinStatus 
       </Group>
 
       {status && (
-        <Group id="context-memories" label={`已记住的内容（${visibleRows.length}）`}>
+        <Group id="context-memories" label={<span className="m-vc-between">
+          已记住的内容（{visibleRows.length}）
+          {visibleRows.length > 0 && (
+            <Button size="sm" variant="sec" disabled={busy} onClick={handleClearAll}>清空全部</Button>
+          )}
+        </span>}>
           <CardBlock className="m-vc-stack">
-            <div className="m-vc-between">
-              {(visibleRows.length > 3 || Boolean(appliedQuery)) ? (
-                <div className="m-vc-inline-form" style={{ flex: 1 }}>
-                  <Field
-                    type="search"
-                    value={query}
-                    placeholder="按词筛选"
-                    disabled={busy}
-                    onChange={setQuery}
-                    aria-label="查找记忆"
-                  />
+            {(visibleRows.length > 3 || Boolean(appliedQuery)) && (
+              <div className="m-vc-inline-form" style={{ flex: 1 }}>
+                <Field
+                  type="search"
+                  value={query}
+                  placeholder="按词筛选"
+                  disabled={busy}
+                  onChange={setQuery}
+                  aria-label="查找记忆"
+                />
+                <Button
+                  size="sm"
+                  variant="sec"
+                  disabled={busy}
+                  onClick={() => {
+                    setAppliedQuery(query);
+                    void loadAll(query).catch((e) => setError(e?.message || "读取记忆失败"));
+                  }}
+                >
+                  查找
+                </Button>
+                {(query || appliedQuery) && (
                   <Button
                     size="sm"
-                    variant="sec"
+                    variant="ghost"
                     disabled={busy}
                     onClick={() => {
-                      setAppliedQuery(query);
-                      void loadAll(query).catch((e) => setError(e?.message || "读取记忆失败"));
+                      setQuery("");
+                      setAppliedQuery("");
+                      void loadAll("").catch((e) => setError(e?.message || "读取记忆失败"));
                     }}
                   >
-                    查找
+                    重置
                   </Button>
-                  {(query || appliedQuery) && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => {
-                        setQuery("");
-                        setAppliedQuery("");
-                        void loadAll("").catch((e) => setError(e?.message || "读取记忆失败"));
-                      }}
-                    >
-                      重置
-                    </Button>
-                  )}
-                </div>
-              ) : <span />}
-              {visibleRows.length > 0 && (
-                <Button size="sm" variant="sec" disabled={busy} onClick={handleClearAll}>
-                  清空全部
-                </Button>
-              )}
-            </div>
+                )}
+              </div>
+            )}
 
             {undoable.pending.map(({ id, item }) => (
               <div key={`undo-${id}`} role="status" className="m-vc-row" data-undo-for={id}>

@@ -165,7 +165,7 @@ try {
   assert.equal(await surface.locator("#context-memory-switch").isChecked(), false);
   await row("记住了什么").click();
   await onPage("priv/memory");
-  await surface.getByRole("heading", { name: "对话记忆" }).waitFor();
+  await surface.locator('[aria-label="对话记忆"]').waitFor();
   await back();
   await onPage("priv");
   assert.equal(await surface.locator("[aria-label=对话记忆]").count(), 0);
@@ -564,7 +564,9 @@ try {
     ["激光雕刻", "MOSS 软件", "小智", "小智", "小智"],
   );
   assert.match(await page.locator("#voice-events-source-laser").innerText(), /激光雕刻 1 · 问题 1/);
+  const beforeFilters = await page.evaluate(() => history.length);
   await page.locator("#voice-events-source-laser").click();
+  assert.equal(new URL(page.url()).searchParams.get("source"), "laser");
   assert.equal(await eventsCard.locator(".m-voice-event").count(), 1, "只看激光雕刻");
   assert.match(await eventsCard.locator(".m-voice-event").innerText(), /激光雕刻[\s\S]*加工失败：wf-9，停在第 88\/400 行[\s\S]*怎么办：图形超出了机器行程/);
   await page.locator("#voice-events-source-moss").click();
@@ -578,6 +580,8 @@ try {
   await errorEvent.getByText("服务方原话：Incorrect API key provided").waitFor();
   assert.match(await eventsCard.locator('.m-voice-event[data-level="warn"][data-source="xiaozhi"]').innerText(), /怎么办：检查设备供电和 Wi-Fi/, "没有自带建议时用分类的大白话建议");
   await page.locator("#voice-events-only-problems").click();
+  assert.equal(new URL(page.url()).searchParams.get("problems"), "1");
+  assert.equal(await page.evaluate(() => history.length), beforeFilters);
   assert.equal(await eventsCard.locator(".m-voice-event").count(), 4, "只看错误和警告（三类来源都算）");
   await page.locator("#voice-events-only-problems").click();
   await page.locator("#voice-diagnostics-export").click();
@@ -909,7 +913,9 @@ try {
   const mqttSwitch = page.locator("#voice-builtin-mqtt-enabled");
   await mqttSwitch.waitFor();
   assert.equal(await mqttSwitch.isChecked(), false, "常连模式默认关");
+  assert.equal(await page.locator("#voice-builtin-mqtt-port").count(), 0);
   await mqttSwitch.click();
+  assert.ok(await page.locator("#voice-builtin-udp-port").isVisible());
   await page.locator("#voice-settings-save-builtinMqtt").click();
   await mqttGroup.getByText(/小智要再重启一次/).waitFor();
   assert.deepEqual(last("voice_save_settings").args.settings, { builtin_mqtt_enabled: true, builtin_mqtt_port: 1883, builtin_udp_port: 8888 });
@@ -1147,7 +1153,7 @@ try {
   const botCard = surface;
   await botCard.locator("[data-pose] img").first().waitFor();
   assert.equal(await botCard.locator("img").count(), 12, "展示 12 个全屏场景的缩小动图");
-  await botCard.getByText("太空舱雕刻表盘").waitFor();
+  await botCard.locator("#voice-push-bot-engrave").getByText("雕刻", { exact: true }).waitFor();
   assert.match(await botCard.locator('[data-pose="engrave"] img').getAttribute("src"), /#engrave-moss$/);
   await page.locator("#voice-card-style-goggle_bot").click();
   await botCard.getByText("戴护目镜雕刻").waitFor();
@@ -1158,7 +1164,7 @@ try {
   await page.locator("#voice-bot-showcase-notice").getByText(/戴护目镜雕刻/).waitFor();
   assert.deepEqual(last("voice_device_request").args, { deviceId: "aa:bb:cc:11:22:33", request: "push_bot_pose", value: { pose: "engrave", style: "goggle_bot" } });
   await page.locator("#voice-card-style-moss_hud").click();
-  await botCard.getByText("太空舱雕刻表盘").waitFor();
+  await botCard.locator("#voice-push-bot-engrave").getByText("雕刻", { exact: true }).waitFor();
   assert.deepEqual(last("voice_device_request").args, { deviceId: "aa:bb:cc:11:22:33", request: "push_bot_pose", value: { pose: "engrave", style: "moss_hud" } });
   // 2026-11-09 自动保持全屏画风：默认关，开启时确认一次；没开常连模式时提示一起打开
   const autoKeep = botCard.locator("#voice-screen-pack-auto-keep");
@@ -1195,9 +1201,9 @@ try {
   await visit("wake", "唤醒词");
   const wakeGroup = surface;
   await wakeGroup.locator("#voice-wakeword-advanced").waitFor();
-  assert.equal(await row("自己写一个").getAttribute("aria-expanded"), "false");
+  assert.equal(await row("自己写一个与灵敏度").getAttribute("aria-expanded"), "false");
   await row("屏幕画风").getByText("同时刷入").waitFor();
-  await row("自己写一个").click();
+  await row("自己写一个与灵敏度").click();
   assert.equal(await wakeGroup.locator("#voice-wakeword-text").inputValue(), "你好小智", "唤醒词卡在主窗口就地读取当前唤醒词");
   // 2026-11-23 改显示文字拼音自动跟随；手动改过不覆盖，可按文字重新生成
   const wakeText = wakeGroup.locator("#voice-wakeword-text");
@@ -1251,7 +1257,7 @@ try {
   await row("唤醒词").click();
   await onPage("wake");
   const rowWakeBtn = page.locator("#voice-wakeword-apply");
-  assert.equal(await row("自己写一个").getAttribute("aria-expanded"), "true");
+  assert.equal(await row("自己写一个与灵敏度").getAttribute("aria-expanded"), "true");
   await wakeText.fill("你好小乐乐乐");
   await back();
   await cancel();

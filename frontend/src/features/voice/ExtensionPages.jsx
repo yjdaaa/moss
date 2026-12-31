@@ -49,7 +49,7 @@ export function DocsPage() {
 
 export function WebPage() {
   const status = useVoiceBuiltin((s) => s.status);
-  return <Group note="查询内容会发给对应的服务，可能产生费用。">
+  return <Group>
     <VoicePluginsCard status={status} />
   </Group>;
 }
@@ -57,7 +57,7 @@ export function WebPage() {
 export function DeveloperPage() {
   const { status, toggleStrict, mode } = useVoiceRuntime();
   return <>
-    <p className="m-page-sub">第三方扩展与本机代理（由 MOSS 内置服务调用）</p>
+    <p className="m-page-sub">第三方 MCP 工具可连接外部服务，本机代理可在指定目录里编写代码。</p>
     {mode !== "builtin" && <Warn>第三方 MCP 工具与本机 Agent 仅在“MOSS 内置服务”下对语音开放。</Warn>}
     <div className="m-voice-embedded">
       <VoiceMcpCard defaultOpen={false} active />

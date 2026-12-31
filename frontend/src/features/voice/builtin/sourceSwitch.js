@@ -54,7 +54,7 @@ function sourceApplied(status, { section, source }, patch) {
 export async function applyBuiltinSources(builtin, changes) {
   const cloudChanges = changes.filter((change) => change.source === "cloud");
   if (cloudChanges.some((change) => !change.target?.provider_id || !change.target?.model_id || !change.target?.expected_binding_scope)) {
-    return { ok: false, changed: true, text: "没有切换：没带上要核对的供应商、模型或地址范围，请重新选择" };
+    return { ok: false, changed: true, text: "没有切换：没带上要核对的服务商、模型或地址范围，请重新选择" };
   }
   const changedText = async (status) => {
     for (const { section, target } of cloudChanges) {

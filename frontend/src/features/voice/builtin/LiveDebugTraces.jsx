@@ -246,7 +246,7 @@ function LiveDebugTracesInner({ builtin }) {
           </Warn>
         )}
 
-        {!enabled && (
+        {!enabled && (shownTraces.length > 0 || appliedQuery) && (
           <p className="m-vb-muted">当前已暂停记录新的语音对话；下方仍可查看之前已保存的历史记录。</p>
         )}
         {feedback && <div className="m-vb-ok" role="status">{feedback}</div>}
@@ -266,7 +266,8 @@ function LiveDebugTracesInner({ builtin }) {
             <p className="m-vb-muted">
               {appliedQuery
                 ? `没有找到包含“${appliedQuery}”的对话记录。`
-                : "暂无语音对话记录——唤醒小智说一句话后，你说的话与小智的回复会自动保存在这里。"}
+                : enabled ? "唤醒小智说话后，对话会自动保存在这里。"
+                : "对话记录已暂停，当前没有已保存的历史记录。如需保存，请在上方记录设置中开启。"}
             </p>
           </>
         ) : (

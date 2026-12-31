@@ -319,7 +319,7 @@ export function useBuiltinPipeline(builtin) {
   const noteCloudSwitch = async (section, successText) => {
     const target = displayedCloudTarget(section, status);
     if (!target) {
-      setMixNote({ ok: false, text: "没有切换：页面上的供应商和模型对不上，请重新选择" });
+      setMixNote({ ok: false, text: "没有切换：页面上的服务商和模型对不上，请重新选择" });
       return;
     }
     setMixBusy(section);

@@ -99,7 +99,7 @@ function customPersonasError(raw) {
     const name = role.name.trim();
     if (!name) return "自建角色需要名字";
     if ([...name].length > 12) return "角色名最多 12 个字";
-    if (/[\x00-\x1f\x7f]/.test(name) || containsDangerousGcodeOrGrblJs(name)) return "角色名不能包含控制字符或 G-code";
+    if (/[\x00-\x1f\x7f]/.test(name) || containsDangerousGcodeOrGrblJs(name)) return "角色名不能包含控制字符或 G 码";
     const key = personaNameKey(name);
     if (!key) return "角色名需要包含文字或数字";
     if (names.has(key)) return `角色名“${name}”和已有角色读起来一样`;
@@ -108,7 +108,7 @@ function customPersonasError(raw) {
     if (!prompt) return `角色“${name}”需要写人设`;
     if (/[\x00-\x09\x0b-\x1f\x7f]/.test(prompt)) return "角色人设不能包含控制字符";
     if ([...prompt].length > 300) return "角色人设最多 300 个字符";
-    if (containsDangerousGcodeOrGrblJs(prompt)) return "角色人设不能包含 G-code 或控制器 $n= 指令";
+    if (containsDangerousGcodeOrGrblJs(prompt)) return "角色人设不能包含 G 码 或控制器 $n= 指令";
   }
   return "";
 }
@@ -148,7 +148,7 @@ export function parseAsrCorrectionLine(rawLine) {
     return { error: `安全保护词“${wrong}”不允许被同音纠错改写` };
   }
   if (containsDangerousGcodeOrGrblJs(right)) {
-    return { error: "同音纠错目标词不能包含 G-code 或控制器 $n= 指令" };
+    return { error: "同音纠错目标词不能包含 G 码 或控制器 $n= 指令" };
   }
   return { wrong, right, formatted: `${wrong}=${right}` };
 }
@@ -160,7 +160,7 @@ export function parseTtsReadingLine(rawLine) {
   const trimmed = line.trim();
   if (!trimmed) return { empty: true };
   const match = trimmed.match(/^(.*?)(?:=|->|→|＝)(.*)$/);
-  if (!match) return { error: "每条读音纠正请按“原文=读法”填写（如 G-code=G 代码）" };
+  if (!match) return { error: "每条读音纠正请按“原文=读法”填写（如 AI=诶爱）" };
   const text = match[1].trim();
   const reading = match[2].trim();
   if (!text || !reading) return { error: "读音纠正的原文与读法都不能为空" };
@@ -202,7 +202,7 @@ export function experienceSettingsError(form) {
   const prompt = String(form.persona_prompt || "").replace(/\r\n?/g, "\n");
   if (/[\x00-\x09\x0b-\x1f\x7f]/.test(prompt)) return "补充说明不能包含控制字符";
   if ([...prompt.trim()].length > 300) return "补充说明最多 300 个字符";
-  if (containsDangerousGcodeOrGrblJs(prompt)) return "补充说明不能包含 G-code 或控制器 $n= 指令";
+  if (containsDangerousGcodeOrGrblJs(prompt)) return "补充说明不能包含 G 码 或控制器 $n= 指令";
   const corrLines = String(form.custom_asr_corrections || "").split(/\r?\n/);
   const seenWrong = new Map();
   for (const line of corrLines) {

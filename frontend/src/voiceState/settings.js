@@ -108,7 +108,7 @@ export function groupedTools(tools, { hideDesktop = false, hideBuiltinOnly = fal
 /** 工具调用统计的简短文字。 */
 export function toolStatText(tool) {
   const calls = Number(tool?.calls || 0);
-  if (!calls) return "本次运行未调用";
+  if (!calls) return "";
   const parts = [`调用 ${calls} 次`];
   if (tool.failures) parts.push(`失败 ${tool.failures}`);
   if (tool.denied) parts.push(`拒绝 ${tool.denied}`);

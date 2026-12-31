@@ -49,7 +49,7 @@ export function UsbStepWrite({ usb, serviceStatus }) {
 
   return (
     <>
-      <Group label="第 3 步 · 填密码并写入小智">
+      <Group>
         <Row
           title={draft.newSsid.trim() ? `Wi-Fi：${draft.newSsid}` : "不新增 Wi-Fi"}
           subtitle={draft.newSsid.trim() ? "密码只写进小智，不会落盘保存" : "仅更新已保存 Wi-Fi 顺序或本机语音地址"}
@@ -248,7 +248,7 @@ export function UsbStepWrite({ usb, serviceStatus }) {
               disabled={Boolean(busy) || !inspectData || !recognizedXiaozhi || usb.laserBusy}
               onClick={requestWrite}
             >
-              {busy === "write" ? "正在写入板子 Flash…" : "连接 / 写入板子"}
+              {busy === "write" ? "正在写入板子 Flash…" : "写入板子"}
             </Button>
           </div>
         </>
@@ -261,7 +261,7 @@ export function UsbStepWrite({ usb, serviceStatus }) {
 export function UsbStepDone({ usb }) {
   const { noticeText, checkinView, startingService, startBuiltinService, retryCheckin, resetBoardDraft, setStep } = usb;
   return (
-    <Group label="第 4 步 · 等待小智重启报到">
+    <Group>
       <CardBlock className="m-usb-block">
         {noticeText && (
           <Warn tone="info" role="status" title="配置已写入">

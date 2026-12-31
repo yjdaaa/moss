@@ -41,6 +41,8 @@
   - **实机验收清单**（`shared/ai/components/HardwareAcceptanceCard.jsx`，`#ai-hardware-acceptance`，r109 二期，纯逻辑在 `shared/ai/aiCenterState.js`，单元测试 `tests/aiCenterRecords.test.mjs`）：
     - 在页面中以单行可点 `Row` 展示剩余待核对数量（`#ai-hw-progress-pill`），点开 `Sheet` 按风险从低到高列出 6 项真机待验条目，勾选状态保存在 `localStorage` 的 `moss_ai_hardware_acceptance_v1` 仅作本机备忘；
     - 支持可选现场说明 `#ai-hw-note`、一键复制仅未勾选项（`#ai-hw-copy-pending`）或全部项（`#ai-hw-copy-all`）的脱敏验收引导提示语（`buildHardwareAcceptancePrompt` 复用 `stripSecretsAndPaths` 并补充 MAC、串口、非回环 IPv4/IPv6 与其余路径脱敏，声明每次运动/出光/计费前须征得当次同意）及「重置勾选」`#ai-hw-reset`，绝不向设备发送指令。
+- 实机验收清单用当前页面名称，只保留一个关闭按钮。联调状态由开关和下方入口信息显示，尚未回放的回归集用中性色提示。空跑与摄像头授权条件不变。
 - **「AI 任务记录」子页**：挂载只读卡片 `shared/ai/components/AiTaskRecordsCard.jsx`（`#ai-task-records`，纯逻辑在 `shared/ai/aiCenterState.js`）：
   - 每次进入子页或页面重新可见（`useVoiceSurfaceVisible()`）时拉取 `POST /api/workflow {action:"recent"}`（经 `isAiOrigin` 过滤出 AI 来源任务），桌面会话下（`hasDesktopSession()`）同时拉取 `GET /v1/approvals?status=all`（最多最近 50 条）；非桌面端跳过审批接口并说明“审批记录仅在电脑端桌面窗口可见”。
+  - 类型 `tab` 与来源 `source` 用 `replaceState` 写入当前网址，默认值省略，刷新后按当前权限恢复。列表显示可读原因，记录编号、含实体标识的摘要与错误码在详情中核对。
   - 类型切换使用 `Segmented`（`#ai-records-tab-all` / `#ai-records-tab-workflows` / `#ai-records-tab-approvals`），按来源筛选使用 `Button` + `Picker`（`#ai-records-source`），刷新使用 `Button`（`#ai-records-refresh`）；没有记录时使用统一 `Empty` 空状态且不显示“0 条”；**严格只读**，不在此提供批准、拒绝或发送按钮。

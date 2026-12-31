@@ -4,6 +4,8 @@
 
 ## 9. 设备里的小智页面 `/device/voice`
 
+- 首次读取小智状态失败时显示原因与「重试」。已有数据时保留上次结果并标明刷新失败。总览先展示「这台小智」再展示「说话」，设备数为零时不显示数量，读不到打断设置时只显示「未知」。
+- 官方模式只在接入点清单展示主地址，点「更换主接入点」再填新地址。工具调用次数为零时省略统计。常连端口只在开启或有未保存修改时显示。外部工具和本机代理首次展开已启用项，之后沿用用户的折叠选择。
 - 页面 `pages/VoicePage.jsx`；纯逻辑在 `voiceState.js`（2026-11-15 起只做汇总导出，实现按领域拆在 `voiceState/*.js`，导出名不变；单元测试 `tests/voiceState.test.mjs`）；命令封装在 `voiceApi.js`；
   - 整页浏览器测试分为 `tests/voice-center.browser.mjs`（链路、模型、方案）与 `tests/voice-center-devices.browser.mjs`（权限、诊断、设备与布局）。两组各自使用独立上下文（Vite 回环 + 有状态假 Tauri 桥：切换运行方式确认、顶栏各状态各标签单行、分组只提交本组字段、未保存标记跨标签保留、先测试后保存、窄屏无横向溢出；`--baseline` 重新生成 `tests/visual-baseline/voice-*.png`）。
 - **仅桌面端开放**。有 Tauri `invoke`、有效桌面会话且不处于手机远程模式时，从「设备 → 小智」进入。旧地址 `/voice` 转到 `/device/voice`，不支持的客户端回到首页。
@@ -12,7 +14,8 @@
 - 链路单选（2026-11-17 起只有官方小智 / MOSS 内置服务两项，自建服务端链路及其服务端卡、自建服务端程序 / 自建接入点设置组、外部模型向导 `ExternalModelGroup`、服务端日志、Python 自动探测一并删除）：先取 `voice_mode_changes` 的改动项显示确认框，确认后才切换。
 - [小智页面与回归核对表](../../integration/voice-pages.md)列出分层入口。运行方式切换前列出变化并确认，严格模式开关也要确认。官方链路不挂载内置服务的私密页面。旧入口由 `voiceRoutes.js` 映射到相应子页和锚点。
 - 「小智硬件」先选择设备，唤醒词、画风和固件推送逐台确认。常连模式改动需重启内置服务和小智。
-  - USB 配网在独立页面进行，写入和等待报到期间不能离开。
+  - USB 配网在独立页面进行。步骤条标明当前步骤，换步清除上一步成功提示。「写入板子」仍须在页内二次确认，写入和等待报到期间不能离开。
+  - 唤醒词的灵敏度在「自己写一个与灵敏度」里。先选画风再选试看场景。固件记录按设备名展示，设备标识、完整 SHA-256 在详情中。
   - 2026-12-27 起 `XiaozhiUsbProvisionCard.jsx` 拆为一步一屏的 4 步向导（`useUsbProvision.js` + `UsbStepBoard.jsx` / `UsbStepWifi.jsx` / `UsbStepWrite.jsx`，统一使用 `ui/` 控件与 `m-usb-*` 样式，仅保留四步胶囊导航并按当前步展示单句说明）：第 1 步插线读板 → 第 2 步选 Wi-Fi（含本机当前 / 附近扫描 / 已存列表）→ 第 3 步填密码与写入（含默认折叠的「高级选项」OTA / 功率 / 休眠及卡片内联确认条 `#xiaozhi-usb-confirm-box`，修改任意字段自动撤回待确认，全程无模态弹窗）→ 第 4 步等待小智重启报到；
   - n103 起 SSID 输入框下有“用本机当前 Wi-Fi” `#xiaozhi-wifi-use-current` 与“扫描附近” `#xiaozhi-wifi-scan` 两个按钮，分别发 `voice_usb_provision` 的 `wifi_current` / `wifi_scan`，不占配网锁、与读板子 / 写入互不阻塞；填入或选中网络只改 SSID，名字变了就清空已填密码，结果与权限提示显示在 `#xiaozhi-wifi-notice`；
   - 读不到是因为没给定位权限或电脑 Wi-Fi 开关关着时（`hostWifiProblem`），macOS / Windows 弹出应用内选择框（`showChoice`，2026-11-22 用户要求，是 USB 配网卡片“全程无弹窗”的唯一例外，写入确认仍走内联确认条）：“去系统设置打开”发 `open_wifi_settings` 跳定位权限页或 Wi-Fi 设置页，“手动输入”关闭并聚焦 SSID 输入框；之后提示行一直带“去系统设置打开” `#xiaozhi-wifi-open-settings` 与“重新检查” `#xiaozhi-wifi-recheck`，用户改主意随时能去开；
@@ -84,8 +87,8 @@
   - 浏览器测试 `tests/lan-discovery.browser.mjs`，单元测试 `tests/controllerDiscovery.test.mjs`。
 - 对话体验整理（n73，2026-11-08；2026-11-26 n132 按能力精确显隐；2026-11-29 n162 / 2026-11-30 n178 等待提示三档下拉热切换）：
   - （n213
-  - ⑤ 起首屏只剩 `#voice-persona-style` 与 `#voice-barge-in`［开启后才显示 `#voice-barge-in-ms`］，其余全部收进默认收起的「更多设置」`#voice-experience-more`［`AdvancedFold`，保存出错时自动展开］；
-  - 下文各控件的 id 与行为不变，只是在折叠里）`ExperienceGroup` 的控件有（`#voice-persona-style`、自建角色、`#voice-persona-prompt`、`#voice-wait-cue`（「等待提示」三选一下拉框：`轻提示音（默认）` `tone` / `说一句“我想想”` `voice`［后端从预合成 `THINKING_WAIT_CUE` 多说法组随机挑一句且同会话连续不重复，n186］/ `不提示` `off`，下方附 `#voice-wait-cue-hint` 小字“说完约 3 秒还没开口时提示一次”，键 `wait_cue_style`［兼容旧 `wait_cue=false` → `off`］，选择后立即调用 `voice_local_save({wait_cue_style})` 热生效、无需重启服务，折叠摘要同步展示 `等待提示：轻提示音 / 等待提示：我想想 / 等待提示关`）、`#voice-persona-risk-notes`、`#voice-barge-in`，开启插话后才显示 `#voice-barge-in-ms`）；
+  - ⑤ 起首屏只剩 `#voice-persona-style` 与 「说话时可以打断它」开关 `#voice-barge-in-mode`（开为 `auto`，关为 `off`）［开启后才显示 `#voice-barge-in-ms`］，其余全部收进默认收起的「更多设置」`#voice-experience-more`［`AdvancedFold`，保存出错时自动展开］；
+  - 下文各控件的 id 与行为不变，只是在折叠里）`ExperienceGroup` 的控件有（`#voice-persona-style`、自建角色、`#voice-persona-prompt`、`#voice-wait-cue`（「等待提示」三选一下拉框：`轻提示音（默认）` `tone` / `说一句“我想想”` `voice`［后端从预合成 `THINKING_WAIT_CUE` 多说法组随机挑一句且同会话连续不重复，n186］/ `不提示` `off`，下方附 `#voice-wait-cue-hint` 小字“说完约 3 秒还没开口时提示一次”，键 `wait_cue_style`［兼容旧 `wait_cue=false` → `off`］，选择后立即调用 `voice_local_save({wait_cue_style})` 热生效、无需重启服务，折叠摘要同步展示 `等待提示：轻提示音 / 等待提示：我想想 / 等待提示关`）、`#voice-persona-risk-notes`、「说话时可以打断它」开关 `#voice-barge-in-mode`（开为 `auto`，关为 `off`），开启插话后才显示 `#voice-barge-in-ms`）；
   - 「更多设置」里嵌套默认收起的 `#voice-experience-accuracy`（`#voice-asr-corrections`、`#voice-tts-readings`（n164 念错的词改读法，只改念法、字幕不变）、`#voice-hotwords` 仅在 `isAsrHotwordsSupported` 为真时出现——本地 SenseVoice / FireRedASR2 / Paraformer 流式及云端 SenseVoice / TeleSpeech 均直接隐藏热词框与对话记录划词栏的 `#voice-debug-add-hotword`）。
   - Jev 粗筛在 Jev 卡片里选一家供应商或本地模型就开启，已开启时出现 `#voice-builtin-jev-filter-off`「关闭粗筛」；卡片里只有 `#voice-builtin-jev-feedback-enabled`「加工反馈判断」一个开关（会外发内容、可能计费）。
   - 表单里「等待提示」选了就生效，其余点「保存对话体验设置」，旁有 `#voice-experience-save-hint` 说明。删去只读的画风行。

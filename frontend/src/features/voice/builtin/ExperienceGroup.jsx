@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { ChevronRight } from "lucide-react";
-import { Button, Check, Field, Warn } from "../../../ui/index.js";
+import { Button, Check, Field, Row, Switch, Warn } from "../../../ui/index.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
 import { SaveBar, VoiceGroup } from "../../../ui/VoiceLayout.jsx";
 import { AdvancedFold } from "./AdvancedFold.jsx";
@@ -31,7 +31,7 @@ function CustomPersonaEditor({ value, onChange, onRemove }) {
   return (
     <div className="m-vb-stack" id="voice-custom-personas">
       <span className="m-vb-field-label">
-        自建角色（可选，最多 {MAX_CUSTOM_PERSONAS} 个；名字最多 12 字，人设最多 300 字；不能写 G-code）
+        自建角色（可选，最多 {MAX_CUSTOM_PERSONAS} 个；名字最多 12 字，人设最多 300 字；不能写 G 码）
       </span>
       {roles.map((role, index) => (
         <div className="m-vb-persona-row" key={role.id}>
@@ -146,16 +146,10 @@ export function ExperienceGroup({ builtin }) {
         </div>
 
         <div className="m-vb-field-group">
-          <label htmlFor="voice-barge-in-mode" className="m-vb-field-label">自然插话</label>
-          <select
-            className="m-vb-select"
-            value={form.barge_in_mode === "off" ? "off" : "auto"}
-            onChange={(e) => update("barge_in_mode", e.target.value)}
-            id="voice-barge-in-mode"
-          >
-            <option value="auto">自动（跟随实时模式）</option>
-            <option value="off">关闭</option>
-          </select>
+          <Row title="说话时可以打断它" trailing={
+            <Switch id="voice-barge-in-mode" label="说话时可以打断它" checked={form.barge_in_mode !== "off"}
+              onChange={(on) => update("barge_in_mode", on ? "auto" : "off")} />
+          } />
           <small className="m-vb-muted" id="voice-barge-in-hint">
             实时拾音模式下自动开启；如回声消除不佳会自打断，可改为关闭
           </small>
@@ -244,7 +238,7 @@ export function ExperienceGroup({ builtin }) {
               rows={3}
               label="念错的词改读法（每行一条“原文=读法”，最多 64 条）"
               hint="只改小智念出来的读法，屏幕字幕和对话记录仍显示原文；“急停”不能改。"
-              placeholder={"例如：\nG-code=G 代码\nMOSS=摩斯"}
+              placeholder={"例如：\nAI=诶爱\nMOSS=摩斯"}
               value={form.custom_tts_readings || ""}
               onChange={(val) => update("custom_tts_readings", val)}
             />

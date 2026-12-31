@@ -277,22 +277,8 @@
   color: var(--m-ink);
 }
 
-.m-bench-dry-run-prompt .m-check-native {
-  pointer-events: none;
-}
 
-.m-bench-laser-feed {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--m-fs-13);
-  color: var(--m-ink-2);
-}
 
-.m-bench-laser-feed .m-field {
-  width: 96px;
-}
 
 html.is-phone .m-chat-select {
   min-height: 44px;
