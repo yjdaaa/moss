@@ -102,6 +102,10 @@ export function AppShell() {
     legacyRedirectRef.current?.(params);
   }, []);
 
+  const connTargetKeyRef = useRef("");
+  const sys = useSystemInfo({ targetKeyRef: connTargetKeyRef });
+  const { connectionStatus, setConnectionStatus, connectionStatusRef, dryRunStatus, mcpStatus, voiceStatus } = sys;
+
   const {
     path: currentPath,
     route: resolvedRoute,
@@ -113,14 +117,12 @@ export function AppShell() {
   } = useAppRouter({
     voiceEnabled,
     cameraEnabled,
+    voiceMode: voiceStatus?.mode || "",
     mainRef,
     onLegacyRedirect: handleLegacyRedirect,
   });
   navigateRef.current = navigateTo;
 
-  const connTargetKeyRef = useRef("");
-  const sys = useSystemInfo({ targetKeyRef: connTargetKeyRef });
-  const { connectionStatus, setConnectionStatus, connectionStatusRef, dryRunStatus, mcpStatus, voiceStatus } = sys;
   const activeJobsState = useActiveJobs({ activeJobCount: sys.hints.activeJobCount });
   const activeJobs = activeJobsState.jobs;
   activeJobsRef.current = activeJobs;

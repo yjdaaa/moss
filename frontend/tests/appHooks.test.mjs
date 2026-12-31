@@ -8,7 +8,7 @@ import { createHookHost, flushTick, withMockBrowser } from "./_hookHost.mjs";
 // ============================================================================
 
 test("routes.js：resolveRoute 覆盖新地址表、全部旧地址跳转、权限回退与 parentOf", async () => {
-  const { TABS, resolveRoute, parentOf, canonicalRoutePath, routeLabel } = await ssrLoadModule("/src/app/routes.js");
+  const { TABS, resolveRoute, parentOf, voiceParentOf, canonicalRoutePath, routeLabel } = await ssrLoadModule("/src/app/routes.js");
 
   assert.deepEqual(
     TABS.map((t) => [t.id, t.path]),
@@ -50,6 +50,14 @@ test("routes.js：resolveRoute 覆盖新地址表、全部旧地址跳转、权�
     params: { view: "fix" },
   });
   assert.equal(canonicalRoutePath("/material-lab?mat=%E6%A4%B4%E6%9C%A8", desktop), "/material-lab?mat=%E6%A4%B4%E6%9C%A8");
+  assert.equal(canonicalRoutePath("/material-lab?mat=%E6%A4%B4%E6%9C%A8&thick=3", desktop), "/material-lab?mat=%E6%A4%B4%E6%9C%A8&thick=3");
+  assert.equal(canonicalRoutePath("/material-lab?thick=3", desktop), "/material-lab?thick=3");
+  assert.equal(canonicalRoutePath("/material-lab?view=fix&mat=%E6%A4%B4%E6%9C%A8&thick=3", desktop), "/material-lab?view=fix&mat=%E6%A4%B4%E6%9C%A8");
+  assert.deepEqual(resolveRoute("/material-lab?mat=%E6%A4%B4%E6%9C%A8&thick=3", desktop), {
+    tab: "materials",
+    page: "material-lab-detail",
+    params: { mat: "椴木", thick: "3" },
+  });
   assert.equal(canonicalRoutePath("/material-lab?view=fix", desktop), "/material-lab?view=fix");
   assert.equal(parentOf("/material-lab?mat=%E6%A4%B4%E6%9C%A8"), "/material-lab");
   assert.equal(parentOf("/material-lab?view=fix"), "/material-lab");
@@ -150,7 +158,22 @@ test("routes.js：resolveRoute 覆盖新地址表、全部旧地址跳转、权�
   assert.equal(parentOf("device-camera"), "/device");
   assert.equal(parentOf("device-voice-model"), "/device/voice");
   assert.equal(parentOf("/device/voice/model/asr"), "/device/voice/model");
+  assert.equal(parentOf("/device/voice/model/asr", { voiceMode: "builtin" }), "/device/voice/model");
+  assert.equal(parentOf("/device/voice/model/more", { voiceMode: "official" }), "/device/voice");
+  assert.equal(parentOf("/device/voice/model/asr", { voiceMode: "official" }), "/device/voice");
+  assert.equal(parentOf("/device/voice/model", { voiceMode: "official" }), "/device/voice");
   assert.equal(parentOf("/device/voice/model"), "/device/voice");
+  assert.equal(parentOf("/device/voice/who"), "/device/voice/priv");
+  assert.equal(parentOf("device-voice-who"), "/device/voice/priv");
+  assert.equal(routeLabel(parentOf("/device/voice/who")), "记忆和隐私");
+  for (const sub of ["music", "docs", "web", "home"]) {
+    assert.equal(parentOf(`/device/voice/${sub}`), "/device/voice/more", `/device/voice/${sub} 返回 more`);
+    assert.equal(parentOf(`device-voice-${sub}`), "/device/voice/more");
+    assert.equal(routeLabel(parentOf(`/device/voice/${sub}`)), "音乐、资料、联网、家居");
+  }
+  assert.equal(parentOf("/device/voice/home/connect"), "/device/voice/home");
+  assert.equal(parentOf("/device/voice/priv/memory"), "/device/voice/priv");
+  assert.equal(voiceParentOf("/device/voice/model/more", { voiceMode: "official" }), "/device/voice");
   assert.equal(parentOf("/device/voice"), "/device");
   assert.equal(parentOf("/device"), null);
   assert.equal(parentOf("settings-phone"), "/settings");
@@ -293,6 +316,132 @@ test("useAppRouter：导航、popstate 补序号、滚动恢复、__mossHandleBa
       host.unmount();
     }
   });
+
+  // 语音子页按 voiceMode 与真实层级返回，切材料不带旧材料的 thick
+  await withMockBrowser({ pathname: "/device/voice/model/more" }, async () => {
+    const mainRef = { current: { scrollTop: 0, focus() {} } };
+    const host = createHookHost(({ voiceMode }) =>
+      useAppRouter({
+        voiceEnabled: true,
+        cameraEnabled: true,
+        voiceMode,
+        mainRef,
+        preloadFn: () => Promise.resolve(),
+        closeTopLayerFn: () => "none",
+      }),
+    );
+    try {
+      host.render({ voiceMode: "official" });
+      assert.equal(host.current().parentPath, "/device/voice", "官方模式模型子页返回小智");
+      host.render({ voiceMode: "builtin" });
+      assert.equal(host.current().parentPath, "/device/voice/model", "内置模式模型子页返回用什么模型");
+
+      host.current().navigate("/device/voice/who");
+      await flushTick(10);
+      assert.equal(host.current().parentPath, "/device/voice/priv");
+      host.current().goUp();
+      await flushTick(10);
+      assert.equal(host.current().path, "/device/voice/priv");
+
+      host.current().navigate("/device/voice/home");
+      await flushTick(10);
+      assert.equal(host.current().parentPath, "/device/voice/more");
+      host.current().goUp();
+      await flushTick(10);
+      assert.equal(host.current().path, "/device/voice/more");
+
+      // 带 thick 打开椴木，切到胡桃木时不得带上旧 thick
+      host.current().navigate("/material-lab?mat=%E6%A4%B4%E6%9C%A8&thick=5");
+      await flushTick(10);
+      assert.equal(host.current().path, "/material-lab?mat=%E6%A4%B4%E6%9C%A8&thick=5");
+      host.current().navigate("/material-lab?mat=%E8%83%A1%E6%A1%83%E6%9C%A8");
+      await flushTick(10);
+      assert.equal(host.current().path, "/material-lab?mat=%E8%83%A1%E6%A1%83%E6%9C%A8");
+    } finally {
+      host.unmount();
+    }
+  });
+});
+
+test("SplitTabView 材料右栏：加载中显示 Spinner，读取失败显示「暂时读不到材料库」与重试忙碌态", async () => {
+  const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { SplitTabView } = await ssrLoadModule("/src/app/SplitTabView.jsx");
+
+  const baseProps = {
+    tab: "materials",
+    currentPath: "/material-lab",
+    resolvedRoute: { tab: "materials", page: "material-lab", params: {} },
+    phone: false,
+    voiceEnabled: true,
+    cameraEnabled: true,
+    sys: {},
+    connectionStatus: {},
+    setConnectionStatus: () => {},
+    dryRunStatus: null,
+    mcpStatus: {},
+    voiceStatus: {},
+    activeJobs: [],
+    airAlerts: [],
+    hasInflightJob: false,
+    homeData: {},
+    engrave: {},
+    laserProbe: {},
+    run: {},
+    approvalCount: 0,
+    materialsMachine: { machineName: "", profiles: {} },
+    shellTestBurn: {},
+    navigateTo: () => {},
+    replacePath: () => {},
+    goUp: () => {},
+    openMake: () => {},
+    openTestBurn: () => {},
+    handleUseMaterial: () => {},
+    openConnectionModal: () => {},
+    onOpenAuth: () => {},
+  };
+
+  const loadingHtml = renderToStaticMarkup(
+    React.createElement(SplitTabView, {
+      ...baseProps,
+      materialsLibrary: {
+        materials: {},
+        filteredMaterials: [],
+        ready: false,
+        loaded: false,
+        error: "",
+        retrying: false,
+        readOnly: false,
+        searchQuery: "",
+        setSearchQuery: () => {},
+        retry: () => {},
+      },
+    }),
+  );
+  assert.match(loadingHtml, /m-spinner/, "材料右栏加载中应渲染 Spinner 而非空态");
+  assert.match(loadingHtml, /正在读取材料库…/);
+
+  const errorHtml = renderToStaticMarkup(
+    React.createElement(SplitTabView, {
+      ...baseProps,
+      materialsLibrary: {
+        materials: {},
+        filteredMaterials: [],
+        ready: false,
+        loaded: false,
+        error: "材料库读取失败：HTTP 503",
+        retrying: true,
+        readOnly: false,
+        searchQuery: "",
+        setSearchQuery: () => {},
+        retry: () => {},
+      },
+    }),
+  );
+  assert.match(errorHtml, /暂时读不到材料库/);
+  assert.match(errorHtml, /材料库读取失败：HTTP 503/);
+  assert.match(errorHtml, /重试/);
+  assert.match(errorHtml, /aria-busy="true"/, "重试中按钮显示忙碌态");
 });
 
 // ============================================================================
