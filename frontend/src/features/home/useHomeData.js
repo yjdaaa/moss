@@ -153,29 +153,35 @@ export function useHomeData({
     });
   }, []);
 
-  // 1. 确认手动关气泵（经确认弹窗 + 后端 /api/jobs/acknowledge-stop）
+  // 1. 确认手动关气泵（经确认弹窗 + 后端 /api/jobs/acknowledge-stop，返回结果供红条保留/报错）
   const acknowledgeAirOff = useCallback(async (alert) => {
-    if (!alert?.jobId) return;
+    if (!alert?.jobId) return { ok: false, error: "缺少任务编号" };
     const ok = await showConfirm("请确认已经在机器旁手动关掉了气泵。", {
       title: "确认已关闭气泵？",
       tone: "warning",
       confirmText: "我已关闭气泵",
       cancelText: "取消",
     });
-    if (!ok) return;
+    if (!ok) return { ok: false, cancelled: true };
     setBusyAction("air-off");
     try {
-      await activeJobsRef.current?.acknowledgeAirOff?.(alert);
+      const res = await activeJobsRef.current?.acknowledgeAirOff?.(alert);
+      return res || { ok: false, error: "确认失败，请重试" };
     } finally {
       setBusyAction("");
     }
   }, []);
 
-  // 2. 急停 / 停机未确认 → 确认停稳（经确认弹窗 + 后端 /api/jobs/acknowledge-stop）
+  // 2. 急停 / 停机未确认 → 确认停稳（同机若有气泵未关提醒一并在确认框写明；返回结果供红条保留/报错）
   const acknowledgeHalt = useCallback(async (job) => {
-    if (!job?.jobId) return;
+    if (!job?.jobId) return { ok: false, error: "缺少任务编号" };
+    const sameAir = (activeJobsRef.current?.airAlerts || []).some(
+      (item) => item.jobId === job.jobId || (job.target && item.target && item.target === job.target),
+    );
     const ok = await showConfirm(
-      "请确认已经在机器旁检查过：激光已熄灭、激光头已完全停稳，再移除停机提醒。",
+      sameAir
+        ? "请确认已经在机器旁检查过：激光已熄灭、激光头已完全停稳，且气泵已手动关闭，再移除停机提醒。"
+        : "请确认已经在机器旁检查过：激光已熄灭、激光头已完全停稳，再移除停机提醒。",
       {
         title: "确认设备已停稳？",
         tone: "warning",
@@ -183,11 +189,12 @@ export function useHomeData({
         cancelText: "取消",
       },
     );
-    if (!ok) return;
+    if (!ok) return { ok: false, cancelled: true };
     setBusyAction("halt");
     try {
-      await activeJobsRef.current?.acknowledgeStop?.(job);
-      void loadRecent({ silent: true });
+      const res = await activeJobsRef.current?.acknowledgeStop?.(job);
+      if (res?.ok) void loadRecent({ silent: true });
+      return res || { ok: false, error: "确认失败，请重试" };
     } finally {
       setBusyAction("");
     }
@@ -219,32 +226,31 @@ export function useHomeData({
   }
 
   const unlockAlarm = useCallback(async () => {
-    await headRunnerRef.current({ kind: "unlock" }, unlockGuardRef.current);
+    const res = await headRunnerRef.current({ kind: "unlock" }, unlockGuardRef.current);
+    if (!res || res.status === "cancelled") return { ok: false, cancelled: true };
+    if (res.status === "ok" || res.status === "approval_required") return { ok: true };
+    return { ok: false, error: res.message || "解除报警没有完成，请重试" };
   }, []);
 
   const banners = useMemo(
     () =>
       resolveHomeBanners({
-        airAlerts: activeJobsState?.airAlerts || [],
         activeJobs: activeJobsState?.jobs || [],
         connectionStatus,
         recentWorks,
         latestDraft,
         dryRunEnabled: Boolean(dryRunStatus?.enabled),
-        estopCount,
         justCompletedId,
         dismissedStoppedIds: dismissedStopped,
         dismissedDoneIds: dismissedDone,
         dismissedDraftIds: dismissedDraft,
       }),
     [
-      activeJobsState?.airAlerts,
       activeJobsState?.jobs,
       connectionStatus,
       recentWorks,
       latestDraft,
       dryRunStatus?.enabled,
-      estopCount,
       justCompletedId,
       dismissedStopped,
       dismissedDone,
@@ -260,6 +266,8 @@ export function useHomeData({
     banners,
     busyAction,
     dryRunEnabled: Boolean(dryRunStatus?.enabled),
+    estopCount,
+    dismissedStopped,
     unlockDisabled: currentUnlockGuard.disabled,
     unlockDisabledReason: currentUnlockGuard.reason || "",
     reload: loadRecent,

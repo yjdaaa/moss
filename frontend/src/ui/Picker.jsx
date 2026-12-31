@@ -188,6 +188,7 @@ export function Picker({
     const onOutsideMouseDown = (event) => {
       if (!popRef.current || popRef.current.contains(event.target)) return;
       if (event.target === veilRef.current) return;
+      if (event.target?.closest?.("#emergency-alert-bar")) return;
       onCloseRef.current?.("outside");
     };
 

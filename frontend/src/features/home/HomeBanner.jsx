@@ -1,12 +1,9 @@
 import React, { useState } from "react";
 import {
-  AlertTriangle,
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  OctagonAlert,
   Wifi,
-  Wind,
   X,
 } from "lucide-react";
 import { postJson } from "../../api/client.js";
@@ -178,101 +175,13 @@ function BannerItem({
   moreControl = null,
   busyAction,
   hasRunningJob,
-  unlockDisabled,
-  unlockDisabledReason,
   onOpenConnection,
-  onAckAirOff,
-  onAckHalt,
-  onUnlockAlarm,
   onResumeWork,
   onOpenMake,
   onDismissStopped,
   onDismissDone,
 }) {
   if (!banner) return null;
-
-  if (banner.kind === "air-off") {
-    return (
-      <div className="m-banner m-banner-bad" role="alert" data-testid="home-banner" data-banner-kind="air-off">
-        <Tile tone="red" size="lg" icon={<Wind />} />
-        <div className="m-banner-body">
-          <div className="m-banner-head">
-            <b className="m-banner-title">{banner.title}</b>
-            {moreControl}
-          </div>
-          <small className="m-banner-sub">{banner.detail}</small>
-        </div>
-        <div className="m-banner-act">
-          {banner.canAcknowledge ? (
-            <Button
-              variant="danger"
-              busy={busyAction === "air-off"}
-              onClick={() => void onAckAirOff(banner.alert)}
-            >
-              我已关闭气泵
-            </Button>
-          ) : (
-            <span className="m-muted">请在电脑端确认</span>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  if (banner.kind === "halt") {
-    return (
-      <div className="m-banner m-banner-bad" role="alert" data-testid="home-banner" data-banner-kind="halt">
-        <Tile tone="red" size="lg" icon={<OctagonAlert />} />
-        <div className="m-banner-body">
-          <div className="m-banner-head">
-            <b className="m-banner-title">{banner.title}</b>
-            {moreControl}
-          </div>
-          <small className="m-banner-sub">{banner.detail}</small>
-        </div>
-        <div className="m-banner-act">
-          {banner.canAcknowledge ? (
-            <Button
-              variant="pri"
-              busy={busyAction === "halt"}
-              onClick={() => void onAckHalt(banner.job)}
-            >
-              已经停稳
-            </Button>
-          ) : (
-            <span className="m-muted">请在电脑端确认停稳</span>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  if (banner.kind === "alarm") {
-    return (
-      <div className="m-banner m-banner-bad" role="alert" data-testid="home-banner" data-banner-kind="alarm">
-        <Tile tone="red" size="lg" icon={<AlertTriangle />} />
-        <div className="m-banner-body">
-          <div className="m-banner-head">
-            <b className="m-banner-title">{banner.title}</b>
-            {moreControl}
-          </div>
-          <small className="m-banner-sub">
-            {unlockDisabled && unlockDisabledReason ? unlockDisabledReason : banner.detail}
-          </small>
-        </div>
-        <div className="m-banner-act">
-          <Button
-            variant="pri"
-            disabled={unlockDisabled}
-            busy={busyAction === "unlock"}
-            onClick={() => void onUnlockAlarm()}
-          >
-            解除报警
-          </Button>
-        </div>
-      </div>
-    );
-  }
 
   if (banner.kind === "stopped") {
     const work = banner.work;
@@ -386,12 +295,7 @@ export function HomeBanner({
   banners,
   busyAction,
   hasRunningJob,
-  unlockDisabled,
-  unlockDisabledReason,
   onOpenConnection,
-  onAckAirOff,
-  onAckHalt,
-  onUnlockAlarm,
   onResumeWork,
   onOpenMake,
   onDismissStopped,
@@ -404,12 +308,7 @@ export function HomeBanner({
   const sharedProps = {
     busyAction,
     hasRunningJob,
-    unlockDisabled,
-    unlockDisabledReason,
     onOpenConnection,
-    onAckAirOff,
-    onAckHalt,
-    onUnlockAlarm,
     onResumeWork,
     onOpenMake,
     onDismissStopped,

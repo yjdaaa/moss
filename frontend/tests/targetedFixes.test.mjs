@@ -458,11 +458,13 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
   });
   assert.equal(readonlyViews[0].canAcknowledgeStop, false);
 
-  // 行为校验 + 结构不变量：ApprovalCenter 展示 Agent 预览；useActiveJobs.acknowledgeStop 真实走 /api/jobs/acknowledge-stop 并移除未知卡片
+  // 行为校验 + 结构不变量：ApprovalCenter 展示 Agent 预览；确认停稳已统一迁至顶部红条（EmergencyAlertBar），useActiveJobs.acknowledgeStop 真实走 /api/jobs/acknowledge-stop 并移除未知卡片
   const approvalSource = readFileSync(path.join(srcRoot, "app/ApprovalCenter.jsx"), "utf8");
   assert.match(approvalSource, /approval-agent-preview/);
+  const emergencySource = readFileSync(path.join(srcRoot, "shared/alerts/emergencyAlerts.js"), "utf8");
+  assert.match(emergencySource, /已经停稳/);
   const dockSource = readFileSync(path.join(srcRoot, "app/JobProgressDock.jsx"), "utf8");
-  assert.match(dockSource, /已确认停稳/);
+  assert.doesNotMatch(dockSource, /已确认停稳/);
   {
     const [{ useActiveJobs }, { createHookHost, flushTick, withMockBrowser }] = await Promise.all([
       ssrServer.ssrLoadModule("/src/jobs/useActiveJobs.js"),

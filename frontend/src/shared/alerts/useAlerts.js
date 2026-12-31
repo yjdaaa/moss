@@ -32,7 +32,7 @@ import {
   voiceRunFromSystemInfo,
   windowInFront,
 } from "./alertsState.js";
-import { jobsView, manualAirOffAlertsView } from "../job/jobProgressState.js";
+import { jobsView } from "../job/jobProgressState.js";
 import { DRAW_LAST_PREVIEW_KEY } from "../lib/storageKeys.js";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../voice/voiceApi.js";
 
@@ -101,7 +101,6 @@ export function useAlerts({
   voiceEnabled = false,
   approvalSig = null,
   jobViews = [],
-  manualAirOff = null,
   systemVoice = null,
   systemLowDisk = null,
   onNavigate = null,
@@ -219,7 +218,6 @@ export function useAlerts({
         if (aliveRef.current && jobs?.ok && jobs?.data?.success && Array.isArray(jobs.data.result?.jobs)) {
           process({
             jobs: alertJobsFromViews(jobsView(jobs.data.result), { drawWorkflowId: readDrawPreviewWorkflowId() }),
-            manualAirOff: manualAirOffAlertsView(jobs.data.result),
           });
         }
       }
@@ -346,12 +344,6 @@ export function useAlerts({
   useEffect(() => {
     process({ jobs: alertJobsFromViews(jobViews, { drawWorkflowId: readDrawPreviewWorkflowId() }) });
   }, [jobViews, process]);
-
-  useEffect(() => {
-    if (Array.isArray(manualAirOff)) {
-      process({ manualAirOff });
-    }
-  }, [manualAirOff, process]);
 
   useEffect(() => {
     if (!voiceEnabled) return;

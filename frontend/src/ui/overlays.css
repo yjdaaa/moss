@@ -4,17 +4,31 @@
    ============================================================ */
 
 /* ---------- 遮罩与弹层层级 ---------- */
+/* 用上下弹性占位替代不对称顶部 padding：居中确认框在不碰红条时 0px 位移，仅高弹层遇红条才自顶收缩 */
 .m-scrim {
   position: fixed;
   inset: 0;
   z-index: var(--m-z-sheet);
-  display: grid;
-  place-items: center;
-  padding: max(20px, var(--estop-safe-top, 20px)) 20px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0 20px;
   background: var(--m-scrim);
   backdrop-filter: blur(3px);
   -webkit-backdrop-filter: blur(3px);
   animation: mFadeIn var(--m-dur-mid) ease-out;
+}
+
+.m-scrim::before {
+  content: "";
+  flex: 1 1 0;
+  min-height: max(20px, var(--estop-safe-top, 20px));
+}
+
+.m-scrim::after {
+  content: "";
+  flex: 1 1 0;
+  min-height: 20px;
 }
 
 .m-scrim[hidden] {
@@ -26,8 +40,14 @@
 }
 
 html.is-phone .m-scrim {
-  place-items: end stretch;
+  justify-content: flex-end;
+  align-items: stretch;
   padding: max(12px, var(--estop-safe-top, 12px)) 0 0;
+}
+
+html.is-phone .m-scrim::before,
+html.is-phone .m-scrim::after {
+  display: none;
 }
 
 /* ---------- 面板 Sheet ---------- */
@@ -80,10 +100,30 @@ html:not(.is-phone) .m-scrim:has(.m-sheet-make) {
   padding: max(74px, var(--estop-safe-top, 74px)) 36px 22px;
 }
 
+html:not(.is-phone) .m-scrim:has(.m-sheet-make)::before,
+html:not(.is-phone) .m-scrim:has(.m-sheet-make)::after {
+  display: none;
+}
+
 html:not(.is-phone) .m-sheet-make {
   width: 100%;
   height: calc(100dvh - max(74px, var(--estop-safe-top, 74px)) - 22px);
   max-height: calc(100dvh - max(74px, var(--estop-safe-top, 74px)) - 22px);
+}
+
+/* 审批卡与 AI 预览窗底栏含“同意 / 确认开刻”等高危按钮：底部距视口底固定，红条出现或消失只自顶收缩，底栏按钮 0px 位移 */
+html:not(.is-phone) .m-scrim:has(.m-request) {
+  justify-content: flex-end;
+  padding: max(74px, var(--estop-safe-top, 74px)) 20px clamp(20px, 8dvh, 72px);
+}
+
+html:not(.is-phone) .m-scrim:has(.m-request)::before,
+html:not(.is-phone) .m-scrim:has(.m-request)::after {
+  display: none;
+}
+
+html:not(.is-phone) .m-request {
+  max-height: calc(100dvh - max(74px, var(--estop-safe-top, 74px)) - clamp(20px, 8dvh, 72px));
 }
 
 .m-sb {

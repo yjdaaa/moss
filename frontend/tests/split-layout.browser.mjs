@@ -264,9 +264,12 @@ try {
       const laserNav = page.getByTestId("device-entry-laser");
       await laserNav.waitFor();
       assert.equal(await laserNav.evaluate((el) => el.classList.contains("is-bad")), true, "异常态左栏雕刻机圆图标必须为红");
-      await assertInFirstFold(page, page.getByTestId("device-alert-air"), "气泵未关红卡");
-      await assertInFirstFold(page, page.getByTestId("device-alert-halt"), "待确认停稳红卡");
-      await assertInFirstFold(page, page.getByTestId("device-alert-alarm"), "报警红卡");
+      const emergencyBar = page.locator("#emergency-alert-bar");
+      await assertInFirstFold(page, emergencyBar, "顶部唯一紧急红条");
+      assert.match(await emergencyBar.innerText(), /停机结果未确认|已经按了急停/);
+      await page.getByTestId("emergency-more-toggle").filter({ hasText: "还有 2 条" }).waitFor();
+      assert.equal(await page.locator('[data-testid="device-alert-air"], [data-testid="device-alert-halt"], [data-testid="device-alert-alarm"]').count(), 0, "设备页不再重复渲染旧三类红卡");
+      assert.equal(await page.locator("#job-progress-dock").count(), 0, "仅停稳/气泵/报警态不自动弹开任务面板遮住设备页");
       // 只给 wpos 无 mpos，位置图绝不画十字落点
       assert.equal(await page.getByTestId("laser-bed-map").getAttribute("data-bed-has-marker"), "false", "只有 wpos 不得画落点");
       assert.equal(await page.getByTestId("laser-bed-marker").count(), 0);

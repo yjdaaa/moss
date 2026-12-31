@@ -73,3 +73,21 @@ export function isTopmostModalBackdrop(backdropEl, doc = globalThis.document, wi
   if (!topmost) return win?.getComputedStyle?.(backdropEl)?.display !== "none";
   return topmost === backdropEl;
 }
+
+/**
+ * 读取全站唯一紧急提醒红条内当前真正可见且可聚焦的控件（排除桌面端 display:none 的折叠开关），
+ * 供 AppDialog 与 useModalFocusTrap 共用，确保任何弹窗打开时 Tab 都能直达红条按钮。
+ */
+export function getVisibleEmergencyBarFocusables(selector, doc = globalThis.document, win = globalThis.window) {
+  const bar = doc?.getElementById?.("emergency-alert-bar");
+  if (!bar || typeof bar.querySelectorAll !== "function") return [];
+  const view = doc?.defaultView || win;
+  return Array.from(bar.querySelectorAll(selector)).filter((el) => {
+    if (typeof el.getClientRects === "function" && el.getClientRects().length === 0) return false;
+    if (typeof view?.getComputedStyle === "function") {
+      const style = view.getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden") return false;
+    }
+    return true;
+  });
+}

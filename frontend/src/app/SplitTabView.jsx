@@ -58,7 +58,6 @@ export function SplitTabView({
   activeJobs,
   airAlerts,
   hasInflightJob,
-  homeData,
   engrave,
   laserProbe,
   run,
@@ -141,7 +140,6 @@ export function SplitTabView({
           activeJobs={activeJobs}
           airAlerts={airAlerts}
           hasInflightJob={hasInflightJob}
-          homeData={homeData}
           onOpenConnection={openConnectionModal}
           mcpStatus={mcpStatus}
           voiceStatus={voiceStatus}

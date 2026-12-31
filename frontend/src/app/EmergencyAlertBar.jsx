@@ -1,0 +1,361 @@
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { AlertTriangle, ChevronDown, ChevronUp, OctagonAlert, Wind } from "lucide-react";
+import { Button } from "../ui/index.js";
+import { EMERGENCY_KINDS } from "../shared/alerts/emergencyAlerts.js";
+import "./emergencyAlertBar.css";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+/** 换条后同位置主按钮的防误点保护时长（毫秒），避免连点误确认顶上来的下一条。 */
+export const EMERGENCY_SWAP_GUARD_MS = 650;
+
+const KIND_ICON = {
+  [EMERGENCY_KINDS.HALT]: OctagonAlert,
+  [EMERGENCY_KINDS.AIR_OFF]: Wind,
+  [EMERGENCY_KINDS.ALARM]: AlertTriangle,
+};
+
+function renderItemAction({
+  item,
+  isPrimary,
+  busyId,
+  swapGuarded,
+  unlockDisabled,
+  unlockDisabledReason,
+  onAction,
+}) {
+  const isAlarm = item.kind === EMERGENCY_KINDS.ALARM;
+  const isBusy = busyId === item.id;
+  const anyBusy = Boolean(busyId);
+  if (!isAlarm && !item.canConfirm) {
+    return (
+      <span className="m-emg-readonly" data-testid={isPrimary ? "emergency-primary-readonly" : undefined}>
+        {item.readonlyHint || "请在电脑端确认"}
+      </span>
+    );
+  }
+  const disabled = anyBusy || swapGuarded || (isAlarm && Boolean(unlockDisabled));
+  return (
+    <Button
+      size="sm"
+      variant="danger"
+      busy={isBusy}
+      disabled={disabled}
+      title={isAlarm && unlockDisabled && unlockDisabledReason ? unlockDisabledReason : undefined}
+      data-testid={isPrimary ? "emergency-primary-action" : "emergency-item-action"}
+      data-alert-id={item.id}
+      data-swap-guard={swapGuarded ? "true" : undefined}
+      onClick={() => {
+        if (disabled) return;
+        onAction?.(item);
+      }}
+    >
+      {item.actionLabel}
+    </Button>
+  );
+}
+
+/**
+ * 全站唯一顶部紧急提醒红条（Portal 挂载于 body，位于常规弹层与遮罩之上、顶栏急停与补位急停之下）：
+ * - 不提供关闭叉号、按 Esc 绝不消失；
+ * - 出现/消失不抢输入焦点；处理完一条后焦点击留红条且触发 650ms 防连点保护，避免误触顶上来的下一条；
+ * - 读屏 live 区域仅在最急条 id 变化时更新一次，计数变化不反复播报；
+ * - 实时量测收起态条高写入 `--m-emergency-bar-h` 并通知 DialogEstop 更新 `--estop-safe-top`。
+ */
+export function EmergencyAlertBar({
+  items = [],
+  busyId = "",
+  errorsById = {},
+  unlockDisabled = false,
+  unlockDisabledReason = "",
+  onAction = null,
+}) {
+  const list = Array.isArray(items) ? items : [];
+  const primary = list[0] || null;
+  const restCount = Math.max(0, list.length - 1);
+
+  const [expanded, setExpanded] = useState(false);
+  const [detailExpanded, setDetailExpanded] = useState(false);
+  const [swapGuarded, setSwapGuarded] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
+
+  const barRef = useRef(null);
+  const headRef = useRef(null);
+  const prevTopIdRef = useRef("");
+  const prevCountRef = useRef(0);
+  const swapTimerRef = useRef(0);
+
+  // 多条收归 0/1 条时收起展开列表
+  useEffect(() => {
+    if (restCount === 0 && expanded) setExpanded(false);
+  }, [restCount, expanded]);
+
+  // 确认弹窗 / 提交进行中时收起展开列表，避免展开抽屉压住居中确认弹窗
+  useEffect(() => {
+    if (busyId && expanded) setExpanded(false);
+  }, [busyId, expanded]);
+
+  // 1. 读屏播报：仅在最急一条变化时播报一次；计数增减不反复播报
+  // 2. 换条防连点保护与焦点保底：处理完一条顶上另一条时短时锁定同位置按钮，且焦点不丢回 body
+  const primaryId = primary?.id || "";
+  const primaryTitle = primary?.title || "";
+  const primaryMachine = primary?.machineLabel || "";
+  const primaryDetail = primary?.detail || "";
+
+  useEffect(() => {
+    const prevId = prevTopIdRef.current;
+    const prevCount = prevCountRef.current;
+    prevTopIdRef.current = primaryId;
+    prevCountRef.current = list.length;
+
+    if (!primaryId) {
+      setAnnouncement("");
+      setSwapGuarded(false);
+      setDetailExpanded(false);
+      if (swapTimerRef.current) {
+        window.clearTimeout(swapTimerRef.current);
+        swapTimerRef.current = 0;
+      }
+      return undefined;
+    }
+
+    if (prevId !== primaryId) {
+      const spoken = `${primaryTitle}${primaryMachine ? `，${primaryMachine}` : ""}。${primaryDetail}`;
+      setAnnouncement(spoken);
+      setDetailExpanded(false);
+    }
+
+    // 之前已有条目且最急条更换（或条目减少）→ 启用防连点保护，并防止已卸载按钮导致焦点掉回 body
+    if (prevId && (prevId !== primaryId || list.length < prevCount)) {
+      if (swapTimerRef.current) window.clearTimeout(swapTimerRef.current);
+      setSwapGuarded(true);
+      swapTimerRef.current = window.setTimeout(() => {
+        swapTimerRef.current = 0;
+        setSwapGuarded(false);
+      }, EMERGENCY_SWAP_GUARD_MS);
+
+      if (
+        typeof document !== "undefined"
+        && (document.activeElement === document.body || !document.activeElement)
+      ) {
+        barRef.current?.focus?.();
+      }
+    }
+    return undefined;
+  }, [primaryId, primaryTitle, primaryMachine, primaryDetail, list.length]);
+
+  useEffect(() => () => {
+    if (swapTimerRef.current) {
+      window.clearTimeout(swapTimerRef.current);
+      swapTimerRef.current = 0;
+    }
+  }, []);
+
+  // 实时量测红条主条高度写入 `--m-emergency-bar-h`，并通知 DialogEstop 同步 `--estop-safe-top`
+  useIsomorphicLayoutEffect(() => {
+    if (typeof document === "undefined" || typeof window === "undefined") return undefined;
+    const root = document.documentElement;
+    const publish = (px) => {
+      const val = px > 0 ? `${Math.ceil(px)}px` : "0px";
+      if (root.style.getPropertyValue("--m-emergency-bar-h") !== val) {
+        root.style.setProperty("--m-emergency-bar-h", val);
+      }
+      window.dispatchEvent(new Event("moss:emergency-bar-layout"));
+    };
+    if (!primary) {
+      publish(0);
+      return undefined;
+    }
+    const measure = () => {
+      const el = headRef.current;
+      if (!el) return;
+      const h = el.getBoundingClientRect().height;
+      publish(h > 0 ? h + 10 : 0);
+    };
+    measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (ro && headRef.current) ro.observe(headRef.current);
+    window.addEventListener("resize", measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [Boolean(primary), primaryId, detailExpanded, Boolean(primary && errorsById?.[primary.id])]);
+
+  useEffect(() => () => {
+    if (typeof document !== "undefined") {
+      document.documentElement.style.setProperty("--m-emergency-bar-h", "0px");
+      window.dispatchEvent(new Event("moss:emergency-bar-layout"));
+    }
+  }, []);
+
+  const PrimaryIcon = primary ? (KIND_ICON[primary.kind] || AlertTriangle) : null;
+  const primaryError = primary ? errorsById?.[primary.id] || "" : "";
+  const primaryDetailText =
+    primary?.kind === EMERGENCY_KINDS.ALARM && unlockDisabled && unlockDisabledReason
+      ? unlockDisabledReason
+      : primary?.detail || "";
+
+  const handleAction = (item) => {
+    if (expanded) setExpanded(false);
+    onAction?.(item);
+  };
+
+  const node = (
+    <>
+      {/* 读屏播报容器常驻挂载，仅在最急条 id 变更时更新文字一次，计数变化不反复播报 */}
+      <div
+        className="m-sr-only"
+        role="alert"
+        aria-live="assertive"
+        aria-atomic="true"
+        data-testid="emergency-alert-live"
+      >
+        {announcement}
+      </div>
+
+      {primary ? (
+        <aside
+          ref={barRef}
+          id="emergency-alert-bar"
+          className="m-ui m-emg-wrap"
+          role="region"
+          aria-label="紧急安全提醒"
+          tabIndex={-1}
+          data-testid="emergency-alert-bar"
+          data-emergency-kind={primary.kind}
+          data-emergency-count={list.length}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && expanded) {
+              e.preventDefault();
+              e.stopPropagation();
+              setExpanded(false);
+            }
+          }}
+        >
+          <div ref={headRef} id="emergency-alert-bar-head" className="m-emg-bar">
+            <div className="m-emg-main">
+              <span className="m-emg-ic" aria-hidden="true">
+                <PrimaryIcon size={20} />
+              </span>
+              <div className="m-emg-body">
+                <div className="m-emg-head-line">
+                  <b className="m-emg-title">{primary.title}</b>
+                  {primary.machineLabel ? (
+                    <span className="m-emg-machine">{primary.machineLabel}</span>
+                  ) : null}
+                </div>
+                <p className={`m-emg-detail${detailExpanded ? " is-expanded" : ""}`}>
+                  {primaryDetailText}
+                </p>
+                <button
+                  type="button"
+                  className="m-emg-detail-more"
+                  aria-expanded={detailExpanded}
+                  onClick={() => setDetailExpanded((v) => !v)}
+                >
+                  {detailExpanded ? "收起说明" : "看完整说明"}
+                </button>
+                {primaryError ? (
+                  <div className="m-emg-error" role="status" data-testid="emergency-alert-error">
+                    {primaryError}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+            <div className="m-emg-acts">
+              {restCount > 0 ? (
+                <Button
+                  size="sm"
+                  variant="sec"
+                  className="m-emg-more-btn"
+                  aria-expanded={expanded}
+                  aria-controls="emergency-alert-list"
+                  data-testid="emergency-more-toggle"
+                  onClick={() => setExpanded((v) => !v)}
+                >
+                  <span>还有 {restCount} 条</span>
+                  {expanded ? <ChevronUp size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
+                </Button>
+              ) : null}
+              {renderItemAction({
+                item: primary,
+                isPrimary: true,
+                busyId,
+                swapGuarded,
+                unlockDisabled,
+                unlockDisabledReason,
+                onAction: handleAction,
+              })}
+            </div>
+          </div>
+
+          {expanded && restCount > 0 ? (
+            <div
+              id="emergency-alert-list"
+              className="m-emg-list"
+              role="list"
+              aria-label="其余紧急提醒"
+              data-testid="emergency-alert-list"
+            >
+              {list.slice(1).map((item) => {
+                const Icon = KIND_ICON[item.kind] || AlertTriangle;
+                const itemErr = errorsById?.[item.id] || "";
+                const itemDetail =
+                  item.kind === EMERGENCY_KINDS.ALARM && unlockDisabled && unlockDisabledReason
+                    ? unlockDisabledReason
+                    : item.detail;
+                return (
+                  <div
+                    key={item.id}
+                    className="m-emg-item"
+                    role="listitem"
+                    data-testid="emergency-alert-item"
+                    data-emergency-kind={item.kind}
+                    data-alert-id={item.id}
+                  >
+                    <div className="m-emg-main">
+                      <span className="m-emg-ic" aria-hidden="true">
+                        <Icon size={18} />
+                      </span>
+                      <div className="m-emg-body">
+                        <div className="m-emg-head-line">
+                          <b className="m-emg-title">{item.title}</b>
+                          {item.machineLabel ? (
+                            <span className="m-emg-machine">{item.machineLabel}</span>
+                          ) : null}
+                        </div>
+                        <p className="m-emg-detail is-expanded">{itemDetail}</p>
+                        {itemErr ? (
+                          <div className="m-emg-error" role="status" data-testid="emergency-alert-error">
+                            {itemErr}
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className="m-emg-acts">
+                      {renderItemAction({
+                        item,
+                        isPrimary: false,
+                        busyId,
+                        swapGuarded,
+                        unlockDisabled,
+                        unlockDisabledReason,
+                        onAction: handleAction,
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </aside>
+      ) : null}
+    </>
+  );
+
+  return typeof document !== "undefined" && document.body
+    ? createPortal(node, document.body)
+    : node;
+}

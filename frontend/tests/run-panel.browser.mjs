@@ -124,10 +124,13 @@ async function runScene(env, opts, label) {
     st.jobs = [{ ...job, state: "unknown" }];
     st.recent = [st.workflow("wf-a", { status: "cancelled", send_result: { can_resume: false, error: "急停" } })];
     await wake(page);
-    await page.locator("#job-progress-ack-0").waitFor();
+    // 任务面板保留“进度未知”与该机器急停，不重复红条确认按钮与警告文案
+    await panel.getByText("进度未知").waitFor();
+    assert.equal(await page.locator("#job-progress-ack-0").count(), 0);
+    assert.ok(await page.locator("#job-progress-estop-0").isEnabled());
     assert.doesNotMatch(await panel.innerText(), /接着刻|刻好了|已停止/);
     await page.locator("#job-progress-minimize").click();
-    const halt = page.locator('[data-banner-kind="halt"]');
+    const halt = page.locator("#emergency-alert-bar");
     await halt.getByText("已经按了急停").waitFor();
     assert.match(await halt.innerText(), /停稳/);
     assert.equal(await page.getByText("接着刻").count(), 0);
@@ -163,7 +166,11 @@ async function askScene(env, opts, label) {
     if (label === "desktop-light") {
       st.approvals = [request("b")];
       await wake(page);
-      await panel.getByText("请确认开刻 b").waitFor({ timeout: 15000 });
+      await page.waitForFunction(
+        () => document.getElementById("approval-card")?.textContent?.includes("请确认开刻 b"),
+        null,
+        { timeout: 15000 },
+      );
       assert.ok(!await check.isChecked());
       assert.ok(await approve.isDisabled());
       await check.check();
@@ -211,9 +218,10 @@ async function bannerScene(env, opts, label) {
     st.recent = [];
     st.live = { state: "Alarm", raw: "<Alarm>", non_idle: true, target_key: "network:" + job.target };
     await open("/");
-    const alarm = page.locator('[data-banner-kind="alarm"]');
+    const alarm = page.locator("#emergency-alert-bar");
     await alarm.getByText("雕刻机报警了").waitFor();
     assert.ok(await alarm.getByText("解除报警").isVisible());
+    assert.equal(await page.locator('[data-banner-kind="alarm"]').count(), 0);
     assert.equal(await page.locator("#job-progress-dock").count(), 0);
     await checkLayout(page, alarm, "alarm-" + label);
     assert.deepEqual(st.errors, []);

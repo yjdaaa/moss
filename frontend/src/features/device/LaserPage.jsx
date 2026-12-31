@@ -9,7 +9,6 @@ import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
 import { isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import { Button, Disclosure, Group, LinkButton, Row, Sheet, SplitPaneHeader, Tile } from "../../ui/index.js";
 import {
-  LaserAlerts,
   LaserConnectionCard,
   connectionChannelText,
   useLaserDisconnect,
@@ -64,7 +63,7 @@ export function LaserPage({
     if (initialPanel) onReplace("/device/laser");
   };
   const phone = usePhoneLayout();
-  const { activeJobs, airAlerts, connectionStatus, setConnectionStatus, hasInflightJob, homeData, onOpenConnection } = connection;
+  const { activeJobs, connectionStatus, setConnectionStatus, hasInflightJob, onOpenConnection } = connection;
   const { disconnecting, handleDisconnect } = useLaserDisconnect({ hasInflightJob, setConnectionStatus });
   const { draft, preview, send, framing, connectionForm } = engrave;
   const { workflow } = preview;
@@ -139,8 +138,6 @@ export function LaserPage({
                 )
               }
             />
-
-            <LaserAlerts {...{ connectionStatus, activeJobs, airAlerts, homeData }} />
 
             {!current && drawTargetReady(connectionForm) ? (
               <Group>

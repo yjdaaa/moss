@@ -478,6 +478,7 @@ html[data-theme="dark"].is-phone .m-raised {
   --m-z-dialog: 150;
   --m-z-nav-estop: 200;
   --m-z-pop: 9999;
+  --m-z-emergency: 10050;
   --m-z-estop: 2147483000;
 }
 

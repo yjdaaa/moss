@@ -260,36 +260,62 @@ export function useActiveJobs({
   }, []);
 
   const acknowledgeStop = useCallback(async (view) => {
-    if (!view?.jobId) return;
+    if (!view?.jobId) return { ok: false, error: "缺少任务编号" };
     setBusy(true);
     setNote("");
-    const res = await depsRef.current.postJsonFn("/api/jobs/acknowledge-stop", acknowledgeStopPayload(view));
-    setBusy(false);
-    if (res?.ok && res?.data?.success) {
-      setJobs((prev) => prev.filter((item) => item.jobId !== view.jobId));
-      setAirAlerts((prev) =>
-        prev.filter((item) => item.jobId !== view.jobId && (!view.target || item.target !== view.target)),
-      );
-      setNote("已确认设备停稳并移除未知状态卡片");
-    } else {
-      setNote(`确认失败：${res?.data?.result || "请重试"}`);
+    try {
+      const res = await depsRef.current.postJsonFn("/api/jobs/acknowledge-stop", acknowledgeStopPayload(view));
+      if (res?.ok && res?.data?.success) {
+        setJobs((prev) => prev.filter((item) => item.jobId !== view.jobId));
+        if (res?.data?.result?.air_off_acknowledged !== false) {
+          setAirAlerts((prev) =>
+            prev.filter((item) => item.jobId !== view.jobId && (!view.target || item.target !== view.target)),
+          );
+        } else {
+          setAirAlerts((prev) => prev.filter((item) => item.jobId !== view.jobId));
+        }
+        setNote("已确认设备停稳并移除未知状态卡片");
+        return { ok: true };
+      }
+      const err = res?.timedOut
+        ? "确认超时，请重试"
+        : (typeof res?.data?.result === "string" && res.data.result) || "确认失败，请重试";
+      setNote(`确认失败：${err}`);
+      return { ok: false, error: err };
+    } catch (e) {
+      const err = e?.message || "连接异常，请重试";
+      setNote(`确认失败：${err}`);
+      return { ok: false, error: err };
+    } finally {
+      setBusy(false);
     }
   }, []);
 
   const acknowledgeAirOff = useCallback(async (alert) => {
-    if (!alert?.jobId) return;
+    if (!alert?.jobId) return { ok: false, error: "缺少任务编号" };
     setBusy(true);
     setNote("");
-    const res = await depsRef.current.postJsonFn("/api/jobs/acknowledge-stop", acknowledgeAirOffPayload(alert));
-    setBusy(false);
-    if (res?.ok && res?.data?.success) {
-      setAirAlerts((prev) =>
-        prev.filter((item) => item.jobId !== alert.jobId && (!alert.target || item.target !== alert.target)),
-      );
-      setJobs((prev) => prev.filter((item) => !(item.stateUnknown && item.jobId === alert.jobId)));
-      setNote("已确认手动关闭气泵");
-    } else {
-      setNote(`确认失败：${res?.data?.result || "请重试"}`);
+    try {
+      const res = await depsRef.current.postJsonFn("/api/jobs/acknowledge-stop", acknowledgeAirOffPayload(alert));
+      if (res?.ok && res?.data?.success) {
+        setAirAlerts((prev) =>
+          prev.filter((item) => item.jobId !== alert.jobId && (!alert.target || item.target !== alert.target)),
+        );
+        setJobs((prev) => prev.filter((item) => !(item.stateUnknown && item.jobId === alert.jobId)));
+        setNote("已确认手动关闭气泵");
+        return { ok: true };
+      }
+      const err = res?.timedOut
+        ? "确认超时，请重试"
+        : (typeof res?.data?.result === "string" && res.data.result) || "确认失败，请重试";
+      setNote(`确认失败：${err}`);
+      return { ok: false, error: err };
+    } catch (e) {
+      const err = e?.message || "连接异常，请重试";
+      setNote(`确认失败：${err}`);
+      return { ok: false, error: err };
+    } finally {
+      setBusy(false);
     }
   }, []);
 

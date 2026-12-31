@@ -1,0 +1,223 @@
+/* 全站唯一顶部紧急提醒红条（严格遵守 --m-* 令牌，不遮顶栏急停与导航，浮于弹层遮罩之上） */
+.m-emg-wrap {
+  position: fixed;
+  top: var(--m-nav-estop-safe-top, 58px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--m-z-emergency);
+  width: min(1160px, calc(100vw - 32px));
+  max-width: calc(100vw - 16px);
+  outline: none;
+}
+
+.m-emg-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--m-sp-3);
+  padding: 12px 16px;
+  border-radius: var(--m-r-card);
+  background: var(--m-bad-bg);
+  color: var(--m-red-ink);
+  border: 1px solid var(--m-bad-line);
+  box-shadow: var(--m-pop-sh);
+}
+
+.m-emg-main {
+  display: flex;
+  align-items: center;
+  gap: var(--m-sp-3);
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.m-emg-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--m-red-ink);
+}
+
+.m-emg-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.m-emg-head-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.m-emg-title {
+  font-size: var(--m-fs-15);
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--m-red-ink);
+}
+
+.m-emg-machine {
+  font-size: var(--m-fs-13);
+  font-weight: 600;
+  color: var(--m-ink);
+}
+
+.m-emg-detail {
+  margin: 2px 0 0;
+  font-size: var(--m-fs-13);
+  line-height: 1.45;
+  color: var(--m-ink-2);
+}
+
+.m-emg-detail-more {
+  display: none;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--m-red-ink);
+  font-size: var(--m-fs-12);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.m-emg-error {
+  margin-top: 4px;
+  font-size: var(--m-fs-13);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--m-red-ink);
+}
+
+.m-emg-acts {
+  display: flex;
+  align-items: center;
+  gap: var(--m-sp-2);
+  flex: none;
+}
+
+.m-emg-readonly {
+  font-size: var(--m-fs-13);
+  font-weight: 600;
+  color: var(--m-red-ink);
+  white-space: nowrap;
+}
+
+.m-emg-more-btn {
+  background: var(--m-surface);
+  color: var(--m-ink);
+}
+
+.m-emg-list {
+  margin-top: 6px;
+  max-height: min(46dvh, 340px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--m-r-card);
+  background: var(--m-surface);
+  border: 1px solid var(--m-bad-line);
+  box-shadow: var(--m-pop-sh);
+}
+
+.m-emg-item {
+  display: flex;
+  align-items: center;
+  gap: var(--m-sp-3);
+  padding: 12px 16px;
+  background: var(--m-bad-bg);
+}
+
+.m-emg-item + .m-emg-item {
+  border-top: 1px solid var(--m-bad-line);
+}
+
+/* 文档流占位块：推开普通页面与非紧急提示条，不推开固定画板底栏或居中确认框 */
+.m-emergency-spacer {
+  flex: none;
+  pointer-events: none;
+}
+
+/* 手机与触屏平板：热区 ≥ 44px、不溢出、紧凑显示并可展开看全 */
+html:is(.is-phone, .is-tablet) .m-emg-wrap {
+  width: calc(100vw - 16px);
+}
+
+html:is(.is-phone, .is-tablet) .m-emg-acts .m-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 14px;
+}
+
+html.is-handset .m-emg-bar,
+html.is-handset .m-emg-item {
+  flex-direction: column;
+  align-items: stretch;
+  padding: 10px 12px;
+  gap: 8px;
+}
+
+html.is-handset .m-emg-main {
+  align-items: flex-start;
+  gap: 8px;
+}
+
+html.is-handset .m-emg-ic {
+  margin-top: 2px;
+}
+
+html.is-handset .m-emg-detail:not(.is-expanded) {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+html.is-handset .m-emg-detail-more {
+  display: inline-flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 8px 0 0;
+  margin: -4px 0;
+}
+
+html.is-handset .m-emg-acts {
+  width: 100%;
+  justify-content: flex-end;
+}
+
+html.is-handset .m-emg-acts .m-btn {
+  flex: 1 1 auto;
+}
+
+/* 手机横屏：压缩成单行，避免占满低矮屏幕 */
+html.is-phone-landscape .m-emg-bar {
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  padding: 6px 10px;
+  gap: 8px;
+}
+
+html.is-phone-landscape .m-emg-main {
+  align-items: center;
+}
+
+html.is-phone-landscape .m-emg-ic {
+  margin-top: 0;
+}
+
+html.is-phone-landscape .m-emg-detail,
+html.is-phone-landscape .m-emg-detail-more {
+  display: none;
+}
+
+html.is-phone-landscape .m-emg-acts {
+  width: auto;
+}
+
+html.is-phone-landscape .m-emg-acts .m-btn {
+  flex: none;
+}

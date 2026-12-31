@@ -337,23 +337,23 @@ try {
       await page.locator("#job-progress-minimize").click();
       await page.locator("#job-progress-dock").waitFor({ state: "detached" });
 
-      const halt = page.locator('[data-banner-kind="halt"]');
+      const halt = page.locator("#emergency-alert-bar");
       const runCard = page.getByTestId("home-run");
       await halt.waitFor();
       await runCard.waitFor();
       const [haltBox, cardBox] = await Promise.all([halt.boundingBox(), runCard.boundingBox()]);
-      assert.ok(haltBox.y + haltBox.height <= cardBox.y + 1, "待确认停稳红色提醒必须排在大卡片上面");
+      assert.ok(haltBox.y + haltBox.height <= cardBox.y + 1, "待确认停稳顶部红条必须排在大卡片上面");
+      assert.equal(await page.locator('[data-banner-kind="halt"]').count(), 0, "首页不再重复渲染 halt 横幅");
       assert.match(await runCard.innerText(), /工具箱铭牌.*62%/s, "只把正在运行的那台放进大卡片");
 
-      // 气泵未关提醒：优先级最高，排在大卡片上面，且首页大卡片隐藏“看画面”与面板一致
+      // 气泵未关提醒：收进全站唯一顶部红条且排在大卡片上面，不再压掉大卡片“看画面”
       st.airOff = [{ job_id: "job-air-1", target: "192.0.2.10:23", manual_air_off_hint: "请手动关闭气泵" }];
       st.jobs = [JOB_B];
       await wake(page);
-      const airBanner = page.locator('[data-banner-kind="air-off"]');
-      await airBanner.waitFor();
-      const [airBox, cardBox2] = await Promise.all([airBanner.boundingBox(), runCard.boundingBox()]);
-      assert.ok(airBox.y + airBox.height <= cardBox2.y + 1, "气泵未关红色提醒必须排在大卡片上面");
-      assert.equal(await runCard.getByTestId("home-run-camera").count(), 0, "mustShowAir 时大卡片不显示看画面");
+      await halt.filter({ hasText: "请手动关闭气泵" }).waitFor();
+      const [airBox, cardBox2] = await Promise.all([halt.boundingBox(), runCard.boundingBox()]);
+      assert.ok(airBox.y + airBox.height <= cardBox2.y + 1, "气泵未关顶部红条必须排在大卡片上面");
+      assert.equal(await page.locator('[data-banner-kind="air-off"]').count(), 0, "首页不再重复渲染 air-off 横幅");
       st.airOff = [];
 
       // 走边框：显示暂停与停止走边框，不显示记断点取消“停下来”与“微调”

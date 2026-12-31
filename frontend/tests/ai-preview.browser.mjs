@@ -111,6 +111,9 @@ try {
     }
     if (target.pathname === "/preview") return route.fulfill({ status: 200, contentType: "image/png", body: PNG });
     if (target.pathname === "/api/device/framing") return json(route, { laser_on: false });
+    if (target.pathname === "/v1/material-lab/bootstrap") {
+      return json(route, { materials: { power_scale: 1000, materials: { 椴木: { display_name: "椴木", thicknesses: { 3: {} } } } } });
+    }
     return json(route, { mcp: {}, approvals: [], jobs: [] });
   });
 

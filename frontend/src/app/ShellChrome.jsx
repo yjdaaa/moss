@@ -117,6 +117,7 @@ export function ShellTopBar({
   aiPreviewWaiting = 0,
   onOpenAiPreview = null,
   hasUpdate = false,
+  hasEmergency = false,
 }) {
   const headerRef = useRef(null);
   const statusRowRef = useRef(null);
@@ -184,7 +185,7 @@ export function ShellTopBar({
   const hardwareClick = run?.available ? run.open : onHardwareClick;
   const hardwareText = run?.available ? run.text : hardware.text;
   const hardwareTitle = run?.available ? "查看任务和设备连接" : hardware.title;
-  const dotTone = run?.stale || run?.mustShowAir ? "bad" : hardware.dotTone;
+  const dotTone = run?.stale || hasEmergency ? "bad" : hardware.dotTone;
   const dryRunText = formatDryRunBannerText(dryRunStatus);
   const searchShortcutLabel =
     typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "")

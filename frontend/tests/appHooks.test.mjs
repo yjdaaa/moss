@@ -812,7 +812,6 @@ test("useAlertNavigation：go、jumpToSlot 与 onAction 按目标导航且持续
     const navigated = [];
     const destinations = [];
     win.addEventListener(VOICE_GOTO_EVENT, ({ detail }) => destinations.push(voicePathFor(detail)));
-    const posted = [];
     let approvalsOpened = 0;
     let slotJump = null;
 
@@ -829,13 +828,8 @@ test("useAlertNavigation：go、jumpToSlot 与 onAction 按目标导航且持续
         approvalOpen: false,
         approvalSig: null,
         activeJobs: [],
-        manualAirOffAlerts: [],
         voiceStatus: null,
         lowDisk: null,
-        postJsonFn: async (url, body) => {
-          posted.push({ url, body });
-          return { ok: true, data: { success: true } };
-        },
       });
     });
 
@@ -850,10 +844,6 @@ test("useAlertNavigation：go、jumpToSlot 与 onAction 按目标导航且持续
       host.current().go({ kind: "voice", tab: "models", group: "local-models" });
       assert.equal(navigated.at(-1), "/device/voice/dl");
       assert.equal(destinations.at(-1).anchor, "voice-group-local-models");
-
-      host.current().go({ kind: "ack-air-off", jobIds: ["job-1", "  "] });
-      await flushTick(10);
-      assert.deepEqual(posted, [{ url: "/api/jobs/acknowledge-stop", body: { job_id: "job-1", confirmed: true } }]);
 
       host.current().jumpToSlot("draw_image");
       assert.equal(slotJump?.slotId, "draw_image");
