@@ -30,18 +30,28 @@ export function TwinMonitor({
   safetySwitchStatus,
   peripherals,
 }) {
+  const telemetryStateLabel = !channelSync.canSampleTelemetry
+    ? "所选通道未连接"
+    : effectiveTelemetry.online
+      ? effectiveTelemetry.stateLabel
+      : "尚未读取状态";
+  const telemetryPillTone = channelSync.canSampleTelemetry && effectiveTelemetry.online
+    ? mapPillTone(effectiveTelemetry.tone)
+    : "neutral";
+
   return (
     <section className="m-twin-card">
       <div className="m-twin-card-head">
         <h3>控制器状态</h3>
-        <span className="m-twin-telemetry-time m-mono">
-          {channelSync.canSampleTelemetry && lastTelemetryAt ? `采样于 ${lastTelemetryAt}` : "尚未采样"}
-        </span>
+        {channelSync.canSampleTelemetry && lastTelemetryAt ? (
+          <span className="m-twin-telemetry-time m-mono">采样于 {lastTelemetryAt}</span>
+        ) : null}
       </div>
 
       <div className="m-twin-card-body">
         <div className="m-twin-conn-summary" id="twin-conn-summary">
           <div className="m-twin-conn-info">
+            <span className="m-twin-source-tag">连接通道</span>
             <Dot tone={mapDotTone(connectionView.statusTone)} />
             <span className="m-twin-conn-mode">{connectionView.modeLabel}</span>
             <span className="m-twin-conn-sep" aria-hidden="true">·</span>
@@ -65,9 +75,10 @@ export function TwinMonitor({
         </div>
 
         <div className="m-twin-telemetry-head">
-          <Pill tone={channelSync.canSampleTelemetry ? mapPillTone(effectiveTelemetry.tone) : "neutral"}>
-            {channelSync.canSampleTelemetry ? effectiveTelemetry.stateLabel : "所选通道未连接"}
-          </Pill>
+          <div className="m-twin-telemetry-status">
+            <span className="m-twin-source-tag">实时报文</span>
+            <Pill tone={telemetryPillTone}>{telemetryStateLabel}</Pill>
+          </div>
           <div className="m-twin-chip-row">
             <button
               type="button"
@@ -156,7 +167,7 @@ export function TwinMonitor({
 
         {peripherals && (
           <div className="m-twin-safety-row" id="twin-machine-peripherals">
-            <span className="m-twin-field-label">固件外设与功率映射</span>
+            <span className="m-twin-field-label">气泵与功率映射</span>
             <div className="m-twin-pin-state">
               <span>
                 {peripherals.airAssistLabel ? `气泵：${peripherals.airAssistLabel}` : ""}

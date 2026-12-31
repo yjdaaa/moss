@@ -10,6 +10,7 @@ const VIEW_OPTIONS = [
 export function TwinControls({
   view,
   setView,
+  hideViewToggle = false,
   stageDisabled,
   liveActive,
   liveProgress,
@@ -23,16 +24,18 @@ export function TwinControls({
 }) {
   return (
     <div className="m-twin-controls" data-testid="twin-controls">
-      <Segmented
-        size="sm"
-        label="查看视角"
-        value={view}
-        onChange={setView}
-        disabled={stageDisabled}
-        options={VIEW_OPTIONS}
-        className="m-twin-view-seg"
-        data-testid="twin-view-segmented"
-      />
+      {!hideViewToggle ? (
+        <Segmented
+          size="sm"
+          label="查看视角"
+          value={view}
+          onChange={setView}
+          disabled={stageDisabled}
+          options={VIEW_OPTIONS}
+          className="m-twin-view-seg"
+          data-testid="twin-view-segmented"
+        />
+      ) : null}
 
       {liveActive ? (
         <div className="m-twin-live-status" role="status" data-testid="twin-live-status">

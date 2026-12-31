@@ -425,7 +425,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(twinHtml, /<details class="m-twin-fold" id="twin-scene-layout">/);
     assert.doesNotMatch(twinHtml, /id="twin-scene-layout"[^>]*open/);
     assert.match(twinHtml, /3D 摆位预览（仅影响仿真画面）/);
-    assert.match(twinHtml, /不改动实际 G-code 刀路/);
+    assert.match(twinHtml, /不改动实际 G 码/);
     assert.doesNotMatch(twinHtml, /翼宿 V1\.0 演示刀路|\$CD|LINE \d+/);
     assert.doesNotMatch(twinSrc, /\$CD/);
     assert.equal(

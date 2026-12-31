@@ -15,7 +15,6 @@ export function TwinSources({
   fetchRecentWorkflows,
   loadingWorkflow,
   handleLocalGcodeImport,
-  activeLayerStatus,
   toolpath,
   workspace,
   updateMaterialConfig,
@@ -38,7 +37,7 @@ export function TwinSources({
         <h3>雕刻路线</h3>
         <label className="m-btn m-btn-sec m-btn-sm m-twin-upload-btn">
           <Upload size={13} aria-hidden="true" />
-          <span>加载本地 .gcode / .nc 文件推演</span>
+          <span>导入本地 G 码文件</span>
           <input
             type="file"
             accept=".gcode,.nc,.txt"
@@ -71,7 +70,7 @@ export function TwinSources({
             aria-label="选择历史或当前工作流任务"
           >
             <option value="" disabled={isJobRunning}>
-              {recentWorkflows.length > 0 ? "内置演示刀路 (60×60mm)" : "暂无工作流记录 (使用演示刀路)"}
+              {recentWorkflows.length > 0 ? "内置演示刀路 (60×60mm)" : "还没有最近作品（使用演示刀路）"}
             </option>
             {recentWorkflows.map((wf) => (
               <option key={wf.workflow_id} value={wf.workflow_id}>
@@ -92,27 +91,16 @@ export function TwinSources({
           </button>
         </div>
 
-        {activeLayerStatus ? (
-          <div
-            className={`m-twin-layer-box${activeLayerStatus.isCut ? " is-cut" : ""}`}
-            id="twin-layer-status"
-            role="status"
-          >
-            <span className="m-twin-field-label">当前图层与气泵</span>
-            <b>{activeLayerStatus.progressText}</b>
-          </div>
-        ) : null}
-
         {/* 刀路量化指标网格（单层发丝分隔，不套多层卡片） */}
         <div className="m-twin-metrics">
           <div className="m-twin-metric-cell">
-            <span>G-code 几何包络</span>
+            <span>图案尺寸</span>
             <b className="m-mono">
               {toolpath.bounds.widthMm.toFixed(1)} × {toolpath.bounds.heightMm.toFixed(1)} mm
             </b>
           </div>
           <div className="m-twin-metric-cell">
-            <span>3D 材料外框尺寸</span>
+            <span>板材尺寸</span>
             <b className="m-mono">
               {workspace.material.widthMm.toFixed(1)} × {workspace.material.heightMm.toFixed(1)} mm
             </b>
@@ -122,7 +110,7 @@ export function TwinSources({
             <b className="m-mono">{toolpath.cutLengthMm.toFixed(1)} mm</b>
           </div>
           <div className="m-twin-metric-cell">
-            <span>G-code 推算总时长 (1:1)</span>
+            <span>预计用时</span>
             <b className="m-mono">{formatDurationSeconds(toolpath.estimatedSeconds)}</b>
             <small className="m-twin-metric-sub">
               雕刻 {(toolpath.cutSeconds || 0).toFixed(1)}s + 空移 {(toolpath.rapidSeconds || 0).toFixed(1)}s
@@ -130,7 +118,7 @@ export function TwinSources({
           </div>
         </div>
 
-        {/* 3D 场景摆位预览（默认收起，避免把遥测卡与行程安全卡挤出首屏，且标明不影响实际 G-code） */}
+        {/* 3D 场景摆位预览（默认收起，避免把遥测卡与行程安全卡挤出首屏，且标明不影响实际 G 码） */}
         <details className="m-twin-fold" id="twin-scene-layout">
           <summary className="m-twin-fold-summary">
             <span>3D 摆位预览（仅影响仿真画面）</span>
@@ -141,7 +129,7 @@ export function TwinSources({
 
           <div className="m-twin-fold-body">
             <p className="m-twin-note">
-              这里只调整本页 3D 画面里的材料尺寸与摆放位置，不改动实际 G-code 刀路；真机对刀请用工作台的「对刀起点」或「现场移头」。
+              这里只调整本页三维画面里的板材尺寸与摆放位置，不改动实际 G 码；真机对准请到「雕刻机 → 移动激光头」设置起点。
             </p>
 
             <div className="m-twin-chip-row">
@@ -149,7 +137,7 @@ export function TwinSources({
                 type="button"
                 className={`m-btn m-btn-sec m-btn-sm m-twin-preset-btn${workspace.material.autoSize ? " is-active" : ""}`}
                 onClick={() => updateMaterialConfig({ autoSize: true })}
-                title="让 3D 材料外框尺寸与 G-code 几何包络严格 1:1 一致"
+                title="让三维板材尺寸与图案尺寸严格 1:1 一致"
               >
                 <span>1:1 同步刀路尺寸</span>
               </button>
@@ -163,7 +151,7 @@ export function TwinSources({
                     heightMm: Math.min(workspace.yTravelMm, Number(((toolpath.bounds.heightMm || 60) + 10).toFixed(1))),
                   })
                 }
-                title="在 G-code 尺寸基础上外扩 10mm 作为板材外框"
+                title="在图案尺寸基础上外扩 10mm 作为板材外框"
               >
                 <span>外扩 +10mm</span>
               </button>

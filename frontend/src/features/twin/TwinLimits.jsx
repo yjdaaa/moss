@@ -143,7 +143,7 @@ export function TwinLimits({
         ) : hasToolpathGeometry(toolpath) ? (
           <div className="m-twin-alert is-ok">
             <CheckCircle2 size={15} aria-hidden="true" />
-            <span>刀路包络完全处于机台有效行程范围内</span>
+            <span>图案在可刻范围内</span>
           </div>
         ) : (
           <div className="m-twin-pin-state" id="twin-bounds-empty">
