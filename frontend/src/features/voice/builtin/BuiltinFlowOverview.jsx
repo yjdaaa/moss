@@ -1,18 +1,16 @@
 import React from "react";
 import {
-  Activity,
   Check,
-  ChevronRight,
-  Cpu,
   FlaskConical,
   KeyRound,
-  MessageSquare,
   Mic,
-  SlidersHorizontal,
   Play,
   Square,
-  Volume2,
 } from "lucide-react";
+import { ModelStep, StepContext } from "./ModelStep.jsx";
+import { BuiltinModelGroup } from "./BuiltinModelGroup.jsx";
+import { BuiltinJevGroup } from "./BuiltinJevGroup.jsx";
+import VoiceVisionCard from "../VoiceVisionCard.jsx";
 import { Button, LinkButton, Warn } from "../../../ui/index.js";
 import { openKeyManagerDrawer } from "../../../shared/ai/aiRegistryStore.js";
 import { focusVoiceGroup } from "../../../ui/VoiceLayout.jsx";
@@ -26,14 +24,6 @@ import {
 import { ModelTestHistory } from "./ModelTestHistory.jsx";
 import { EnableWaitingLines } from "./enableAfterDownload.jsx";
 import "./builtinModels.css";
-
-const NODE_ICONS = {
-  vad: Activity,
-  asr: Mic,
-  jev: SlidersHorizontal,
-  llm: MessageSquare,
-  tts: Volume2,
-};
 
 function mixBusyLabel(section) {
   switch (section) {
@@ -54,16 +44,13 @@ function mixBusyLabel(section) {
   }
 }
 
-function mixSourceBadge(key, view) {
-  if (view.source === "colab") return { text: "Colab", tone: "info" };
-  if (view.source === "managed_index") return { text: view.localReady ? "克隆" : "待准备", tone: view.localReady ? "info" : "warn" };
-  if (view.source === "off") return { text: "已关", tone: "off" };
-  if (view.localOn) return view.localReady ? null : { text: "待下载", tone: "warn" };
-  return key === "vad" || view.cloudConfigured ? null : { text: "未配", tone: "warn" };
-}
+const routes = { "model/vad": "vad", "model/asr": "asr", "model/more": "jev", "model/llm": "llm", "model/tts": "tts", tts: "tts", "model/vis": "vision" };
 
-/** 对话流程 5 步总览卡：每步一行，一眼看清当前用的模型，下拉即换，点击展开细调，支持试跑整个流程。 */
-export function BuiltinFlowOverview({ builtin, flow }) {
+export function BuiltinFlowOverview({ builtin, flow, section, onNavigate, addons }) {
+  const [selected, select] = React.useState(() => routes[section] ?? (isBuiltinModelSectionReady("llm", builtin.status) ? "" : "llm"));
+  React.useEffect(() => {
+    if (routes[section]) select(routes[section]);
+  }, [section]);
   const { status, setStatus, busy } = builtin;
   const historyRef = React.useRef(null);
   const views = MIX_SECTIONS.map((item) => ({ ...item, view: builtinSectionSourceView(item.key, status) }));
@@ -93,8 +80,8 @@ export function BuiltinFlowOverview({ builtin, flow }) {
     <div className="m-vm-flow-card" id="voice-builtin-mix-bar">
       <div className="m-vm-flow-head" data-mix-head="true">
         <div className="m-vm-flow-title" data-mix-title="true">
-          <b>对话流程（5 步）</b>
-          <span className="m-vm-muted">点某一步展开设置，下拉框选了立即生效</span>
+          <b>对话流程</b>
+          <span className="m-vm-muted">试跑包含从判停到合成的五步</span>
           {showComboLatencyPill ? (
             <span
               className={`m-vm-tag ${comboLatency.source === "real" ? "is-ok" : "is-info"}`}
@@ -216,43 +203,11 @@ export function BuiltinFlowOverview({ builtin, flow }) {
       ) : null}
 
       <div className="m-vm-flow-list">
-        {views.map(({ key, label, hint, view }) => {
-          const badge = mixSourceBadge(key, view);
-          const NodeIcon = NODE_ICONS[key] || Cpu;
-          const isSelected = flow.selectedNode === key;
+        {views.map(({ key, label, view }) => {
           const stepResult = flow.pipeline?.results?.[key];
-          return (
-            <div
-              className={`m-vm-flow-row${isSelected ? " is-selected" : ""}`}
-              key={key}
-              id={`voice-builtin-mix-${key}`}
-              data-mix-field={key}
-              data-source-tone={badge?.tone}
-              title={hint || ""}
-            >
-              <div className="m-vm-flow-row-head">
-                <button
-                  type="button"
-                  className="m-vm-flow-node-btn"
-                  data-mix-node={key}
-                  aria-pressed={isSelected}
-                  onClick={() => flow.openNodeConfig(key, view)}
-                >
-                  <NodeIcon size={14} className="m-muted" aria-hidden="true" />
-                  <b>{label}</b>
-                  {badge && <span className={`m-vm-tag${badge.tone !== "off" ? ` is-${badge.tone}` : ""}`}>{badge.text}</span>}
-                  <ChevronRight size={13} className="m-muted" aria-hidden="true" />
-                </button>
-                {view.source !== "off" && view.source !== "energy" && !isBuiltinModelSectionReady(key, status) ? (
-                  <LinkButton
-                    className="m-vm-push"
-                    id={`voice-builtin-mix-config-${key}`}
-                    onClick={() => flow.openNodeConfig(key, view)}
-                  >
-                    去配置
-                  </LinkButton>
-                ) : null}
-              </div>
+          const warning = !["off", "energy"].includes(view.source) && !isBuiltinModelSectionReady(key, status);
+          const picker = <>
+            <span className="m-vm-muted">切换来源立即生效</span>
               <select
                 className="m-vm-select"
                 value={view.selectValue}
@@ -267,7 +222,8 @@ export function BuiltinFlowOverview({ builtin, flow }) {
                   </option>
                 ))}
               </select>
-              {stepResult ? (
+          </>;
+          const result = stepResult ? (
                 <span
                   className={`m-vm-flow-test${stepResult.ok ? " is-ok" : stepResult.ok === false ? " is-fail" : ""}`}
                   id={`voice-builtin-test-${key}`}
@@ -277,10 +233,16 @@ export function BuiltinFlowOverview({ builtin, flow }) {
                     ? "测试中…"
                     : `${stepResult.skipped ? "—" : stepResult.ok ? "✓" : "✗"} ${stepResult.detail}`}
                 </span>
-              ) : null}
-            </div>
-          );
+              ) : null;
+          return <StepContext.Provider key={key} value={{ name: key, selected, select, picker, result, warning }}>
+            {key === "vad" ? <ModelStep id="builtin-model-vad" title={label} summary={view.activeText}>{addons}</ModelStep>
+              : key === "jev" ? <BuiltinJevGroup builtin={builtin} />
+                : <BuiltinModelGroup section={key} builtin={builtin} />}
+          </StepContext.Provider>;
         })}
+        <StepContext.Provider value={{ name: "vision", selected, select }}>
+          <VoiceVisionCard status={status} onStatus={setStatus} onNavigate={onNavigate} />
+        </StepContext.Provider>
       </div>
 
       {flow.pipeline?.summary ? (

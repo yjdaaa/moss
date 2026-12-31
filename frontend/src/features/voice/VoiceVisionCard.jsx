@@ -1,3 +1,4 @@
+import { ModelStep } from "./builtin/ModelStep.jsx";
 import React from "react";
 import { ArrowUpRight, Check as CheckIcon, ChevronRight, Cpu, Download, FlaskConical, MessageSquare, Eye } from "lucide-react";
 import { Button, Check, LinkButton, Pill, Warn } from "../../ui/index.js";
@@ -12,7 +13,7 @@ import {
 } from "../../shared/voice/voiceState.js";
 import { openKeyManagerDrawer } from "../../shared/ai/aiRegistryStore.js";
 import { InlineSlotConfigurator } from "../../shared/ai/components/InlineSlotConfigurator.jsx";
-import { SaveBar, VoiceGroup, focusVoiceGroup } from "../../ui/VoiceLayout.jsx";
+import { SaveBar, focusVoiceGroup } from "../../ui/VoiceLayout.jsx";
 import { DownloadProgress, EnableStoppedNote, downloadAndEnable, liveModel, waitingEnable } from "./builtin/enableAfterDownload.jsx";
 import { voiceIdleReason } from "./builtin/shared.js";
 import {
@@ -249,7 +250,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null, onNaviga
             : `${savedSource === "dialog" ? `对话模型 ${dialog.model || "未配置"}` : savedSource === "local" ? `本地 ${savedLocalLabel}` : cloudLabel}${ready ? "" : " · 未就绪"}`;
 
   return (
-    <VoiceGroup
+    <ModelStep
       id="vision"
       title="视觉理解"
       label="语音视觉模型"
@@ -369,6 +370,6 @@ export default function VoiceVisionCard({ status: builtinStatus = null, onNaviga
           )
         }
       />
-    </VoiceGroup>
+    </ModelStep>
   );
 }

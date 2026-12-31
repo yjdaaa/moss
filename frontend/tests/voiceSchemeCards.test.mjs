@@ -327,7 +327,8 @@ test("n199 / n231 三档耗时优先级：真机实测（取最近窗口中位�
         },
       }),
     );
-    assert.match(html, /一键套用方案/);
+    assert.match(html, /id="voice-scheme-quick-strips"/);
+    assert.match(html, /还缺：云端大模型密钥/);
     assert.match(html, /id="voice-scheme-card-moss_recommended"/);
     assert.match(html, /id="voice-scheme-card-echokit"/);
     assert.match(html, /id="voice-scheme-card-pipecat"/);

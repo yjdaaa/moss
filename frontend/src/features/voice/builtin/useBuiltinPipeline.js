@@ -28,7 +28,6 @@ import { focusBuiltinModelGroup } from "./BuiltinModelGroup.jsx";
 
 export function useBuiltinPipeline(builtin) {
   const { status, setStatus, busy } = builtin;
-  const [selectedNode, setSelectedNode] = useState("");
   const [mixBusy, setMixBusy] = useState("");
   const [mixNote, setMixNote] = useState(null);
   const [pipeline, setPipeline] = useState(null);
@@ -127,15 +126,6 @@ export function useBuiltinPipeline(builtin) {
   const closeMoreMenu = () => {
     setMoreTestOpen(false);
     moreTestsSummaryRef.current?.focus();
-  };
-
-  const openNodeConfig = (key, view) => {
-    setSelectedNode(key);
-    if (key === "vad") { focusVoiceGroup("local-models", "voice-local-vad-addons"); return; }
-    if (view.source === "colab") { focusVoiceGroup("local-models", "voice-local-colab-bridge"); return; }
-    if (view.source === "managed_index") { focusVoiceGroup("managed-clone", "voice-group-managed-clone"); return; }
-    if (key === "jev") { focusVoiceGroup("builtin-model-jev", "voice-group-builtin-model-jev"); return; }
-    focusBuiltinModelGroup(key);
   };
 
   const toggleChainAudio = async (slot, url) => {
@@ -513,7 +503,6 @@ export function useBuiltinPipeline(builtin) {
   };
 
   return {
-    selectedNode,
     mixBusy,
     mixNote,
     pipeline,
@@ -526,7 +515,6 @@ export function useBuiltinPipeline(builtin) {
     moreTestsRef,
     moreTestsSummaryRef,
     closeMoreMenu,
-    openNodeConfig,
     toggleChainAudio,
     runPipelineTest,
     runChainTest,

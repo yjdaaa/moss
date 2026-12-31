@@ -1,8 +1,7 @@
 import React, { useState } from "react";
 import { Cpu, FolderOpen, Globe, Hammer, House, Music, Play, ScrollText, Volume2, Wrench } from "lucide-react";
 import { MossEye } from "../../ui/MossEye.jsx";
-import { BuiltinModelGroups, BuiltinJevModelGroup, ExperienceGroup, LocalModelsGroup, ManagedCloneGroup } from "./VoiceBuiltinCard.jsx";
-import VoiceVisionCard from "./VoiceVisionCard.jsx";
+import { BuiltinModelGroups, ExperienceGroup, LocalModelsGroup, ManagedCloneGroup } from "./VoiceBuiltinCard.jsx";
 import { JevSettingsSection } from "../../shared/ai/components/JevSettingsSection.jsx";
 import { Button, Disclosure, Group, Row, SplitPaneHeader, Switch, Tile } from "../../ui/index.js";
 import { builtinDeviceView, builtinSetupChecklist, dismissVoiceHint, managedCloneLoadNotice, mossEyeTwinView, readDismissedVoiceHints, voiceDeviceHint, voiceTopbarTodo } from "../../shared/voice/voiceState.js";
@@ -202,7 +201,7 @@ export function MorePage({ go }) {
   </Group>;
 }
 
-export function ModelPage({ onNavigate, embedded = false }) {
+export function ModelPage({ section, onNavigate, embedded = false }) {
   const { mode } = useVoiceRuntime();
   const builtin = useVoiceBuiltin();
   const data = builtin.status;
@@ -210,12 +209,10 @@ export function ModelPage({ onNavigate, embedded = false }) {
     <div className={embedded ? "m-voice-models-inner is-embedded" : "m-voice-models-inner"}>
       {mode === "official" ? <JevSettingsSection frame="voice" builtin={builtin} /> :
         <div className="m-voice-stack" id="voice-builtin-models-panel">
-          <BuiltinModelGroups builtin={builtin} />
-          <VoiceVisionCard status={data} onStatus={builtin.setStatus} onNavigate={onNavigate} />
-          <BuiltinJevModelGroup builtin={builtin} />
-          {data && !data.error && <>
-            <h3 className="m-glabel m-vm-group-h">本地模型与声音克隆（断网 / 本机推理）</h3>
-            <LocalModelsGroup builtin={builtin} />
+          {!data || data.error ? <p className="m-vm-muted">{data?.error || "正在读取内置服务状态…"}</p> : <>
+            <LocalModelsGroup builtin={builtin} renderFlow={(addons) =>
+              <BuiltinModelGroups builtin={builtin} section={section} onNavigate={onNavigate} addons={addons} />
+            } />
             <ManagedCloneGroup builtin={builtin} />
             <ExperienceGroup builtin={builtin} />
           </>}

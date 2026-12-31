@@ -4,7 +4,6 @@ export { BuiltinDevicesPanel } from "./builtin/BuiltinDevicesPanel.jsx";
 export { BuiltinScreenPreview } from "./builtin/BuiltinScreenPreview.jsx";
 export { XiaozhiUsbProvisionCard } from "./builtin/XiaozhiUsbProvisionCard.jsx";
 export { BuiltinModelGroups } from "./builtin/BuiltinModelGroups.jsx";
-export { BuiltinJevModelGroup } from "./builtin/BuiltinModelGroups.jsx";
 export { ManagedCloneGroup } from "./builtin/ManagedCloneGroup.jsx";
 export { LocalModelsGroup } from "./builtin/LocalModelsGroup.jsx";
 export { ExperienceGroup } from "./builtin/ExperienceGroup.jsx";

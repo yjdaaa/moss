@@ -13,11 +13,6 @@
   letter-spacing: 0;
 }
 
-.m-vm-group-h {
-  margin-top: 8px;
-  padding-bottom: 0;
-}
-
 .m-vm-stack {
   display: flex;
   flex-direction: column;
@@ -267,6 +262,16 @@ html.is-phone .m-vm-select {
   width: 100%;
 }
 
+/* 配置区沿用共享控件的次按钮样式，保留试跑为页内主操作。 */
+#voice-builtin-models-panel .m-btn-pri:not(#voice-builtin-test-chain) {
+  background: var(--m-surface);
+  color: var(--m-ink);
+  box-shadow: var(--m-btn-sec-sh);
+}
+#voice-builtin-models-panel .m-btn-pri:not(#voice-builtin-test-chain):hover:not(:disabled) {
+  background: var(--m-surface-2);
+}
+
 .m-vm-flow-list {
   display: flex;
   flex-direction: column;
@@ -274,56 +279,11 @@ html.is-phone .m-vm-select {
   border-top: 1px solid var(--m-line);
 }
 
-.m-vm-flow-row {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(156px, 0.92fr) minmax(0, 1.35fr);
-  align-items: center;
-  gap: 8px 12px;
-  padding: 10px 16px;
-  min-height: 48px;
-}
-
-.m-vm-flow-row + .m-vm-flow-row::before {
-  content: "";
-  position: absolute;
-  left: 16px;
-  right: 0;
-  top: 0;
-  height: 1px;
-  background: var(--m-line);
-  transform: scaleY(0.5);
-  transform-origin: top;
-}
-
-.m-vm-flow-row.is-selected {
-  background: var(--m-sel);
-}
-
-@media (max-width: 640px) {
-  .m-vm-flow-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.m-vm-flow-row-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.m-vm-flow-node-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  min-height: 32px;
-  color: var(--m-ink);
-  font-size: var(--m-fs-14);
-  font-weight: 500;
-  text-align: left;
-}
+.m-vm-flow-list .m-vgroup { border-radius: 0; box-shadow: none; }
+.m-vm-flow-list .m-vgroup-sum { display: block; white-space: normal; overflow-wrap: anywhere; }
+.m-vm-flow-list .m-vgroup-title { max-width: 42%; }
+.m-vm-flow-list > div + div { border-top: 1px solid var(--m-line); }
+.m-vm-flow-list .m-vm-flow-test { display: block; padding: 0 16px 8px; }
 
 .m-vm-flow-test {
   grid-column: 1 / -1;
@@ -469,19 +429,6 @@ html.is-phone .m-vm-select {
   gap: 8px;
 }
 
-.m-vm-scheme-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.m-vm-scheme-head b {
-  font-size: var(--m-fs-15);
-  font-weight: 600;
-  color: var(--m-ink);
-}
-
 .m-vm-scheme-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -523,7 +470,10 @@ html.is-phone .m-vm-select {
   gap: 8px;
 }
 
+.m-vm-scheme-missing { font-size: var(--m-fs-12); color: var(--m-amber-ink); }
+.m-vm-scheme-missing summary { cursor: pointer; }
 .m-vm-scheme-foot {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 6px;

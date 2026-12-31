@@ -21,11 +21,6 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
 
   return (
     <div className="m-vm-scheme-section" id="voice-scheme-cards">
-      <div className="m-vm-scheme-head">
-        <b>一键套用方案</b>
-        <span className="m-vm-muted">选一套就配好，随时可单独微调任意一路</span>
-      </div>
-
       <div className="m-vm-scheme-grid" id="voice-scheme-quick-strips">
         {QUICK_HYBRID_PRESETS.map((preset) => {
           const info = schemes.evaluateQuickPreset(preset);
@@ -58,11 +53,14 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
               </div>
               <div className="m-vm-scheme-desc is-single">{preset.shortDesc || preset.summary}</div>
               <div className="m-vm-scheme-foot">
+                {!info.active && (info.missingLocal.length > 0 || info.missingSlots.length > 0) && (
+                  <details className="m-vm-scheme-missing"><summary>缺什么</summary>还缺：{[...info.missingLocal.map((m) => m.label || m.id), ...info.missingSlots.map((s) => s.missing)].join("、")}</details>
+                )}
                 {info.active ? (
                   <span className="m-vm-tag is-ok">{selectedSourceLabel({ idle: Boolean(voiceIdleReason(status)) })}</span>
                 ) : (
                   <Button
-                    variant={preset.id === "balanced" && info.missingSlots.length === 0 ? "pri" : "sec"}
+                    variant="sec"
                     size="sm"
                     icon={info.missingLocal.length > 0 && info.missingSlots.length === 0 ? <Download size={12} aria-hidden="true" /> : null}
                     id={`voice-scheme-quick-apply-${preset.id}`}
@@ -86,7 +84,7 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
             </span>
             <span className="m-vm-actions">
               <Button
-                variant="pri"
+                variant="sec"
                 size="sm"
                 id="voice-scheme-guide-goto"
                 onClick={() => {

@@ -1,3 +1,4 @@
+import { ModelStep } from "./ModelStep.jsx";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Cpu, Download, SlidersHorizontal } from "lucide-react";
 import { Button, Check as Checkbox, LinkButton } from "../../../ui/index.js";
@@ -15,7 +16,7 @@ import {
   voiceErrorText,
 } from "../../../shared/voice/voiceState.js";
 import { InlineSlotConfigurator } from "../../../shared/ai/components/InlineSlotConfigurator.jsx";
-import { VoiceGroup, focusVoiceGroup } from "../../../ui/VoiceLayout.jsx";
+import { focusVoiceGroup } from "../../../ui/VoiceLayout.jsx";
 import { FEEDBACK_IDLE_TEXT, voiceIdleReason, restartEffect } from "./shared.js";
 import { applyBuiltinSources } from "./sourceSwitch.js";
 import "./builtinModels.css";
@@ -239,7 +240,7 @@ export function BuiltinJevGroup({ builtin }) {
   }];
 
   return (
-    <VoiceGroup id="builtin-model-jev" title="Jev 前置粗筛与加工反馈" persistFold={false} summary={cleanSummary} dirty={anyDraftDirty}>
+    <ModelStep id="builtin-model-jev" title="前置粗筛与加工反馈" persistFold={false} summary={cleanSummary} dirty={anyDraftDirty}>
       <div className="m-vm-jev-block" id="voice-builtin-jev-voice-block">
         <div className="m-vm-inline" id="voice-builtin-jev-voice-state">
           <b>语音前置粗筛</b>
@@ -319,6 +320,6 @@ export function BuiltinJevGroup({ builtin }) {
           {saveResult.text}
         </span>
       ) : null}
-    </VoiceGroup>
+    </ModelStep>
   );
 }

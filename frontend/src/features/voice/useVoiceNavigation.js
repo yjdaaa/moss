@@ -17,7 +17,8 @@ function resolveAnchor(anchor) {
 function focusDestination({ group, anchor }) {
   let opened = false;
   const find = () => {
-    const panel = group ? document.getElementById(`voice-group-${group}`) : null;
+    const panel = resolveAnchor(anchor)?.closest("[data-voice-group]")
+      || (group ? document.getElementById(`voice-group-${group}`) : null);
     const header = panel?.querySelector("[aria-expanded]");
     if (header?.getAttribute("aria-expanded") === "false") {
       if (!opened) {
@@ -62,6 +63,11 @@ export function useVoiceNavigation(path, navigate) {
     const next = pending.current;
     pending.current = null;
     if (next?.path === path && next.anchor) cleanup.current = focusDestination(next);
+    else if (path.startsWith("/device/voice/")) {
+      const key = path.split("/")[3];
+      const group = { dl: "local-models", clone: "managed-clone", role: "experience", words: "experience" }[key];
+      if (group) cleanup.current = focusDestination({ group, anchor: "voice-group-" + group });
+    }
     return () => cleanup.current?.();
   }, [path]);
   useEffect(() => {

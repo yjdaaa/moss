@@ -4,7 +4,7 @@
 
 ## 9. 设备里的小智页面 `/device/voice`（模型与本机声音克隆分片）
 
-- 对话流程只在未配、待下载、已关、克隆或 Colab 等状态显示标签，下方「按环节详细配置」保留五路设置。官方链路的加工反馈模型直接展开，页内返回小智。没有测试记录时从「更多 → 批量实测与统计」进入，仍由用户确认计费测试。
+- 「用什么模型」在一份清单中列出拾音判停、语音识别、前置粗筛与加工反馈、大模型、语音合成、视觉理解。右侧显示来源和模型，异常才用警示色。每次只展开一步，收起仍保留草稿和待确认选择。试跑整个流程仍只跑语音五步。官方链路的加工反馈模型直接展开，页内返回小智。没有测试记录时从「更多 → 批量实测与统计」进入，仍由用户确认计费测试。
 - 「本机声音克隆」（n209）展开后检测硬件，按推荐顺序列出可准备的引擎；预览必须由模型当场合成，成功后显示音频播放器及启用按钮。
   - 顶部语音合成来源显示启用的受管引擎（读 `local.managed_clone_engine`，旧后端退回 `settings.managed_indextts`；统一由 `managedCloneActive` 取，标签如“本机声音克隆（GPT-SoVITS v2ProPlus）”，未就绪加“需重新准备”），独立测试与试跑整个流程均调用它。「本地模型与音色」可为已下载的模型补齐原生推理组件。
   - 语音合成卡测试失败且提示里提到「本机声音克隆」时（本机地址连不上），结果旁显示「去本机声音克隆」按钮，点了展开并定位到该卡片（IndexTTS 与 GPT-SoVITS 时同时预选对应引擎）。
@@ -50,11 +50,11 @@
   - **共享账本 `aiRegistryStore.js`**：写入成功后作废更早发出的读取并强制重读；读到更低的版本号时再读一次，以第二次为准，账本重建后不会卡住。视觉卡（`VoiceVisionCard`）的读取也按序号作废，旧响应不会把刚关掉的视觉改回开启。
 - 模型搭配使用 `SchemeCardsSection` 和 `VOICE_SCHEME_CARDS`。
   - “拾音判停”组用 `#voice-local-vad-legend` 说明判停模型几选一、命令词抗噪配合主判停工作，各组标题旁 `.voice-role-tag`（`data-role` 为 `replace` / `addon`）与 `#voice-local-kws-note`；全量补字库不再在界面显示：去掉 `#voice-local-group-font` 与副屏预览的 `#voice-screen-full-font-tip`，由内置服务启动时自动补齐。
-  - 每类本地模型的推荐项（`voiceState.js::RECOMMENDED_LOCAL_MODELS`：判停 `silero_vad_v6`、识别 `qwen3_asr_0_6b`、合成 `qwen3_tts_1_7b`）在顶部下拉框选项后加“ · 推荐”，在“本地模型包”列表里显示 `#voice-local-recommended-<id>` “推荐”标签；
-  - “对话流程（5 步）”判停 / 识别 / 合成下拉框下方 `#voice-builtin-recommend-<key>` 显示“推荐：名称（理由）”，点了等同于在下拉框里选它（未下载时沿用原有的下载提示），已选用时显示“✓ 已是推荐”；“对话流程（5 步）”五栏下方都有推荐行（大模型推荐云端，Jev 只给中性提示“可选 · 默认关闭即可”），保证上下对齐。
-  - 2026-11-29 n165 / 2026-12-02 n199 起在「本地模型（断网可用）」区最顶部提供直显的「一键套用方案」卡片组 `features/voice/builtin/SchemeCardsSection.jsx`（`#voice-scheme-cards`，纯逻辑 `voiceState/schemeCards.js`），列出 4 张卡片——「抗噪最稳 · MOSS 推荐」（`moss_recommended`：Silero v6.2 + 命令词抗噪 + Qwen3-ASR + Qwen3-TTS 1.7B，说明抗噪与约 2.3 GB 合成包硬件要求）、「轻量省内存 · 老电脑友好」（`echokit`：Silero v6.2 + SenseVoice + Kokoro，整套约 510 MB、核显友好）、「边说边识别 · 快响应」（`pipecat`：Silero v6.2 + X-ASR 流式 + Kokoro）、「安静环境 · 超轻判停」（`ten`：TEN-VAD + X-ASR 流式 + Kokoro）；
+  - 每类本地模型的推荐项（`voiceState.js::RECOMMENDED_LOCAL_MODELS`：判停 `silero_vad_v6`、识别 `qwen3_asr_0_6b`、合成 `qwen3_tts_1_7b`）在行内下拉框选项后加“ · 推荐”，在“本地模型包”列表里显示 `#voice-local-recommended-<id>` “推荐”标签；
+  - 判停附加插件跟随拾音判停展开，保留原锚点。
+  - 「换一整套方案」内的本机组合由 `features/voice/builtin/SchemeCardsSection.jsx`（`#voice-scheme-cards`，纯逻辑 `voiceState/schemeCards.js`），列出 4 张卡片——「抗噪最稳 · MOSS 推荐」（`moss_recommended`：Silero v6.2 + 命令词抗噪 + Qwen3-ASR + Qwen3-TTS 1.7B，说明抗噪与约 2.3 GB 合成包硬件要求）、「轻量省内存 · 老电脑友好」（`echokit`：Silero v6.2 + SenseVoice + Kokoro，整套约 510 MB、核显友好）、「边说边识别 · 快响应」（`pipecat`：Silero v6.2 + X-ASR 流式 + Kokoro）、「安静环境 · 超轻判停」（`ten`：TEN-VAD + X-ASR 流式 + Kokoro）；
   - 全部映射现有 `local_models.rs` 模型 ID 且固定写明“大模型：沿用当前”（不改大模型与五栏混搭行为，不展示硬编码固定秒数或异构外部参考延迟）；
-  - 每卡展示标题、不换行的胶囊小标签模型说明（n173：每段 `.voice-scheme-seg` 独立成胶囊并靠间距分开，不再使用“｜”分隔符，窄卡片任意换行都不留孤立符号）、真实体积与场景说明 `#voice-scheme-desc-<id>`、三档优先级耗时行 `#voice-scheme-measured-<id>`（n199 / n231：按 `{vad}|{kws}|{asr}|{tts}@{llm}` 落盘于后端 `<runtime_root>/voice-scheme-latencies.json`［旧 `localStorage["moss_voice_scheme_latency_v1"]` 仅只读兼容，不再写入］，与顶部「对话流程（5 步）」栏 `#voice-builtin-combo-latency` 共用 `comboLatencyView` 中位数口径——有非模拟小智真机有效出声轮次时最高优先显示最近 10 轮中位数：卡片写 `真机实测：约 X.X 秒开口（最近 N 轮中位数）`［1 轮写 `最近 1 轮`］、顶部链路栏写 `这套组合真机约 X.X 秒（最近 N 轮）`，悬停保留最快 / 最慢与本机试跑估算，重跑「测一下」不冲掉真机显示；
+  - 每卡展示标题、不换行的胶囊小标签模型说明（n173：每段 `.voice-scheme-seg` 独立成胶囊并靠间距分开，不再使用“｜”分隔符，窄卡片任意换行都不留孤立符号）、真实体积与场景说明 `#voice-scheme-desc-<id>`、三档优先级耗时行 `#voice-scheme-measured-<id>`（n199 / n231：按 `{vad}|{kws}|{asr}|{tts}@{llm}` 落盘于后端 `<runtime_root>/voice-scheme-latencies.json`［旧 `localStorage["moss_voice_scheme_latency_v1"]` 仅只读兼容，不再写入］，与顶部「对话流程」栏 `#voice-builtin-combo-latency` 共用 `comboLatencyView` 中位数口径——有非模拟小智真机有效出声轮次时最高优先显示最近 10 轮中位数：卡片写 `真机实测：约 X.X 秒开口（最近 N 轮中位数）`［1 轮写 `最近 1 轮`］、顶部链路栏写 `这套组合真机约 X.X 秒（最近 N 轮）`，悬停保留最快 / 最慢与本机试跑估算，重跑「测一下」不冲掉真机显示；
   - 尚无真机记录但有试跑估算时卡片写 `本机试跑：约 X.X 秒（估算，不含小智收发音）`、顶部链路栏写 `本机试跑约 X.X 秒（估算）`；均无记录时卡片显示 `本机耗时：还没测`、顶部链路栏不展示胶囊）及 `#voice-scheme-apply-<id>`「一键使用」/ `#voice-scheme-test-<id>`「测一下」两枚按钮——点「一键使用」时自动并发下载缺失模型并实时聚合显示“下载中 XX%”、
   - 全部就绪后自动调用 `voice_local_save(comboPatch)` 套用并变为置灰的“使用中”，下载失败显示大白话原因与「重试」；
   - 点「测一下」在模型未装齐时提示“请先点一键使用下载”，装齐时调用 `voice_builtin_models_test("chain", {local_override})` 单测该方案并更新本机试跑估算记录；
@@ -79,10 +79,10 @@
 - **下载并启用（n254）**：公用逻辑在 `features/voice/builtin/enableAfterDownload.jsx`。
   - 视觉理解的本地模型、语音合成的本地模型（含顶部第 5 栏下拉）与音色弹窗里没下载的项都可点，确认后调 `localDownload(id, {enable: true, speaker})`；下载中显示进度、“下载完自动启用”和「取消」，顶部流程栏也有一行。
   - 切换由后端完成，页面卸载不影响；没切成时卡片里写“没有自动启用「X」：原因”；因服务没切换成功的，服务用上它之后自动消失。Colab 接管时不能点。
-  - 语音识别、「本地模型与磁盘」和弹窗里的「缺此模型 · 一键下载」仍只下载。
+  - 语音识别、「本机模型」和弹窗里的「缺此模型 · 一键下载」仍只下载。
 - 模型标签“一个设置一个可编辑位置”（2026-12-04 n213 ④，取代上文各处与之冲突的旧写法）：
-  - ①「对话流程（5 步）」栏头（2026-12-23 n247 起）有「换成推荐模型」（`#voice-builtin-use-recommended`，先弹确认框逐条列出“环节：现用 → 新模型”，确认后把各栏推荐项合成一次 `localSave` 补丁；`recommendedModelPlan` 先看能不能用再看是否已选，每个环节只落一类：已生效 / 待下载 / 缺推理组件 / 接管中（跳过，Colab 或本机声音克隆在用时不写任何合成字段）；没有可换的环节时按钮改为「下载推荐模型」或「准备推理组件」，点了定位到模型表那一行，全部已生效才显示“已是推荐模型”；点确认后按最新状态重算，与弹窗里那份不一致就作废并重新列出，正有别的保存进行中则中止）与唯一主按钮「试跑整个流程」（`#voice-builtin-test-chain`）；
-  - 「逐项检查」`#voice-builtin-test-all`、「用麦克风试跑」`#voice-builtin-record-chain` 收进默认折叠的「更多」`#voice-builtin-more-tests`（录音期间自动展开；2026-12-24 n255 起「换成推荐模型」与「管理全部密钥」`#voice-builtin-open-keys` 也在里面，栏头只剩「试跑整个流程」和「更多」）；各栏下方不再有单独的推荐行，点栏标题（带小箭头）进这一步的设置，只有这一步没配好时标题旁才显示「去配置」（`isBuiltinModelSectionReady`，n255）。
+  - ①「对话流程」栏头（2026-12-23 n247 起）有「换成推荐模型」（`#voice-builtin-use-recommended`，先弹确认框逐条列出“环节：现用 → 新模型”，确认后把各栏推荐项合成一次 `localSave` 补丁；`recommendedModelPlan` 先看能不能用再看是否已选，每个环节只落一类：已生效 / 待下载 / 缺推理组件 / 接管中（跳过，Colab 或本机声音克隆在用时不写任何合成字段）；没有可换的环节时按钮改为「下载推荐模型」或「准备推理组件」，点了定位到模型表那一行，全部已生效才显示“已是推荐模型”；点确认后按最新状态重算，与弹窗里那份不一致就作废并重新列出，正有别的保存进行中则中止）与唯一主按钮「试跑整个流程」（`#voice-builtin-test-chain`）；
+  - 「逐项检查」`#voice-builtin-test-all`、「用麦克风试跑」`#voice-builtin-record-chain` 收进默认折叠的「更多」`#voice-builtin-more-tests`（录音期间自动展开；2026-12-24 n255 起「换成推荐模型」与「管理全部密钥」`#voice-builtin-open-keys` 也在里面，栏头只剩「试跑整个流程」和「更多」）；各栏下方不再有单独的推荐行，点栏标题（带小箭头）进这一步的设置。
   - 受管 IndexTTS 启用后合成栏显示“本机声音克隆（IndexTTS 2.5）”。
   - ② 本地来源在顶部选择，云端模型在账本分配：本地模型表里判停行与“改用内置能量判停”改成跳转顶部第 1 栏的「去顶部选用 / 去顶部改判停」（`shared.js::focusMixSelect`）；合成表的「设为云端出错时备用」保留（它只设云端合成出错时顶替的本地模型，不改顶部来源，tooltip 说明）；受管克隆的「使用这个引擎」（须先有试听回执）、方案卡的「使用这套方案」是各自对象上的显式动作，应用后顶部栏同步显示。
   - ③ 本地合成音色两处一致即时保存：`LocalTtsSettings` 的音色下拉（读不到音色表时为编号框，回车 / 失焦保存）与「试听选音色」弹窗的「选用此音色」都走 `LocalModelsGroup::saveVoice`，只写 `tts_model` + `tts_speaker`、不再顺带打开本地合成；本地合成没开时提示“顶部语音合成现在没用本机模型，要用请到上方选用”，弹窗里已选音色显示“已选此音色 / 使用中”；语速仍随组底“保存”。
@@ -93,10 +93,10 @@
   - ⑦ n253 起快速回答、快捷查询、加工结束播报、旁人说话不接话、同音纠偏、X-ASR 热词识别、雕刻同步与 Jev 四个细项固定开启，界面不再给开关。
 - 模型标签高级折叠（2026-12-04 n213 ⑤）：
   - 通用折叠组件 `features/voice/builtin/AdvancedFold.jsx`（原生 `<details class="voice-advanced-fold">`，`autoOpen` 变真时自动展开、变假时收起，用户手动开合或焦点在里面时不自动收；`focusVoiceGroup` 会展开祖先折叠）。
-  - 本地模型（`LocalModelsGroup`）默认只显示“推荐方案已装好”或「一键安装推荐方案」`#voice-local-install-recommended`（`schemeCards.js::recommendedInstallView`）和各栏一行摘要 `#voice-local-summary`；方案卡、全部模型明细表、下载镜像地址收进「高级：模型明细、一键方案、下载地址」`#voice-local-advanced`，有下载失败或非默认选择时自动展开，Jev 包表只剩下载与状态行。
+  - 「换一整套方案」统一展示推荐模型安装状态、三种快捷方案和四套本机组合。展开「缺什么」查看未安装的模型和缺少的云端配置，各方案自己的按钮负责补齐。独立的「本机模型」行负责磁盘、下载与运行环境。
   - 即时生效优先：Jev 细项与等待提示选了即存（r99 ②）；同组仍有需保存的项时在保存栏旁用一行灰字（`#voice-experience-save-hint`）说明哪些即时生效、哪些要点保存。
 - **模型总控台、两层收起与先选后确认（n242～n244 / r123～r125）**：
-  - 顶部紧凑版「一键套用方案」（3 列低高度快捷方案条，完整本地 4 套收进默认折叠区）；顶部「对话流程（5 步）」（`#voice-builtin-mix-bar`）支持点击节点原地展开配置并附「管理全部密钥」入口（呼出顶层 `KeyManagerDrawer`，不再跳去 `/draw`）；各路云端模型在原位嵌入 `InlineSlotConfigurator` 与共享出品方分组 `ModelMakerGroups`——
+  - 「换一整套方案」（3 列低高度快捷方案条，完整本地 4 套收进默认折叠区）；顶部「对话流程」（`#voice-builtin-mix-bar`）支持点击节点原地展开配置并附「管理全部密钥」入口（呼出顶层 `KeyManagerDrawer`，不再跳去 `/draw`）；各路云端模型在原位嵌入 `InlineSlotConfigurator` 与共享出品方分组 `ModelMakerGroups`——
   - (a) **两层收起**：仅 1 个出品方时无组头直见模型，多出品方 `<=12` 默认全展、`>12` 默认仅展开含在用/待确认锚点模型的组（无命中展首组，收起组头显 `正在用 / 待确认` 摘要，提供「全部收起 / 全部展开」，搜索词强制展开命中组并在清空后恢复）；
   - (b) **能力一眼看清**：主列表显示直白计数「能做…的模型 · N 个」并对已存密钥但协议不支持当前槽位的服务商给出解释；紧凑胶囊（`>12`）直标最多 2 个核心区分短标（`compactModelCapTags`）；`voice_asr` / `voice_tts` 严格排除 `-realtime` / `-filetrans` 模型（即使有手工 `capability_overrides` 也落入隐藏区并标「需要专用接口」）；
   - `KeyManagerDrawer` 在 `>12` 模型时提供非零计数能力单选筛选胶囊（全部 / 对话 / 看图 / 生图/改图 / 识别 / 合成 / Jev / 未标注）并对不支持 ASR/TTS 的协议给出目录展示说明；
