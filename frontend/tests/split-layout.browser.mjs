@@ -306,6 +306,105 @@ try {
     }
   }
 
+  // ========== 5. 旧地址跳转（测试卡/读卡/校准归口）与 24 种材料左栏固定底栏验证 ==========
+  {
+    const manyMaterials = {
+      椴木: { thicknesses: { 3: { engrave: { raster: { laser_max_power: 400, feed_rate: 1500, passes: 1 } } }, 5: { engrave: { raster: { laser_max_power: 500, feed_rate: 1300, passes: 1 } } } } },
+      亚克力: { thicknesses: { 3: { engrave: { raster: { laser_max_power: 520, feed_rate: 1400, passes: 1 } } }, 5: { engrave: { raster: { laser_max_power: 620, feed_rate: 1100, passes: 1 } } } } },
+    };
+    for (let i = 3; i <= 24; i += 1) {
+      manyMaterials[`测试木板 ${String(i).padStart(2, "0")}`] = {
+        thicknesses: { 3: { engrave: { raster: { laser_max_power: 400, feed_rate: 1500, passes: 1 } } } },
+      };
+    }
+    const { context, page, st, open } = await openApp(env, {
+      kind: "desktop",
+      viewport: { width: 1440, height: 900 },
+      handler: (p) => {
+        if (p.endsWith("/material-lab/bootstrap")) {
+          return { materials: { power_scale: 1000, materials: manyMaterials } };
+        }
+        if (p.includes("/material-lab/calibrations")) {
+          return { calibrations: [] };
+        }
+        return null;
+      },
+    });
+    try {
+      // 5a. 旧地址 /settings/advanced/card → /material-lab 并弹出综合测试卡试刻（不自动生成发机），刷新不重复弹
+      await open("/settings/advanced/card");
+      await page.locator('[data-testid="test-burn-sheet"][data-test-step="0"][data-history-mode="false"]').waitFor({ timeout: 10_000 });
+      assert.equal(new URL(page.url()).pathname, "/material-lab", "旧测试卡地址必须替换跳转到 /material-lab");
+      assert.equal(await page.getByTestId("test-burn-laser-class").count(), 1);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.getByTestId("material-detail-page").waitFor();
+      assert.equal(await page.getByTestId("test-burn-sheet").count(), 0, "刷新后不得反复弹出试刻");
+
+      // 5b. 旧地址 /settings/advanced/read → /material-lab 并直接进入读以前刻过的卡，刷新不重复弹
+      await open("/settings/advanced/read");
+      await page.locator('[data-testid="test-burn-sheet"][data-history-mode="true"]').waitFor({ timeout: 10_000 });
+      assert.equal(new URL(page.url()).pathname, "/material-lab", "旧读卡地址必须替换跳转到 /material-lab");
+      await page.getByTestId("card-read-empty").waitFor();
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.getByTestId("material-detail-page").waitFor();
+      assert.equal(await page.getByTestId("test-burn-sheet").count(), 0, "刷新后不得反复弹出读卡");
+
+      // 5c. 24 种材料左栏：底部操作固定在首屏可见，滚动到底最后一项不被底栏遮挡
+      const sideCheck = await page.evaluate(() => {
+        const scroll = document.querySelector('[data-testid="materials-side-scroll"]');
+        const foot = document.querySelector('[data-testid="materials-side-actions"]');
+        const items = [...document.querySelectorAll('[data-testid="material-item"]')];
+        const last = items[items.length - 1];
+        scroll.scrollTop = scroll.scrollHeight;
+        const scrollRect = scroll.getBoundingClientRect();
+        const footRect = foot.getBoundingClientRect();
+        const lastRect = last.getBoundingClientRect();
+        return {
+          count: items.length,
+          scrollable: scroll.scrollHeight > scroll.clientHeight,
+          footBottom: footRect.bottom,
+          footTop: footRect.top,
+          scrollBottom: scrollRect.bottom,
+          lastBottom: lastRect.bottom,
+          innerHeight: window.innerHeight,
+        };
+      });
+      assert.equal(sideCheck.count, 24);
+      assert.equal(sideCheck.scrollable, true, "24 种材料列表应可独立滚动");
+      assert.ok(sideCheck.footBottom <= sideCheck.innerHeight, `底部操作应留在首屏（bottom=${sideCheck.footBottom}, vh=${sideCheck.innerHeight}）`);
+      assert.ok(sideCheck.lastBottom <= sideCheck.footTop + 1, `列表最后一项不得被固定底栏遮挡（last=${sideCheck.lastBottom}, footTop=${sideCheck.footTop}）`);
+
+      // 5d. 材料页点「让它刻得更准」带上当前材料与厚度跳到 /device/laser/fix，返回回到材料
+      await page.locator('[data-testid="material-item"][data-material-name="亚克力"]').click();
+      await page.locator('[data-testid="material-detail-page"][data-material-name="亚克力"]').waitFor();
+      await page.getByTestId("materials-fine-cal-btn").click();
+      await page.getByTestId("fine-cal-page").waitFor();
+      const fixUrl = new URL(page.url());
+      assert.equal(fixUrl.pathname, "/device/laser/fix");
+      assert.equal(fixUrl.searchParams.get("mat"), "亚克力");
+      assert.equal(fixUrl.searchParams.get("thick"), "3");
+      assert.equal(fixUrl.searchParams.get("from"), "materials");
+      assert.equal(await page.getByTestId("fine-cal-page").getAttribute("data-cal-material"), "亚克力");
+      assert.match(await page.getByTestId("fine-cal-back").innerText(), /材料/);
+      await page.getByTestId("fine-cal-back").click();
+      await page.locator('[data-testid="material-detail-page"][data-material-name="亚克力"]').waitFor();
+      assert.equal(new URL(page.url()).pathname, "/material-lab");
+
+      // 5e. 旧地址 /material-lab?view=fix&mat=亚克力&thick=5 跳转到 /device/laser/fix 且保留参数
+      await open("/material-lab?view=fix&mat=%E4%BA%9A%E5%85%8B%E5%8A%9B&thick=5");
+      await page.getByTestId("fine-cal-page").waitFor();
+      const redirectedUrl = new URL(page.url());
+      assert.equal(redirectedUrl.pathname, "/device/laser/fix");
+      assert.equal(redirectedUrl.searchParams.get("mat"), "亚克力");
+      assert.equal(redirectedUrl.searchParams.get("thick"), "5");
+      assert.equal(await page.getByTestId("fine-cal-page").getAttribute("data-cal-thickness"), "5");
+
+      assert.deepEqual(st.errors, []);
+    } finally {
+      await context.close();
+    }
+  }
+
   console.log("SPLIT_LAYOUT_BROWSER_TEST=PASS");
 } finally {
   await env.close();

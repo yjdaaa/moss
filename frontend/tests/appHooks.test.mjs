@@ -38,18 +38,51 @@ test("routes.js：resolveRoute 覆盖新地址表、全部旧地址跳转、权�
     params: { mat: "椴木" },
   });
   assert.deepEqual(resolveRoute("/material-lab?view=fix", desktop), {
-    tab: "materials",
-    page: "material-lab-fix",
-    params: { view: "fix" },
+    tab: "device",
+    page: "device-laser-fix",
+    params: { section: "laser", subpath: "fix", from: "materials" },
+    redirect: "/device/laser/fix?from=materials",
+  });
+  assert.deepEqual(resolveRoute("/material-lab?view=fix&mat=%E4%BA%9A%E5%85%8B%E5%8A%9B&thick=3", desktop), {
+    tab: "device",
+    page: "device-laser-fix",
+    params: { section: "laser", subpath: "fix", mat: "亚克力", thick: "3", from: "materials" },
+    redirect: "/device/laser/fix?mat=%E4%BA%9A%E5%85%8B%E5%8A%9B&thick=3&from=materials",
+  });
+  assert.deepEqual(resolveRoute("/device/laser/fix?mat=%E4%BA%9A%E5%85%8B%E5%8A%9B&thick=3&from=materials", desktop), {
+    tab: "device",
+    page: "device-laser-fix",
+    params: { section: "laser", subpath: "fix", mat: "亚克力", thick: "3", from: "materials" },
   });
   assert.equal(canonicalRoutePath("/material-lab?mat=%E6%A4%B4%E6%9C%A8", desktop), "/material-lab?mat=%E6%A4%B4%E6%9C%A8");
-  assert.equal(canonicalRoutePath("/material-lab?view=fix", desktop), "/material-lab?view=fix");
+  assert.equal(canonicalRoutePath("/material-lab?view=fix", desktop), "/device/laser/fix?from=materials");
+  assert.equal(
+    canonicalRoutePath("/device/laser/fix?mat=%E4%BA%9A%E5%85%8B%E5%8A%9B&thick=3&from=materials", desktop),
+    "/device/laser/fix?mat=%E4%BA%9A%E5%85%8B%E5%8A%9B&thick=3&from=materials",
+  );
   assert.equal(parentOf("/material-lab?mat=%E6%A4%B4%E6%9C%A8"), "/material-lab");
-  assert.equal(parentOf("/material-lab?view=fix"), "/material-lab");
+  assert.equal(parentOf("/device/laser/fix"), "/device/laser");
+  assert.equal(parentOf("/device/laser/fix?from=materials"), "/material-lab");
+  assert.equal(parentOf("/device/laser/fix?mat=%E4%BA%9A%E5%85%8B%E5%8A%9B&thick=3&from=materials"), "/material-lab?mat=%E4%BA%9A%E5%85%8B%E5%8A%9B&thick=3");
   assert.equal(parentOf("material-lab-detail"), "/material-lab");
-  assert.equal(parentOf("material-lab-fix"), "/material-lab");
   assert.equal(routeLabel("/material-lab?mat=%E6%A4%B4%E6%9C%A8"), "椴木");
-  assert.equal(routeLabel("/material-lab?view=fix"), "让它刻得更准");
+  assert.equal(routeLabel("/device/laser/fix"), "让它刻得更准");
+
+  // 旧地址 /settings/advanced/card 与 /settings/advanced/read 跳转到材料页并分别弹出试刻/读历史卡
+  assert.deepEqual(resolveRoute("/settings/advanced/card", desktop), {
+    tab: "materials",
+    page: "material-lab",
+    params: { openTestBurn: "card" },
+    redirect: "/material-lab",
+  });
+  assert.deepEqual(resolveRoute("/settings/advanced/read", desktop), {
+    tab: "materials",
+    page: "material-lab",
+    params: { openTestBurn: "read" },
+    redirect: "/material-lab",
+  });
+  assert.equal(canonicalRoutePath("/settings/advanced/card", desktop), "/material-lab");
+  assert.equal(canonicalRoutePath("/settings/advanced/read", desktop), "/material-lab");
   assert.deepEqual(resolveRoute("/device", desktop), { tab: "device", page: "device", params: {} });
   assert.deepEqual(resolveRoute("/device/laser", desktop), { tab: "device", page: "device-laser", params: {} });
   assert.deepEqual(resolveRoute("/device/voice", desktop), { tab: "device", page: "device-voice", params: {} });

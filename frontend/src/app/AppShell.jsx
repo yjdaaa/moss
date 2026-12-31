@@ -42,7 +42,7 @@ import { ShellAuxiliaryOverlays } from "./ShellAuxiliaryOverlays.jsx";
 import { PhoneTabBar, ShellTopBar } from "./ShellChrome.jsx";
 import { SplitTabView } from "./SplitTabView.jsx";
 import { derivePillStatus } from "./connectionReducer.js";
-import { detectCameraEnabled, isAndroidClient, routeLabel } from "./routes.js";
+import { buildLaserFixPath, detectCameraEnabled, isAndroidClient, routeLabel } from "./routes.js";
 import { useAlertNavigation } from "./useAlertNavigation.js";
 import {
   AiCenterPage,
@@ -156,6 +156,8 @@ export function AppShell() {
     }
   }, [resolvedRoute.tab, resolvedRoute.page]);
 
+  const [matAddOpen, setMatAddOpen] = useState(false);
+  const testBurnOpenSeqRef = useRef(0);
   const sheets = useShellSheets({
     engraveRef,
     activeJobsRef,
@@ -164,7 +166,20 @@ export function AppShell() {
     cancelStartupProbeRef,
     activateMaterials,
   });
-  legacyRedirectRef.current = sheets.handleLegacyRedirect;
+  legacyRedirectRef.current = (params) => {
+    sheets.handleLegacyRedirect(params);
+    if (params?.openTestBurn === "card" || params?.openTestBurn === "read") {
+      activateMaterials();
+      const nonce = ++testBurnOpenSeqRef.current;
+      sheets.setTestBurnSheet((prev) => ({
+        ...prev,
+        open: true,
+        purpose: "raster",
+        initialMode: params.openTestBurn,
+        openNonce: nonce,
+      }));
+    }
+  };
 
   const approvalsEnabled = hasDesktopSession();
   const { openConnectionModal, openMake, closeMakeSheet, openTestBurn, openTwinFromMake } = sheets;
@@ -335,24 +350,6 @@ export function AppShell() {
 
     if (resolvedRoute.tab === "materials") {
       const sub = params?.subpath || "";
-      if (page === "material-lab-fix" || sub === "fix") {
-        return (
-          <FineCalibrationPage
-            connectionStatus={connectionStatus}
-            dryRunStatus={dryRunStatus}
-            initialMaterial={params?.mat || ""}
-            library={materialsLibrary}
-            machine={materialsMachine}
-            testBurn={shellTestBurn}
-            hideInlineBack={phone}
-            backLabel="材料"
-            onBack={goUp}
-            onStartTestBurn={openTestBurn}
-            onOpenJog={() => navigateTo("/device/laser/jog")}
-            onOpenConnection={openConnectionModal}
-          />
-        );
-      }
       const detailName = page === "material-lab-detail" ? params?.mat : safeDecodeSegment(sub);
       if (detailName) {
         return (
@@ -373,11 +370,15 @@ export function AppShell() {
         <MaterialsPage
           connectionStatus={connectionStatus}
           hidePageTitle={phone}
+          addSheetOpen={matAddOpen}
+          onAddSheetOpenChange={setMatAddOpen}
           library={materialsLibrary}
           machine={materialsMachine}
           onSelectMaterial={(name) => navigateTo(`/material-lab?mat=${encodeURIComponent(name)}`)}
           onStartTestBurn={openTestBurn}
-          onOpenFineCalibration={() => navigateTo("/material-lab?view=fix")}
+          onOpenFineCalibration={({ material, thickness } = {}) =>
+            navigateTo(buildLaserFixPath({ mat: material || "", thick: thickness || "", from: "materials" }))
+          }
         />
       );
     }
@@ -406,11 +407,13 @@ export function AppShell() {
         <FineCalibrationPage
           connectionStatus={connectionStatus}
           dryRunStatus={dryRunStatus}
+          initialMaterial={params?.mat || ""}
+          initialThickness={params?.thick || ""}
           library={materialsLibrary}
           machine={materialsMachine}
           testBurn={shellTestBurn}
           hideInlineBack={phone}
-          backLabel="雕刻机"
+          backLabel={params?.from === "materials" ? "材料" : "雕刻机"}
           onBack={goUp}
           onStartTestBurn={openTestBurn}
           onOpenJog={() => navigateTo("/device/laser/jog")}
@@ -585,6 +588,8 @@ export function AppShell() {
                 materialsLibrary={materialsLibrary}
                 materialsMachine={materialsMachine}
                 shellTestBurn={shellTestBurn}
+                matAddOpen={matAddOpen}
+                onMatAddOpenChange={setMatAddOpen}
                 navigateTo={navigateTo}
                 replacePath={replacePath}
                 goUp={goUp}
@@ -663,11 +668,17 @@ export function AppShell() {
             material={sheets.testBurnSheet.material}
             thickness={sheets.testBurnSheet.thickness}
             purpose={sheets.testBurnSheet.purpose}
+            initialMode={sheets.testBurnSheet.initialMode || ""}
+            openNonce={sheets.testBurnSheet.openNonce || 0}
             connectionStatus={connectionStatus}
             dryRunStatus={dryRunStatus}
             library={materialsLibrary}
             machine={materialsMachine}
             testBurn={shellTestBurn}
+            onRequestAddMaterial={() => {
+              navigateTo("/material-lab");
+              setMatAddOpen(true);
+            }}
             onSelectionChange={({ material, thickness }) =>
               sheets.setTestBurnSheet((prev) => ({
                 ...prev,
