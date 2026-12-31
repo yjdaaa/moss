@@ -315,7 +315,12 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(jevVoiceHtml, /Jev 加工反馈判断/);
     assert.doesNotMatch(jevVoiceHtml, /查看 Jev API Key|隐藏 Jev API Key|settings-btn-3/);
 
-    for (const rel of ["features/settings/PhoneLinkSection.jsx", "features/settings/ExportSettingsSection.jsx", "features/settings/ProcessTraceSection.jsx"]) {
+    for (const rel of ["features/settings/PhoneLinkSection.jsx", "features/settings/ExportSettingsSection.jsx"]) {
+      const src = readFileSync(path.join(srcRoot, rel), "utf8");
+      assert.doesNotMatch(src, /FoldHeader|m-fold/);
+      assert.match(src, /m-settings-body/);
+    }
+    for (const rel of ["features/settings/ProcessTraceSection.jsx"]) {
       const src = readFileSync(path.join(srcRoot, rel), "utf8");
       assert.match(src, /<(?:FoldHeader|Disclosure)[^>]*summary=/, `${rel} 的折叠标题须带当前值摘要`);
     }

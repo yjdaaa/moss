@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from "react";
 import { FolderOpen, FolderSearch, RotateCcw } from "lucide-react";
-import { FoldHeader } from "../../ui/FoldHeader.jsx";
 import { Button, Check, Warn } from "../../ui/index.js";
 import { showAlert } from "../../ui/appDialog.js";
 import { tauriInvoke } from "../../shared/lib/saveFile.js";
@@ -49,16 +48,11 @@ function ExportSettingsPanel() {
     }
   };
 
-  const exportSummary = !view
-    ? "读取中…"
-    : `${view.dir ? view.effective_dir : "默认下载文件夹"}${view.ask_each_time ? " · 每次询问" : ""}`;
-
   return (
-    <div className="m-ui m-card m-fold m-settings-card">
-      <FoldHeader variant="section" id="settings-export" icon={FolderOpen} title="导出" summary={exportSummary} defaultOpen={false} />
+    <div id="settings-export" className="m-ui m-card m-settings-card">
       <div className="m-settings-body">
         <p className="m-settings-desc">
-          画板 PNG、场景 JSON、G-code 下载、材料库导出都会保存到这里。不影响运行数据目录。
+          画板 PNG、场景 JSON、G 码 下载、材料库导出都会保存到这里。不影响运行数据目录。
         </p>
 
         <div className="m-export-path-box">

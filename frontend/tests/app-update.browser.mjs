@@ -17,7 +17,7 @@ async function checkSettingsDrafts(page) {
   const pin = page.locator("#settings-lan-static-pin");
   const drafts = [
     { name: "端口", field: port, value: "9765", original: "9666", reset: "09666", save: "保存端口", saved: "端口已保存" },
-    { name: "小智网关地址", field: gateway, value: "wss://gateway.invalid/?token=mock-secret", save: "保存端点", saved: "已保存，重启后连接" },
+    { name: "小智接入地址", field: gateway, value: "wss://gateway.invalid/?token=mock-secret", save: "保存接入地址", saved: "已保存，重启后连接" },
     { name: "固定配对码", field: pin, value: "580321", save: "保存固定码", saved: "固定配对码已保存" },
   ];
   const checkPrompt = async (...names) => {
@@ -33,7 +33,7 @@ async function checkSettingsDrafts(page) {
   for (const { name, field, value, original = "", reset = "", save, saved } of drafts) {
     const entry = page.getByTestId(field === pin ? "settings-entry-phone" : "settings-entry-advanced");
     await entry.click();
-    if (field === pin) await page.getByRole("button", { name: /手机连接/ }).click();
+    if (field === pin) await pin.waitFor({ state: "visible" });
     await field.fill(value);
     await back.click();
     await discard.or(settings).waitFor();
