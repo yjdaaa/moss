@@ -1515,9 +1515,9 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   assert.ok(exitRadio && !/\bchecked(?:="")?/.test(exitRadio[0]), "关闭确认弹窗重新打开时完全退出不得默认选中");
   assert.match(closeHtml, /<input type="checkbox"\/><span>记住我的选择/, "关闭确认弹窗重新打开时记住选择须重置为未勾选");
 
-  // C-13 行为测试：LiveDebugTraces 点击「清空对话记录」实际弹出的确认框必须使用合法 warning + danger + defaultFocus=cancel
-  const [{ LiveDebugTraces }, appDialog] = await Promise.all([
-    ssrServer.ssrLoadModule("/src/features/voice/builtin/LiveDebugTraces.jsx"),
+  // C-13 行为测试：HistorySettings 点击「清空对话记录」实际弹出的确认框必须使用合法 warning + danger + defaultFocus=cancel
+  const [{ HistorySettings }, appDialog] = await Promise.all([
+    ssrServer.ssrLoadModule("/src/features/voice/PrivacyPages.jsx"),
     ssrServer.ssrLoadModule("/src/ui/appDialog.js"),
   ]);
   const traceStatus = {
@@ -1537,7 +1537,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
     registry_bindings: {},
     local: { settings: {}, models: [] },
   };
-  const tracesTree = captureElementTree(LiveDebugTraces.type, { builtin: { status: traceStatus } });
+  const tracesTree = captureElementTree(HistorySettings, { builtin: { status: traceStatus } });
   const clearTracesBtn = findElement(tracesTree, (el) => el.props?.id === "voice-debug-trace-clear");
   assert.ok(clearTracesBtn?.props?.onClick, "存在对话记录时须渲染清空按钮");
   const clearDialogs = [];

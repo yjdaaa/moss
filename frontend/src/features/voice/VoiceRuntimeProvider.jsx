@@ -46,8 +46,13 @@ export function VoiceRuntimeProvider({ enabled, path, navigate, children }) {
   const onAdvanced = path === "/settings/advanced" || path.startsWith("/settings/advanced/");
   const active = enabled && (path === "/device/voice" || path.startsWith("/device/voice/") || onAdvanced);
   const settings = useVoiceSettings(active, path);
+  // 两栏布局会按路径重建右页。仅在这次进入隐私页时传递搜索词，不进 URL 或浏览器存储。
+  const [exportFilter, setExportFilter] = useState("");
+  useLayoutEffect(() => {
+    if (path !== "/device/voice/priv") setExportFilter("");
+  }, [path]);
   return (
-    <Settings.Provider value={settings}>
+    <Settings.Provider value={{ ...settings, exportFilter, setExportFilter }}>
       {/* 本机 AI 调试入口由宿主提供，官方小智模式下高级页的 AI 测试卡片也要实时状态 */}
       <BuiltinProvider active={active && (settings.mode === "builtin" || onAdvanced)}>{children}</BuiltinProvider>
     </Settings.Provider>

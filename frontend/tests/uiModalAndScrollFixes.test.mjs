@@ -577,7 +577,7 @@ test("全站基础控件等高对齐与「对话记录与排障」样式回归�
 
   const tracesSrc = fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/LiveDebugTraces.jsx"), "utf8")
     + fs.readFileSync(path.join(SRC_DIR, "features/voice/builtin/ChatTraceItem.jsx"), "utf8");
-  assert.match(tracesSrc, /<label className="m-chat-inline-field">[\s\S]*?保留时长/, "保留时长下拉不得套在顶部对齐的勾选行中");
+  assert.match(fs.readFileSync(path.join(SRC_DIR, "features/voice/PrivacyPages.jsx"), "utf8"), /<Row title="保留多久" trailing=\{<select className="m-chat-select"/, "保留时长下拉不得套在顶部对齐的勾选行中");
   assert.match(tracesSrc, /className="m-chat-bubble-text"/, "对话正文须包裹 .m-chat-bubble-text 防长文折行错位");
   assert.match(tracesSrc, /m-chat-tag/, "对话记录标题栏胶囊须使用统一高度 .m-chat-tag");
 });

@@ -4,37 +4,42 @@ import VoiceContextCard, { useVoiceContext } from "./VoiceContextCard.jsx";
 import VoiceSpeakerCard from "./VoiceSpeakerCard.jsx";
 import VoiceHomeCard from "./VoiceHomeCard.jsx";
 import { LiveDebugTraces, useChatLog } from "./builtin/LiveDebugTraces.jsx";
-import { CHAT_LOG_RETENTION_OPTIONS, retentionLabel, chatLogStatsText } from "../../voiceState/chatLogHistory.js";
-import { useVoiceBuiltin } from "./VoiceRuntimeProvider.jsx";
+import { CHAT_LOG_RETENTION_OPTIONS, chatLogStatsDetail, chatLogStatsText } from "../../voiceState/chatLogHistory.js";
+import { useVoiceBuiltin, useVoiceRuntime } from "./VoiceRuntimeProvider.jsx";
 
-function HistorySettings({ builtin, go }) {
+export function HistorySettings({ builtin, go, exportFilter }) {
   const log = useChatLog({ builtin });
+  const [filter, setFilter] = React.useState(exportFilter || "");
   const busy = log.saving || log.exporting || !builtin.status || Boolean(builtin.status.error || builtin.busy);
   const empty = (log.stats?.count ?? log.items.length) === 0;
-  return <>
+  return <section id="voice-history-settings">
     <Group label="对话记录" note="文字与录音只存在这台电脑上。关闭保存不会删除已有记录。">
-      <Row title="保存对话记录" trailing={<Switch label="保存对话记录" checked={log.enabled}
+      <Row title="保存对话记录" trailing={<Switch id="voice-debug-trace-switch" label="保存对话记录" checked={log.enabled}
         disabled={busy} onChange={log.toggleDebug} />} />
-      <Row title="保存完整过程和原始录音" subtitle="排查问题时用" trailing={<Switch label="保存完整过程和原始录音"
+      <Row title="保存完整过程和原始录音" subtitle="排查问题时用" trailing={<Switch id="voice-process-trace-switch" label="保存完整过程和原始录音"
         checked={log.processTraceEnabled} disabled={busy} onChange={log.toggleProcessTrace} />} />
-      <Disclosure title="保留多久" summary={retentionLabel(log.retentionDays)}>
-        {CHAT_LOG_RETENTION_OPTIONS.map(({ days, label }) => <Row key={days} title={label} disabled={busy}
-          selected={days === log.retentionDays} onClick={() => log.changeRetention(String(days))} />)}
-      </Disclosure>
-      <Row title="查看对话记录" subtitle={log.stats && chatLogStatsText(log.stats)} chevron onClick={() => go("chat")} />
+      <Row title="保留多久" trailing={<select className="m-chat-select" id="voice-chat-log-retention"
+        aria-label="对话记录与录音保留时长" value={log.retentionDays} disabled={busy}
+        onChange={(e) => void log.changeRetention(e.target.value)}>
+        {CHAT_LOG_RETENTION_OPTIONS.map(({ days, label }) => <option key={days} value={days}>{label}</option>)}
+      </select>} />
+      <Row title="查看对话记录" subtitle={log.stats && <span id="voice-chat-log-stats">{chatLogStatsText(log.stats)}
+        {log.stats.count > 0 && `（${chatLogStatsDetail(log.stats)}）`}</span>} chevron onClick={() => go("chat")} />
       <Disclosure title="导出和清空">
-        <Row title="导出 JSON" disabled={busy || empty} onClick={() => log.exportHistory("json")} />
-        <Row title="导出 Markdown" disabled={busy || empty} onClick={() => log.exportHistory("markdown")} />
-        <Row title="清空完整过程和录音" disabled={busy} danger onClick={log.clearProcessTrace} />
-        <Row title="清空全部对话记录" disabled={busy} danger onClick={log.clearDebug} />
+        {filter && <Row title="仅导出当前搜索结果" subtitle={filter} trailing={<button type="button" onClick={() => setFilter("")}>取消筛选</button>} />}
+        <Row id="voice-chat-log-export-json" title="导出 JSON" disabled={busy || empty} onClick={() => log.exportHistory("json", { filter })} />
+        <Row id="voice-chat-log-export-md" title="导出 Markdown" disabled={busy || empty} onClick={() => log.exportHistory("markdown", { filter })} />
+        {(!log.stats || log.stats.trace?.bytes > 0) && <Row id="voice-trace-clear" title="清空完整过程和录音" disabled={busy} danger onClick={log.clearProcessTrace} />}
+        <Row id="voice-debug-trace-clear" title="清空全部对话记录" disabled={busy} danger onClick={log.clearDebug} />
       </Disclosure>
     </Group>
-    {log.lowDisk && <Warn>磁盘剩余不足 5 GB，已暂停保存录音。文字记录照常保存。</Warn>}
+    {log.lowDisk && <Warn id="voice-trace-low-disk">磁盘剩余不足 5 GB，已暂停保存录音。文字记录照常保存。</Warn>}
     {log.feedback && <p role="status">{log.feedback}</p>}
-  </>;
+  </section>;
 }
 
 export function PrivacyPage({ go }) {
+  const { exportFilter } = useVoiceRuntime();
   const builtin = useVoiceBuiltin();
   const memory = useVoiceContext({ status: builtin.status });
   return <>
@@ -46,13 +51,18 @@ export function PrivacyPage({ go }) {
       <Row title="分清是谁在说话" subtitle="管理声纹和按人记忆" chevron onClick={() => go("who")} />
     </Group>
     {memory.error && <Warn tone="error">{memory.error}</Warn>}
-    <HistorySettings builtin={builtin} go={go} />
+    <HistorySettings exportFilter={exportFilter} builtin={builtin} go={go} />
   </>;
 }
 
-export function ChatPage() {
+export function ChatPage({ go }) {
+  const { setExportFilter } = useVoiceRuntime();
+  const onHistorySettings = (query) => {
+    setExportFilter(query);
+    go("priv");
+  };
   const builtin = useVoiceBuiltin();
-  return <div className="m-voice-embedded"><LiveDebugTraces builtin={builtin} /></div>;
+  return <div className="m-voice-embedded"><LiveDebugTraces onSettings={onHistorySettings} builtin={builtin} /></div>;
 }
 
 export function MemoryPage() {
