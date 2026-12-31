@@ -37,7 +37,16 @@ try {
       if (command === 'voice_home_approvals') return { can_control: false, approvals: [{
         approval_id: 'desk-action', entity_id: 'light.desk', service: 'light.turn_on', status: 'pending',
         summary: '家居动作 /api/services/light/turn_on → light.desk，等待电脑批准',
-        parameters: { brightness: 80 }, digest: 'desk-digest', can_approve: false,
+        parameters: { brightness: 80, transition: 0, extra: { mode: 'eco' } }, digest: 'desk-digest', can_approve: false,
+        device_suffix: 'desk', expires_at: 1790000000,
+      }, {
+        approval_id: 'missing-device', entity_id: 'climate.unknown', service: 'climate.set_temperature', status: 'pending',
+        summary: '家居动作 /api/services/climate/set_temperature → climate.unknown，等待电脑批准',
+        parameters: { temperature: 26, fan_speed: 'low' }, digest: 'climate-digest', can_approve: false,
+        device_suffix: 'room', expires_at: 1790000000,
+      }, {
+        approval_id: 'unknown-action', entity_id: 'light.desk', service: 'light.custom_scene', status: 'pending',
+        summary: '切换书桌灯场景', parameters: {}, digest: 'scene-digest', can_approve: false,
         device_suffix: 'desk', expires_at: 1790000000,
       }] };
       if (command === 'voice_home_token_save') { credential += 1; configured = input.action === 'set'; return { credential_revision: credential, key_configured: configured }; }
@@ -202,13 +211,25 @@ try {
   assert.ok(await page.evaluate(() => window.__calls.filter(c => c.input?.settings?.base_url === 'https://other.example.test/')
     .every(c => c.input.settings.entities.every(e => e.policy === 'ask'))));
   await page.evaluate(() => window.renderHome('home'));
-  const approval = page.locator('#home-approvals li');
-  await approval.waitFor();
-  assert.match(await approval.innerText(), /打开书桌灯/);
-  assert.doesNotMatch(await approval.innerText(), /light\.desk|turn_on|brightness|desk-digest/);
+  const approvals = page.locator('#home-approvals li');
+  await approvals.nth(2).waitFor();
+  assert.equal(await approvals.locator('details[open]').count(), 0);
+  const approval = approvals.first();
+  const known = await approval.innerText();
+  assert.match(known, /打开书桌灯/);
+  assert.match(known, /亮度：80/);
+  assert.match(known, /transition：0/);
+  assert.ok(known.includes('extra：{"mode":"eco"}'));
+  assert.doesNotMatch(known, /light\.desk|turn_on|desk-digest/);
   assert.ok(await approval.getByRole('button').isDisabled());
+  const missing = await approvals.nth(1).innerText();
+  for (const text of ['climate.unknown', '调节温度', '温度：26', '风速：low']) assert.ok(missing.includes(text), text);
+  const unknown = await approvals.nth(2).innerText();
+  assert.match(unknown, /书桌灯/);
+  assert.match(unknown, /light\.custom_scene/);
+  assert.doesNotMatch(unknown, /无附加参数|动作参数|scene-digest/);
   await approval.locator('summary').click();
-  const details = await approval.innerText();
+  const details = await approval.locator('details').innerText();
   for (const field of ['light.desk', 'light.turn_on', 'brightness', '80', 'desk-digest', '/api/services/light/turn_on']) {
     assert.ok(details.includes(field), field);
   }
