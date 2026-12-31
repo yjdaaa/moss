@@ -287,7 +287,7 @@ export function CameraPage({
         await exportFile(blob, filename, "摄像头照片");
       } else if (isMjpegSource) {
         const { blob } = await exportBlobFramePng(mjpeg.latestBlobRef.current, viewPrefs);
-        const filename = cameraDownloadFilename(null, "局域网摄像头", "image/png");
+        const filename = cameraDownloadFilename(null, "网络摄像头", "image/png");
         await exportFile(blob, filename, "摄像头照片");
       } else {
         const blob = await exportImageFramePng(xiaozhi.frame, viewPrefs);
@@ -349,7 +349,7 @@ export function CameraPage({
           height: captured.height,
           mirror: Boolean(viewPrefs.mirror),
           flip180: Boolean(viewPrefs.flip180),
-          device: "局域网摄像头",
+          device: "网络摄像头",
           temporary: true,
         });
       } else {
@@ -556,12 +556,12 @@ export function CameraPage({
       <div className="m-page-in">
         {embedded ? (
           <SplitPaneHeader title="摄像头" subtitle="本机、手机或网络画面" />
-        ) : (
+        ) : !phone ? (
           <>
-            {!phone && <div className="m-page-back"><LinkButton back onClick={onBack}>设备</LinkButton></div>}
+            <div className="m-page-back"><LinkButton back onClick={onBack}>设备</LinkButton></div>
             <h1 className="m-page-h1">摄像头</h1>
           </>
-        )}
+        ) : null}
         <section className={`m-camera-stage${hasExportableFrame ? " is-live" : " is-empty"}`} aria-label="摄像头画面">
           <CameraViewport
             viewportRef={viewportRef}

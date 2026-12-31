@@ -5,6 +5,7 @@ import { MJPEG_QUICK_PRESETS } from "./cameraState.js";
 import { VoiceCameraSwitch } from "./VoiceCameraAccess.jsx";
 
 export function NetworkCameraSettings({
+  embedded = false,
   showSourceTabs,
   mjpegCaps,
   mjpegStatusPill,
@@ -36,6 +37,10 @@ export function NetworkCameraSettings({
   voiceAccess,
   onNavigate,
 }) {
+  const showInlineStatusRow = (!embedded || !showSourceTabs) && (
+    mjpeg.isConnecting || mjpeg.isReconnecting || mjpeg.isInterrupted || mjpeg.status === "error"
+  );
+
   return (
     <div
       className="m-camera-panel"
@@ -44,14 +49,16 @@ export function NetworkCameraSettings({
       aria-labelledby={showSourceTabs ? "camera-source-mjpeg" : undefined}
     >
       <div id={showSourceTabs ? "camera-mjpeg-panel" : undefined}>
-        <Row
-          title={mjpegCaps.canWatchShare ? "电脑分享画面" : "局域网视频"}
-          trailing={(
-            <Pill tone={mjpegStatusPill.tone} id="camera-mjpeg-status-pill">
-              {mjpegStatusPill.label}
-            </Pill>
-          )}
-        />
+        {showInlineStatusRow ? (
+          <Row
+            title={mjpegCaps.canWatchShare ? "电脑分享画面" : "网络摄像头"}
+            trailing={(
+              <Pill tone={mjpegStatusPill.tone} id="camera-mjpeg-status-pill">
+                {mjpegStatusPill.label}
+              </Pill>
+            )}
+          />
+        ) : null}
 
         {mjpegCaps.canWatchShare ? (
           <CardBlock id="camera-mjpeg-remote-card">
@@ -66,7 +73,7 @@ export function NetworkCameraSettings({
                 ref={mjpegUrlInputRef}
                 id="camera-mjpeg-url"
                 type="url"
-                label="MJPEG 视频流地址"
+                label="视频流地址"
                 placeholder="http://<device-ip>:81/stream"
                 value={mjpegUrlInput}
                 disabled={mjpeg.savingSettings}

@@ -109,13 +109,13 @@ export function CameraNotices({
 
       {showMjpegCorrupt ? (
         <Warn tone="warn" id="camera-mjpeg-corrupt-hint">
-          {mjpeg.settings?.warning || "已保存的局域网摄像头配置或凭据已损坏，请重新保存或点击「清除配置」。"}
+          {mjpeg.settings?.warning || "已保存的网络摄像头配置或凭据已损坏，请重新保存或点击「清除配置」。"}
         </Warn>
       ) : null}
 
       {showMjpegDirty ? (
         <Warn tone="warn" id="camera-mjpeg-dirty-hint">
-          局域网视频设置已修改，请先点击「保存摄像头设置」后再连接。
+          网络摄像头设置已修改，请先点击「保存摄像头设置」后再连接。
         </Warn>
       ) : null}
 

@@ -1178,7 +1178,7 @@ try {
   await page.locator("#camera-mjpeg-canvas").waitFor({ state: "visible", timeout: 5000 });
   await page.locator("#camera-resolution").waitFor({ state: "visible", timeout: 5000 });
   assert.equal((await page.locator("#camera-resolution").innerText()).trim(), "320 × 240");
-  assert.equal((await page.locator("#camera-source-pill").innerText()).trim(), "局域网视频");
+  assert.equal((await page.locator("#camera-source-pill").innerText()).trim(), "网络摄像头");
   assert.match((await page.locator("#camera-live-pill").innerText()).trim(), /已分享给手机/);
   assert.equal(mjpegServerState.sessionCalls.length, 1);
   assert.equal(mjpegServerState.sessionCalls[0].share_lan, true);

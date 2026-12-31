@@ -135,6 +135,12 @@
   gap: 8px;
 }
 
+.m-camera .m-camera-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .m-camera .m-camera-notices {
   display: flex;
   flex-direction: column;
@@ -292,12 +298,6 @@
   flex-direction: column;
 }
 
-.m-camera .m-camera-device-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .m-camera .m-camera-divider-top {
   position: relative;
 }
@@ -317,6 +317,18 @@
 .m-camera .m-camera-source-cards {
   margin-top: 0;
   margin-bottom: 18px;
+}
+
+.m-camera .m-camera-source-cards[data-count="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+html.is-tablet-portrait .m-camera .m-camera-source-cards[data-count="3"] {
+  gap: 10px;
+}
+
+html.is-tablet-portrait .m-camera .m-camera-source-cards[data-count="3"] .m-split-card-btn {
+  padding: 12px 10px;
 }
 
 .m-camera.is-embedded .m-camera-stage {
@@ -361,8 +373,25 @@ html:is(.is-phone, .is-tablet) .m-camera .m-camera-select {
 
 html.is-phone .m-camera .m-camera-toolbar {
   justify-content: center;
+  gap: 8px;
+  padding: 10px;
 }
 
-html:is(.is-phone, .is-tablet) .m-camera .m-camera-toolbar .m-btn {
+html.is-phone .m-camera .m-camera-toolbar-group {
+  justify-content: center;
+  gap: 6px;
+}
+
+html.is-handset .m-camera .m-camera-toolbar .m-btn {
+  padding-inline: 10px;
+  font-size: var(--m-fs-13);
+}
+
+html.is-handset .m-camera .m-camera-zoom-group {
+  gap: 4px;
+}
+
+html:is(.is-phone, .is-tablet) .m-camera .m-camera-toolbar .m-btn,
+html:is(.is-phone, .is-tablet) .m-camera .m-chip {
   min-height: 44px;
 }

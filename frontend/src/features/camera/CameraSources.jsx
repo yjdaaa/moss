@@ -1,6 +1,6 @@
 import React from "react";
 import { ArrowUpRight, Lock, Radio } from "lucide-react";
-import { Button, CardBlock, Pill, Row } from "../../ui/index.js";
+import { Button, CardBlock, Chip, Pill, Row } from "../../ui/index.js";
 import { CAMERA_SOURCE_MJPEG, CAMERA_SOURCE_USB, USB_FPS_PRESETS, USB_RESOLUTION_PRESETS } from "./cameraState.js";
 import { requestVoiceGoto } from "../../shared/lib/voiceRoutePaths.js";
 import { NetworkCameraSettings } from "./NetworkCameraSettings.jsx";
@@ -33,9 +33,9 @@ export function CameraSources({
   const sourceSubtitle = (srcKey) => {
     if (srcKey === CAMERA_SOURCE_USB) return usbStatusPill.label;
     if (srcKey === CAMERA_SOURCE_MJPEG) {
-      return mjpeg.isStreaming || mjpeg.isConnecting || mjpeg.isReconnecting
+      return mjpeg.isStreaming || mjpeg.isConnecting || mjpeg.isReconnecting || mjpeg.isInterrupted || mjpeg.status === "error"
         ? mjpegStatusPill.label
-        : (mjpegCaps.canWatchShare ? "观看电脑分享画面" : "用闲置手机当摄像头");
+        : (mjpegCaps.canWatchShare ? "观看电脑分享画面" : "用闲置手机或网络摄像头");
     }
     return xiaozhi.view.devices.length > 0
       ? `${xiaozhi.view.devices.length} 台已允许`
@@ -73,7 +73,12 @@ export function CameraSources({
                 <Icon />
               </span>
               <b className="m-split-card-title">{meta.label}</b>
-              <span className="m-split-card-sub">{sourceSubtitle(srcKey)}</span>
+              <span
+                className="m-split-card-sub"
+                id={srcKey === CAMERA_SOURCE_MJPEG ? "camera-mjpeg-status-pill" : undefined}
+              >
+                {sourceSubtitle(srcKey)}
+              </span>
             </button>
           );
         })}
@@ -128,14 +133,6 @@ export function CameraSources({
           aria-labelledby={showSourceTabs ? "camera-source-usb" : undefined}
         >
           <div id={showSourceTabs ? "camera-usb-panel" : undefined}>
-            <Row
-              title="本机摄像头"
-              trailing={(
-                <Pill tone={usbStatusPill.tone} id="camera-usb-status-pill">
-                  {usbStatusPill.label}
-                </Pill>
-              )}
-            />
             <Row
               title={<label htmlFor="camera-usb-device-select">用哪个摄像头</label>}
               trailing={(
@@ -205,28 +202,26 @@ export function CameraSources({
             {usb.isLive && (usb.hardwareControls.canLockFocus || usb.hardwareControls.canLockExposure) ? (
               <CardBlock className="m-camera-actions" id="camera-usb-hw-controls">
                 {usb.hardwareControls.canLockFocus ? (
-                  <Button
-                    size="sm"
-                    variant={usb.hardwareControls.focusLocked ? "pri" : "sec"}
+                  <Chip
                     id="camera-usb-focus-lock"
+                    active={usb.hardwareControls.focusLocked}
                     aria-pressed={usb.hardwareControls.focusLocked}
-                    icon={<Lock aria-hidden="true" />}
+                    icon={<Lock size={14} aria-hidden="true" />}
                     onClick={() => void usb.toggleFocusLock()}
                   >
                     {usb.hardwareControls.focusLocked ? "已锁对焦" : "锁定对焦"}
-                  </Button>
+                  </Chip>
                 ) : null}
                 {usb.hardwareControls.canLockExposure ? (
-                  <Button
-                    size="sm"
-                    variant={usb.hardwareControls.exposureLocked ? "pri" : "sec"}
+                  <Chip
                     id="camera-usb-exposure-lock"
+                    active={usb.hardwareControls.exposureLocked}
                     aria-pressed={usb.hardwareControls.exposureLocked}
-                    icon={<Lock aria-hidden="true" />}
+                    icon={<Lock size={14} aria-hidden="true" />}
                     onClick={() => void usb.toggleExposureLock()}
                   >
                     {usb.hardwareControls.exposureLocked ? "已锁曝光" : "锁定曝光"}
-                  </Button>
+                  </Chip>
                 ) : null}
               </CardBlock>
             ) : null}
@@ -234,6 +229,7 @@ export function CameraSources({
         </div>
       ) : isMjpegSource ? (
         <NetworkCameraSettings
+          embedded={embedded}
           showSourceTabs={showSourceTabs}
           mjpegCaps={mjpegCaps}
           mjpegStatusPill={mjpegStatusPill}
@@ -249,10 +245,6 @@ export function CameraSources({
           role={showSourceTabs ? "tabpanel" : undefined}
           aria-labelledby={showSourceTabs ? "camera-source-xiaozhi" : undefined}
         >
-          <Row
-            title="小智设备"
-            trailing={<Pill tone="neutral">{xiaozhi.view.devices.length} 台已允许</Pill>}
-          />
           {xiaozhi.view.devices.length === 0 ? (
             <CardBlock className="m-camera-stack" id="camera-no-devices">
               <p className="m-camera-note">
@@ -281,7 +273,9 @@ export function CameraSources({
                 const metaParts = [
                   dev.ip,
                   dev.model,
-                  liveHasCamera === true ? "支持拍照" : liveHasCamera === false ? "不支持拍照" : (liveOnline ? "正在读取能力…" : ""),
+                  liveOnline
+                    ? (liveHasCamera === true ? "支持拍照" : liveHasCamera === false ? "不支持拍照" : "正在读取能力…")
+                    : "",
                 ].filter(Boolean);
                 return (
                   <Row
@@ -328,7 +322,7 @@ export function CameraSources({
                     icon={<ArrowUpRight aria-hidden="true" />}
                     onClick={() => onNavigate("/device/voice")}
                   >
-                    语音中心
+                    打开小智
                   </Button>
                 ) : null}
               </div>

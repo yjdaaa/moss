@@ -1,7 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import { Camera, Pause, Play, RefreshCw, Square, Wifi, X } from "lucide-react";
 import { Button, Empty, Pill } from "../../ui/index.js";
-import { formatBytes } from "../../shared/voice/voiceState.js";
 
 function formatCaptureTime(seconds) {
   if (!seconds) return "—";
@@ -224,12 +223,12 @@ export function CameraViewport({
               icon={<Wifi />}
               title={
                 mjpeg.isConnecting
-                  ? "正在连接局域网视频…"
+                  ? "正在连接网络摄像头…"
                   : mjpegCaps.canWatchShare
                     ? "还没有画面"
                     : mjpeg.settings?.configured
                       ? "还没有画面"
-                      : "请先在下方保存局域网视频地址"
+                      : "请先在下方保存网络摄像头地址"
               }
               detail={
                 mjpegCaps.canWatchShare
@@ -256,12 +255,12 @@ export function CameraViewport({
                   }}
                   title={
                     mjpeg.isConnecting
-                      ? "取消正在建立的局域网视频连接"
+                      ? "取消正在建立的网络摄像头连接"
                       : !mjpegCanConnect
-                        ? (mjpegDirty ? "地址或凭据有未保存改动，请先保存摄像头设置" : "请先在下方填写并保存局域网视频地址")
+                        ? (mjpegDirty ? "地址或凭据有未保存改动，请先保存摄像头设置" : "请先在下方填写并保存网络摄像头地址")
                         : mjpegCaps.canWatchShare
-                          ? "观看电脑端当前分享的局域网视频流"
-                          : "连接已保存的局域网 MJPEG 视频流"
+                          ? "观看电脑端当前分享的网络摄像头画面"
+                          : "连接已保存的网络摄像头"
                   }
                 >
                   {mjpegActionLabel}
@@ -272,7 +271,7 @@ export function CameraViewport({
           {mjpeg.isStreaming && mjpeg.hasFrame ? (
             <div className="m-camera-overlay m-camera-overlay-top">
               <Pill tone="ok" id="camera-source-pill">
-                {mjpegCaps.canWatchShare ? "电脑分享画面" : "局域网视频"}
+                {mjpegCaps.canWatchShare ? "电脑分享画面" : "网络摄像头"}
               </Pill>
               <Pill tone="ok" id="camera-live-pill">
                 {mjpegCaps.canWatchShare ? "旁观中" : mjpeg.activeShareLan ? "实时流中 · 已分享给手机" : "实时流中"}
@@ -390,7 +389,6 @@ export function CameraViewport({
               <span className="m-camera-meta-chip m-num" id="camera-resolution">
                 {xiaozhi.frame.width} × {xiaozhi.frame.height}
               </span>
-              <span className="m-camera-meta-chip">{formatBytes(xiaozhi.frame.size_bytes || 0)}</span>
               <span className="m-camera-meta-chip">抓拍于 {formatCaptureTime(xiaozhi.frame.captured_at)}</span>
             </div>
           ) : null}

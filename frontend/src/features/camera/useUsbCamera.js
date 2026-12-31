@@ -42,7 +42,7 @@ const EMPTY_HW_CONTROLS = Object.freeze({
 });
 const USB_FRAME_FREEZE_TIMEOUT_MS = 3000;
 const USB_FRAME_FREEZE_CHECK_MS = 1000;
-const USB_FRAME_FROZEN_NOTICE = "画面已停住，请重新开始预览";
+const USB_FRAME_FROZEN_NOTICE = "画面已停住，请重新点击「打开摄像头」";
 
 function pickAutoControlMode(modes) {
   if (modes.includes("continuous")) return "continuous";
@@ -464,7 +464,7 @@ export function useUsbCamera({
         setActiveDeviceLabel("");
         setHardwareControls({ ...EMPTY_HW_CONTROLS });
         setNotice("");
-        setError("所选摄像头已断开连接，请检查 USB 接线后重新开始预览（重新插回后将自动识别）。");
+        setError("所选摄像头已断开连接，请检查 USB 接线后重新点击「打开摄像头」（重新插回后将自动识别）。");
         void refreshDevices();
       };
 
@@ -686,7 +686,7 @@ export function useUsbCamera({
     const stopOnHide = () => {
       const wasActive = statusRef.current === "live" || statusRef.current === "starting";
       if (wasActive) {
-        stop({ reasonNotice: "窗口已隐藏，已自动停止本机摄像头预览；需要查看时请重新点击「开始预览」。" });
+        stop({ reasonNotice: "窗口已隐藏，已自动停止本机摄像头预览；需要查看时请重新点击「打开摄像头」。" });
       }
     };
     const onVisibility = () => {
