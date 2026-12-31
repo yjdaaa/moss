@@ -81,6 +81,7 @@ await scenario("备用供应商地址改过：提示并要求单独重新确认�
 }, async ({ page, state }) => {
   await openGroup(page, "builtin-model-llm");
   const cfg = cfgOf(page, "voice_llm");
+  await cfg.locator("[data-fallback-stale]").first().waitFor();
   assert.equal(await cfg.locator("[data-fallback-stale]").count(), 1, "要提示备用供应商的地址改过");
   // 单独重新确认：认下新地址
   await cfg.locator("[data-reconfirm-fallback]").click();
@@ -152,7 +153,7 @@ for (const [label, breakIt, stillChecked] of [
   await scenario(`状态一致：${label}`, (state) => { useCloudAsr(state); breakIt(state); }, async ({ page }) => {
     await openGroup(page, "builtin-model-asr");
     const cfg = cfgOf(page, "voice_asr");
-    await cfg.locator("[data-provider-list]").waitFor();
+    await cfg.locator("[data-provider-list] [data-bound-state]").first().waitFor();
     await assertNotInUse(cfg, label, "列表");
     assert.equal(await checked(cfg, "p_deepgram"), String(stillChecked));
     await cfg.locator('[data-open-source="p_deepgram"]').click();

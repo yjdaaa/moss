@@ -7,6 +7,7 @@
 // Run: node scripts/test-frontend-browser.mjs open-drop-search
 import assert from "node:assert/strict";
 import { openApp, openAppEnv, PHONES } from "./_appFixture.mjs";
+import { trackApiRequests, waitUntil } from "./_harness.mjs";
 
 const SIMPLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20"><rect x="2" y="2" width="36" height="16" fill="none" stroke="#000" stroke-width="1"/></svg>`;
 const SIMPLE_DXF = [
@@ -147,14 +148,16 @@ try {
     });
     try {
       st.recent = makeWorks(st);
+      const settled = trackApiRequests(page);
       await open("/");
       await page.locator('[data-testid="home-make-text"]').waitFor();
 
       // 首页只按 50 条拉近期作品，不因作品页搜索变慢
-      assert.ok(
-        recentRequests.some((r) => r.limit === 50 && r.include_drafts === false),
-        `首页应按 50 条拉近期作品，实际: ${JSON.stringify(recentRequests)}`,
+      await waitUntil(
+        () => recentRequests.some((r) => r.limit === 50 && r.include_drafts === false),
+        () => `首页按 50 条拉近期作品，实际: ${JSON.stringify(recentRequests)}`,
       );
+      await settled();
       assert.equal(
         recentRequests.some((r) => r.limit === 200),
         false,
@@ -424,6 +427,7 @@ try {
       await page.locator('[data-testid="global-search-group-materials"]').waitFor();
       const matItems = page.locator('[data-testid="global-search-item"][data-group="materials"]');
       const workItems = page.locator('[data-testid="global-search-item"][data-group="works"]');
+      await workItems.first().waitFor(); // 作品晚到会改变默认选中的是哪一条
       assert.equal(await matItems.count(), 4, "搜木头命中 5 种木质材料时每组严格限 4 条");
       assert.ok((await workItems.count()) <= 4, "作品组同样严格限 4 条");
       assert.match(await matItems.first().innerText(), /椴木|竹板|胡桃木/);
@@ -664,7 +668,7 @@ try {
 
       await open("/?p=works");
       await page.getByTestId("works-search-input").fill("杯垫");
-      assert.equal(await page.getByTestId("work-item").count(), 2);
+      await waitUntil(async () => await page.getByTestId("work-item").count() === 2, "手机作品页搜「杯垫」得到 2 件");
       const overflowWorks = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(overflowWorks <= 1, `手机作品页无横向溢出 (${overflowWorks})`);
 

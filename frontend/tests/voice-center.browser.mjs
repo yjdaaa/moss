@@ -1370,6 +1370,8 @@ try {
   await visit("model/more", "加工反馈模型");
   await openGroup("official-jev");
   const feedbackSwitch = page.locator("#voice-official-jev-enabled");
+  // 状态没读回来时开关是未勾选、不可用，uncheck() 会当成已经关掉而不点：先等到真实状态
+  await page.locator("#voice-official-jev-enabled:enabled:checked").waitFor({ state: "attached" });
   await feedbackSwitch.uncheck();
   await waitUntil(() => state.httpSettingsCalls?.at(-1)?.jev_enabled === false);
   assert.deepEqual(state.httpSettingsCalls.at(-1), { jev_enabled: false });

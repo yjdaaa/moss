@@ -3,6 +3,7 @@
 // 不改导出与 sceneRev 且零新请求、刷新保留与损坏回退、板子上画图框选、弹层隐藏把手、居中视图。
 import assert from "node:assert/strict";
 import { openApp, openAppEnv } from "./_appFixture.mjs";
+import { trackApiRequests } from "./_harness.mjs";
 
 const RECT_ID = "board-test-rect";
 const INIT_RECT = {
@@ -131,6 +132,8 @@ const readSceneView = () =>
 
 page.setDefaultTimeout(10000);
 
+const settled = trackApiRequests(page);
+
 try {
   await open("/draw");
   await ready();
@@ -245,6 +248,7 @@ try {
   await ready();
   await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
   const sceneBeforeDrag = await page.evaluate(() => localStorage.getItem("moss.draw.scene.v1"));
+  await settled();
   const previewCountBefore = drawPreviewCount;
   const statePostBefore = drawStatePostCount;
   const postsBefore = st.posts.length;
@@ -320,6 +324,7 @@ try {
   // 等待超过自动预览防抖（500 ms）与场景保存防抖（600 ms），确认零新请求、预览未过期、scene 未变
   await page.waitForTimeout(800);
   await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await settled();
   const sceneAfterDrag = await page.evaluate(() => localStorage.getItem("moss.draw.scene.v1"));
   assert.equal(drawPreviewCount, previewCountBefore, "拖改锁板子不得触发任何新预览请求");
   assert.equal(drawStatePostCount, statePostBefore, "拖改锁板子不得同步 /api/draw/state");

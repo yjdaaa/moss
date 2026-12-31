@@ -4,7 +4,7 @@
 // 全部为回环假数据：不连设备、不连真实后端。
 // Run: node tests/voice-dock.browser.mjs   (from frontend/; needs Playwright + Edge, or PLAYWRIGHT_CHANNEL=chrome)
 import assert from "node:assert/strict";
-import { openTestEnv } from "./_harness.mjs";
+import { openTestEnv, waitUntil } from "./_harness.mjs";
 
 const { local, newContext, close } = await openTestEnv();
 try {
@@ -109,10 +109,18 @@ try {
   await page.clock.fastForward(300);
   await page.locator("#voice-dock-phase").filter({ hasText: "待命" }).waitFor({ timeout: 10_000 });
   await page.locator("#voice-dock-tool").filter({ hasText: "刚才调用：雕刻任务" }).waitFor({ timeout: 10_000 });
-  const idleCalls = invoked.filter((c) => c === "voice_builtin_status").length;
-  await page.clock.fastForward(3500);
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-  assert.equal(invoked.filter((c) => c === "voice_builtin_status").length, idleCalls, "空闲时不轮询语音会话");
+  // 空闲时“待允许设备”弹窗仍每 4 秒低频读一次状态，小窗自己的读取是每 1.5 秒。先停住时钟并跨过一次 4 秒节拍，
+  // 后面 3.5 秒里就不会混进它那一次；runFor 会把到期的节拍逐个跑完，小窗若还在轮询至少多出两次。
+  const statusCalls = () => invoked.filter((c) => c === "voice_builtin_status").length;
+  const callsBeforeTick = statusCalls();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 6000);
+  await waitUntil(() => statusCalls() > callsBeforeTick, "空闲后的 4 秒低频读取");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const idleCalls = statusCalls();
+  await page.clock.runFor(3500);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(statusCalls(), idleCalls, "空闲时不轮询语音会话");
+  await page.clock.resume();
 
   // 5. AI 预览被“稍后再看”收起后，小窗给出入口；点击只把预览窗叫回来，不发送任何确认
   state.workflows = [{

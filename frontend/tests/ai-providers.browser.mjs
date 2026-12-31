@@ -10,7 +10,7 @@
 // 8. 非桌面只读端拦截：偏好设置与画板均只读，KeyManagerDrawer 仅只读提示且 0 次拉取/写入 /api/ai/providers。
 // Run: node scripts/test-frontend-browser.mjs tests/ai-providers.browser.mjs (from repo root)
 import assert from "node:assert/strict";
-import { FIXTURE_SHELL_PATH, openTestPage, registerFixtureMount } from "./_harness.mjs";
+import { FIXTURE_SHELL_PATH, openTestPage, registerFixtureMount, waitUntil } from "./_harness.mjs";
 import { FALLBACK_AI_CATALOG } from "../src/shared/ai/aiCatalog.js";
 
 /** 从任意一层进到某家供应商的详情（第二层）。 */
@@ -920,14 +920,10 @@ try {
   await page.locator("#settings-open-key-manager-btn").click();
   const drawer = page.locator('[data-testid="key-manager-drawer-root"]');
   await drawer.waitFor({ state: "visible" });
-  assert.ok(catalogHits >= 1, "打开抽屉应拉取 GET /api/ai-providers/catalog");
+  await waitUntil(() => catalogHits >= 1, "打开抽屉应拉取 GET /api/ai-providers/catalog");
   assert.doesNotMatch((await drawer.textContent()) || "", /账本|配置版本 #/, "抽屉界面严禁出现「账本」或「配置版本 #」");
   await drawer.locator("#ai-km-model-catalog").waitFor({ state: "visible" });
-  const catalogStatusDeadline = Date.now() + 5_000;
-  while (catalogStatusGetHits < 1 && Date.now() < catalogStatusDeadline) {
-    await page.waitForTimeout(25);
-  }
-  assert.ok(catalogStatusGetHits >= 1, "打开抽屉应拉取 GET /api/ai/providers/model-catalog");
+  await waitUntil(() => catalogStatusGetHits >= 1, "打开抽屉应拉取 GET /api/ai/providers/model-catalog");
   assert.equal(await drawer.locator('[data-testid="ai-km-catalog-meta"]').textContent(), "模型能力目录 · 2026-12-22 · 420 个模型");
   assert.equal(await drawer.locator('[data-testid="ai-km-catalog-badge"]').textContent(), "内置快照");
   assert.match((await drawer.locator("#ai-km-model-catalog").textContent()) || "", /仅匿名拉取公开目录，不发密钥或模型名/);

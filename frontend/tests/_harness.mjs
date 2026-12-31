@@ -78,6 +78,53 @@ export function createFixtureShellPlugin() {
   };
 }
 
+/** 等真实条件成立；超时就报错，`describe` 可以是函数，用来写清当时的现场。 */
+export async function waitUntil(predicate, describe, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await predicate())) {
+    if (Date.now() > deadline) {
+      throw new Error(`${timeoutMs / 1000} 秒内没有等到：${typeof describe === "function" ? await describe() : describe}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+/**
+ * 记下页面还没收到回应的接口请求，返回 `settled()`：等在途请求全部落定、并连续 150 ms 没有新请求。
+ * “不得再发请求”这类断言先等它，再取基线，前一步晚到的请求就不会算到后一步头上。要在打开页面前调用。
+ */
+export function trackApiRequests(page) {
+  const pending = new Set();
+  let quietSince = Date.now();
+  const done = (request) => {
+    if (pending.delete(request)) quietSince = Date.now();
+  };
+  // 整页跳转会丢弃旧页面的在途请求，被拦截的那些不一定再报结束；页内切换地址不算
+  let navigating = false;
+  page.on("framenavigated", (frame) => {
+    if (!navigating || frame !== page.mainFrame()) return;
+    navigating = false;
+    pending.clear();
+    quietSince = Date.now();
+  });
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigating = true;
+    if (!/^\/(api|v1)\//.test(new URL(request.url()).pathname)) return;
+    pending.add(request);
+    quietSince = Date.now();
+  });
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  return () => {
+    quietSince = Date.now();
+    return waitUntil(
+      () => pending.size === 0 && Date.now() - quietSince >= 150,
+      () => `在途请求落定，还剩 ${[...pending].map((r) => `${r.method()} ${new URL(r.url()).pathname}`).join("；") || "0 个（一直有新请求）"}`,
+      10_000,
+    );
+  };
+}
+
 /** 解析本机 Playwright 浏览器通道：显式环境变量优先，其次按平台回退本机可用浏览器。 */
 export function resolveLocalPlaywrightChannel(chromium, env = process.env, platform = process.platform) {
   if (env.PLAYWRIGHT_CHANNEL) return env.PLAYWRIGHT_CHANNEL;

@@ -679,6 +679,7 @@ try {
   // 8b-3. n213：对话记录永久保存、保留时长、统计行、单条删除可撤销、缩短保留前确认并可先导出、导出 JSON / Markdown、清空二次确认
   const chatLogOldRow = (id, at_ms, text) => ({ id, at_ms, date: "2026-11-10", has_audio: false, device_id: "aa:bb:cc:11:22:33", session_id: `s-old-${id}`, turn: 1, at: Math.floor(at_ms / 1000), raw_asr: text, corrected_asr: text, tools: [], reply: "旧回复。", spoken: "旧回复。", outcome: "done" });
   state.builtin.debug_traces.push(chatLogOldRow(11, 1_789_000_000_000, "很久以前的一句"), chatLogOldRow(12, 1_788_000_000_000, "更早的一句"));
+  await page.locator("#voice-debug-trace-switch:enabled:checked").waitFor({ state: "attached" });
   await page.locator("#voice-debug-trace-switch").uncheck();
   await page.locator("#voice-debug-trace-switch").check();
   await page.locator("#voice-live-debug").getByText("很久以前的一句").waitFor();

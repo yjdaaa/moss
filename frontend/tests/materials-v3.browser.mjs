@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { openTestEnv } from "./_harness.mjs";
+import { openTestEnv, trackApiRequests } from "./_harness.mjs";
 
 const ANDROID_UA =
   "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
@@ -565,6 +565,7 @@ try {
       connected: true,
       dryRun: true,
     });
+    const settled = trackApiRequests(page);
     try {
       // 1. 读库失败护栏：停用新建、导入，不冒充为空，重试恢复
       await page.locator('[data-testid="materials-load-error"]').waitFor({ timeout: 10_000 });
@@ -689,6 +690,7 @@ try {
       await page.waitForTimeout(80);
       await page.keyboard.press("Enter");
       await dlg.waitFor({ state: "detached" });
+      await settled();
       assert.equal(backend.state.posts.filter((p) => p.path === "/api/material-lab/send").length, 0, "试刻确认框默认焦点必须在取消，按回车不得出光");
 
       // 再次点击确认发送 → 第 2 步正在试刻
