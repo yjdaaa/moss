@@ -10,7 +10,8 @@ import {
   Sun,
   Wrench,
 } from "lucide-react";
-import { openKeyManagerDrawer, useAiRegistry } from "../../shared/ai/aiRegistryStore.js";
+import { KeyManagerContent } from "../../shared/ai/components/KeyManagerDrawer.jsx";
+import { useAiRegistry } from "../../shared/ai/aiRegistryStore.js";
 import { readDesktopNotify, writeDesktopNotify } from "../../shared/alerts/alertsState.js";
 import { getJson, postJson } from "../../api/client.js";
 import { showAlert } from "../../ui/appDialog.js";
@@ -107,7 +108,7 @@ function SubPageShell({
                 </LinkButton>
               </div>
             ) : null}
-            <h1 className="m-page-h1">{title}</h1>
+            {actions ? <div className="m-ai-km-phone-top"><h1 className="m-page-h1">{title}</h1>{actions}</div> : <h1 className="m-page-h1">{title}</h1>}
             {subtitle ? <p className="m-page-sub">{subtitle}</p> : null}
           </>
         )}
@@ -317,40 +318,12 @@ export function SettingsHome({
 
   if (section === "ai") {
     return (
-      <SubPageShell
-        title="AI 账号"
-        subtitle="密钥只存在这台电脑，填一次画图、对话和反馈都能用。"
-        onBack={onBack}
-        phone={phone}
-        embedded={embedded}
-      >
-        <Group>
-          <Row
-            tile={<Tile tone="gray" icon={<KeyRound />} />}
-            title="管理服务商与密钥"
-            subtitle={
-              canManageAiModels
-                ? aiError ? "读取失败，请打开管理重试" : !aiSnapshot ? "读取中…" : `已接入 ${providers.length} 家服务商，${keyedProviders} 家已存密钥`
-                : "仅支持在电脑端主窗口修改模型与密钥"
-            }
-            trailing={
-              <Button
-                size="sm"
-                variant="pri"
-                id="settings-open-key-manager-btn"
-                onClick={() => openKeyManagerDrawer()}
-              >
-                {canManageAiModels ? "管理" : "查看"}
-              </Button>
-            }
-          />
-        </Group>
-        {showJev && canEdit ? (
-          <div className="m-settings-sub-gap">
-            <JevSettingsSection frame="settings" />
-          </div>
-        ) : null}
-      </SubPageShell>
+      <KeyManagerContent disabled={!canManageAiModels} renderPage={({ actions, content }) => (
+        <SubPageShell title="AI 账号" onBack={onBack} phone={phone} embedded={embedded} actions={actions}>
+          {content}
+          {showJev && canEdit && <div className="m-settings-sub-gap"><JevSettingsSection frame="settings" /></div>}
+        </SubPageShell>
+      )} />
     );
   }
 

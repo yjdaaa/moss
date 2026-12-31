@@ -36,6 +36,8 @@ export function VendorConnectForm({
   disabled,
   busy,
   initialDraft,
+  onDirtyChange,
+  onDiscard,
   onOpenVendorForm,
   onBack,
   onCreatedProvider,
@@ -55,6 +57,12 @@ export function VendorConnectForm({
   }, [selectedVendorId]);
 
   const draftKey = keyDraft.value;
+  const dirty = Boolean(draftKey) || draftName !== initialDraft.name || draftBaseUrl !== initialDraft.baseUrl
+    || draftRegionId !== initialDraft.regionId || draftGatewayPreset !== initialDraft.gatewayPreset;
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    return () => onDirtyChange?.(false);
+  }, [dirty, onDirtyChange]);
   const vendor = findCatalogVendor(effectiveCatalog, selectedVendorId);
   const isCustomHttps = selectedVendorId === "custom_openai_compat";
   const protocol = vendor?.legacy_protocol || "openai_compat";
@@ -201,10 +209,7 @@ export function VendorConnectForm({
           size="sm"
           icon={<ArrowLeft size={13} aria-hidden="true" />}
           disabled={submitting}
-          onClick={() => {
-            setKeyDraft(EMPTY_KEY_DRAFT);
-            onBack();
-          }}
+          onClick={() => onDiscard ? onDiscard(onBack) : onBack()}
         >
           返回
         </Button>

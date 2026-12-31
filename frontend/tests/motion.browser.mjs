@@ -942,7 +942,7 @@ try {
 
       // 6d. 真实密钥总管弹层（KeyManagerDrawer）：关闭时绝不生成影子
       await open("/settings/ai");
-      await page.locator("#settings-open-key-manager-btn").click();
+      await page.evaluate(async () => (await import("/src/shared/ai/aiRegistryStore.js")).openKeyManagerDrawer());
       const kmRoot = page.locator('[data-testid="key-manager-drawer-root"]');
       await kmRoot.waitFor({ state: "visible", timeout: 5000 });
       await page.keyboard.press("Escape");

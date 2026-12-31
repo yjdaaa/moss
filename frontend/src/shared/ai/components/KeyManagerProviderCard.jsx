@@ -8,7 +8,7 @@ import {
   Trash2,
   Wifi,
 } from "lucide-react";
-import { Button, Chip, Dot, Field, IconButton, LinkButton, Warn } from "../../../ui/index.js";
+import { Button, Chip, Field, IconButton, LinkButton, Warn } from "../../../ui/index.js";
 import {
   AI_CAPABILITY_KEYS,
   AI_CAPABILITY_LABELS,
@@ -46,6 +46,9 @@ export function KeyManagerProviderCard({
   effectiveCatalog,
   isReadonly,
   isFocused,
+  expanded,
+  onToggle,
+  onDirtyChange,
   isModelsOpen,
   modelSearch,
   setModelSearch,
@@ -62,7 +65,6 @@ export function KeyManagerProviderCard({
   testRes,
   testingProviderId,
   onToggleModels,
-  onClose,
   onJumpToSlot,
   onReplaceKey,
   onEnableProvider,
@@ -135,22 +137,19 @@ export function KeyManagerProviderCard({
   return (
     <article
       data-km-provider-id={provider.id}
-      className={`m-ai-km-card${provider.enabled ? "" : " is-off"}${isFocused ? " is-focused" : ""}`}
+      className={`m-ai-km-card${isFocused ? " is-focused" : ""}`}
     >
-      <div className="m-ai-km-card-top">
+      <button type="button" className="m-ai-km-card-top" aria-expanded={expanded} onClick={onToggle}>
         <VendorMark vendorId={vid} size="lg" />
-        <div className="m-ai-km-card-meta">
-          <div className="m-ai-km-card-name-row">
-            {!provider.enabled ? <Dot tone="neutral" title="已停用" /> : needsKey ? <Dot tone="warn" title="缺少密钥" /> : null}
-            <strong>{provider.name}</strong>
-            {tag && <span className="m-ai-tag">{tag}</span>}
-          </div>
-          <small className="m-ai-km-card-sub">
-            {inUse ? `正在为 ${usedSlots.length} 项功能服务` : "暂未绑定功能"}
-          </small>
-        </div>
-      </div>
-
+        <span className="m-ai-km-card-meta">
+          <strong>{provider.name}</strong>
+          <small className="m-ai-km-card-sub">{inUse ? usedSlots.map((u) => u.label).join("、") : "还没用在任何功能上"}</small>
+        </span>
+        {(!provider.enabled || needsKey) && <span className="m-ai-km-problem">{!provider.enabled ? "已停用" : "缺少密钥"}</span>}
+        <ChevronRight size={16} aria-hidden="true" />
+      </button>
+      {expanded && <div className="m-ai-km-details">
+      {tag && <span className="m-ai-note">{tag}</span>}
       {inUse ? (
         <div className="m-ai-km-slot-pills" aria-label="在用功能">
           {usedSlots.map((u) => (
@@ -159,7 +158,6 @@ export function KeyManagerProviderCard({
                 key={`${u.slotId}-${u.isFallback ? "fb" : "main"}`}
                 data-km-slot-pill="clickable"
                 onClick={() => {
-                  onClose?.();
                   onJumpToSlot(u.slotId);
                 }}
               >
@@ -179,6 +177,7 @@ export function KeyManagerProviderCard({
         provider={provider}
         usedSlots={usedSlots}
         currentSlotId=""
+        onDirtyChange={onDirtyChange}
         catalog={effectiveCatalog}
         disabled={isReadonly}
         busy={Boolean(busyTag)}
@@ -188,6 +187,7 @@ export function KeyManagerProviderCard({
         onClearKey={onClearKey}
       />
 
+      {provider.base_url && <div className="m-ai-note m-mono">地址 {provider.base_url}</div>}
       <div className="m-ai-km-card-actions">
         <Button
           variant="sec"
@@ -539,6 +539,7 @@ export function KeyManagerProviderCard({
           )}
         </div>
       ) : null}
+      </div>}
     </article>
   );
 }

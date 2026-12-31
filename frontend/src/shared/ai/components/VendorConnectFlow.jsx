@@ -54,6 +54,8 @@ export function VendorConnectFlow({
   onSelectExisting,
   onCreatedProvider,
   onOpenKeyManager,
+  onDirtyChange,
+  onDiscard,
   showFooterLink = false,
 }) {
   const [query, setQuery] = useState("");
@@ -99,6 +101,11 @@ export function VendorConnectFlow({
   );
 
   const isKeyPasteQuery = keyGuessVendors.length === 1;
+  useEffect(() => {
+    if (formState || !onDirtyChange) return;
+    onDirtyChange(isKeyPasteQuery);
+    return () => onDirtyChange(false);
+  }, [isKeyPasteQuery, formState, onDirtyChange]);
   const keyPasteVendor = isKeyPasteQuery ? keyGuessVendors[0] : null;
   const keyPasteUnsupportedForSlot = Boolean(keyPasteVendor && slotId && !slotEligibleVendors.some((v) => v.id === keyPasteVendor.id));
   const keyPasteTokenPlanErr = slotId ? dashscopeTokenPlanKeyError(trimmedQuery, slotId) : "";
@@ -149,6 +156,7 @@ export function VendorConnectFlow({
       || "";
     const defaultUrl = prefillUrl || (v ? pickVendorDefaultBaseUrl(v, preferredRegion) : "");
     setSubmitError("");
+    setQuery("");
     setFormState({
       vendorId,
       nonce: Date.now(),
@@ -226,6 +234,8 @@ export function VendorConnectFlow({
         disabled={disabled}
         busy={busy}
         initialDraft={formState.draft}
+        onDirtyChange={onDirtyChange}
+        onDiscard={onDiscard}
         onOpenVendorForm={openVendorForm}
         onBack={() => { setFormState(null); setSubmitError(""); }}
         onCreatedProvider={async (created, createRes, refreshRes, note) => {

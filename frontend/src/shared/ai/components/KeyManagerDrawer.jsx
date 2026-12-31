@@ -1,7 +1,4 @@
-// 全局「模型与密钥」总管弹层（版本三 Sheet）：
-// 供「设置 › AI 账号」与各页原地配置器底部「管理全部密钥」统一唤起；
-// 任意操作后通过 aiRegistryStore 立即同步全站已挂载页面。
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Plus, X } from "lucide-react";
 import {
   Button,
@@ -16,6 +13,8 @@ import {
   closeKeyManagerDrawer,
   useKeyManagerDrawerState,
 } from "../aiRegistryStore.js";
+import { showConfirm } from "../../../ui/appDialog.js";
+import { useVoiceLeaveGuard } from "../../voice/voiceLeave.js";
 import { usePhoneLayout } from "../../lib/phoneLayout.js";
 import { VendorConnectFlow } from "./VendorConnectFlow.jsx";
 import { KeyManagerProviderCard } from "./KeyManagerProviderCard.jsx";
@@ -23,7 +22,8 @@ import { KeyManagerCatalogFooter } from "./KeyManagerCatalogFooter.jsx";
 import { useKeyManager } from "./useKeyManager.js";
 import "./aiModels.css";
 
-function KeyManagerDrawerBody({
+export function KeyManagerContent({
+  renderPage,
   disabled = false,
   focusProviderId = "",
   openAdd = false,
@@ -31,18 +31,43 @@ function KeyManagerDrawerBody({
   onJumpToSlot,
   onChanged,
 }) {
-  const phone = usePhoneLayout();
+  const phone = usePhoneLayout() && !renderPage;
   const km = useKeyManager({ disabled, openAdd, onChanged });
   const closeBtnRef = useRef(null);
+  const [expanded, setExpanded] = useState(focusProviderId);
+  const [editing, setEditing] = useState(false);
+  const dirty = editing || Boolean(km.manualModelInputs[expanded]?.trim());
+  const message = "服务商设置还没保存，离开后会丢失。";
+  useVoiceLeaveGuard(dirty && message);
+  const leave = async (next) => {
+    if (dirty && !(await showConfirm(message, { title: "放弃没保存的修改？", confirmText: "放弃并离开", danger: true, defaultFocus: "cancel" }))) return;
+    setEditing(false);
+    if (expanded) km.setManualModelInputs((prev) => ({ ...prev, [expanded]: "" }));
+    next();
+  };
+  const toggle = (id) => leave(() => {
+    setExpanded(id === expanded ? "" : id);
+    km.setExpandedModelsProviderId("");
+    km.setModelSearch("");
+    km.setModelCapFilter("all");
+    km.setEditingCapKey("");
+  });
+  const close = () => leave(onClose);
+  const jump = (slotId) => leave(() => {
+    onClose?.();
+    if (onJumpToSlot) onJumpToSlot(slotId);
+    else window.dispatchEvent(new CustomEvent("moss:key-manager-slot", { detail: slotId }));
+  });
+  const hasFocus = km.providers.some((p) => p.id === focusProviderId);
 
   useEffect(() => {
-    if (!focusProviderId || typeof document === "undefined") return undefined;
+    if (!hasFocus) return undefined;
     const timer = window.setTimeout(() => {
       const card = document.querySelector(`[data-testid="key-manager-drawer-root"] [data-km-provider-id="${focusProviderId}"]`);
       card?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
     }, 30);
     return () => window.clearTimeout(timer);
-  }, [focusProviderId]);
+  }, [hasFocus, focusProviderId]);
 
   const keyedCount = km.providers.filter((p) => p.has_key).length;
 
@@ -54,10 +79,10 @@ function KeyManagerDrawerBody({
     <LinkButton
       back
       aria-label="返回列表"
-      onClick={() => {
+      onClick={() => leave(() => {
         km.setAddMode(false);
         km.setErrorMsg("");
-      }}
+      })}
     >
       返回
     </LinkButton>
@@ -67,11 +92,12 @@ function KeyManagerDrawerBody({
     </span>
   );
 
-  const openAddProvider = () => {
+  const openAddProvider = () => leave(() => {
+    setExpanded("");
     km.setAddMode(true);
     km.setErrorMsg("");
     km.setStatusMsg("");
-  };
+  });
 
   const headerRight = (
     <>
@@ -87,19 +113,21 @@ function KeyManagerDrawerBody({
           添加服务商
         </Button>
       ) : null}
-      <IconButton
+      {!renderPage && <IconButton
         ref={closeBtnRef}
         shape="square"
         size="sm"
         label="关闭抽屉"
-        onClick={onClose}
+        onClick={close}
       >
         <X aria-hidden="true" />
-      </IconButton>
+      </IconButton>}
     </>
   );
 
   const footerNode = !km.effectiveAddMode ? (
+    <details className="m-ai-maintenance">
+      <summary>模型目录<span>{km.isReadonly ? "查看" : "更新、清理旧密钥"}</span></summary>
     <KeyManagerCatalogFooter
       effectiveCatalogStatus={km.effectiveCatalogStatus}
       catalogSummaryText={km.catalogSummaryText}
@@ -115,24 +143,11 @@ function KeyManagerDrawerBody({
       onSyncCatalogNow={km.handleSyncCatalogNow}
       onCleanupLegacy={km.handleCleanupLegacy}
     />
+    </details>
   ) : null;
 
-  return (
-    <Sheet
-      open
-      sensitive
-      onClose={() => onClose?.()}
-      title={km.effectiveAddMode ? "添加服务商" : "模型与密钥"}
-      size="lg"
-      layer="sheet"
-      initialFocusRef={closeBtnRef}
-      headerLeft={headerLeft}
-      headerRight={headerRight}
-      footer={footerNode}
-      bodyClassName="m-ai-km-body"
-      data-testid="key-manager-drawer-root"
-      aria-label={km.effectiveAddMode ? "添加服务商" : "模型与密钥"}
-    >
+  const content = (
+    <>
       {km.isReadonly ? (
         <Warn tone="info" role="note">模型与密钥仅支持在电脑端主窗口修改。</Warn>
       ) : null}
@@ -155,6 +170,8 @@ function KeyManagerDrawerBody({
       {km.effectiveAddMode ? (
         <VendorConnectFlow
           slotId=""
+          onDirtyChange={setEditing}
+          onDiscard={leave}
           catalog={km.effectiveCatalog}
           snapshot={km.snapshot}
           providers={km.providers}
@@ -164,7 +181,8 @@ function KeyManagerDrawerBody({
           onCreatedProvider={async (created, createRes, refreshRes, note) => {
             await km.syncMutation(refreshRes?.ok ? refreshRes : createRes);
             km.setAddMode(false);
-            if (created?.id) km.setExpandedModelsProviderId(created.id);
+            setExpanded(created?.id || "");
+            km.setExpandedModelsProviderId(created?.id || "");
             km.setStatusMsg(note || "已添加新服务商");
           }}
         />
@@ -189,9 +207,7 @@ function KeyManagerDrawerBody({
               ) : null}
             </div>
           ) : null}
-          <p className="m-ai-note">
-            在这里统一维护全部密钥与模型能力；改动后语音中心、创作画板和加工反馈立即同步。
-          </p>
+
 
           {km.loading && !km.snapshot ? (
             <Spinner size="sm" label="正在加载服务商列表…" />
@@ -218,6 +234,9 @@ function KeyManagerDrawerBody({
                   snapshot={km.snapshot}
                   effectiveCatalog={km.effectiveCatalog}
                   isReadonly={km.isReadonly}
+                  expanded={expanded === provider.id}
+                  onToggle={() => toggle(provider.id)}
+                  onDirtyChange={setEditing}
                   isFocused={Boolean(focusProviderId && focusProviderId === provider.id)}
                   isModelsOpen={isModelsOpen}
                   modelSearch={km.modelSearch}
@@ -240,8 +259,7 @@ function KeyManagerDrawerBody({
                     km.setModelCapFilter("all");
                     km.setEditingCapKey("");
                   }}
-                  onClose={onClose}
-                  onJumpToSlot={onJumpToSlot}
+                  onJumpToSlot={jump}
                   onReplaceKey={km.handleReplaceKey}
                   onEnableProvider={km.handleEnableProvider}
                   onClearKey={km.handleClearKey}
@@ -257,6 +275,31 @@ function KeyManagerDrawerBody({
           </div>
         </>
       )}
+      {renderPage && footerNode}
+      <p className="m-ai-note">密钥只存在这台电脑。</p>
+    </>
+  );
+  if (renderPage) return renderPage({
+    actions: km.effectiveAddMode ? headerLeft : headerRight,
+    content: <div className="m-ai-km-body" data-testid="key-manager-page">{content}</div>,
+  });
+  return (
+    <Sheet
+      open
+      sensitive
+      onClose={close}
+      title={km.effectiveAddMode ? "添加服务商" : "模型与密钥"}
+      size="lg"
+      layer="sheet"
+      initialFocusRef={closeBtnRef}
+      headerLeft={headerLeft}
+      headerRight={headerRight}
+      footer={footerNode}
+      bodyClassName="m-ai-km-body"
+      data-testid="key-manager-drawer-root"
+      aria-label={km.effectiveAddMode ? "添加服务商" : "模型与密钥"}
+    >
+      {content}
     </Sheet>
   );
 }
@@ -275,6 +318,13 @@ export function KeyManagerDrawer({
   onChanged,
 }) {
   const drawerState = useKeyManagerDrawerState();
+  // 设置页与抽屉沿用宿主同一条功能跳转路径。
+  useEffect(() => {
+    if (!onJumpToSlot || open !== undefined) return;
+    const jump = (event) => onJumpToSlot(event.detail);
+    window.addEventListener("moss:key-manager-slot", jump);
+    return () => window.removeEventListener("moss:key-manager-slot", jump);
+  }, [onJumpToSlot, open]);
   const isOpen = typeof open === "boolean" ? open : drawerState.open;
   if (!isOpen) return null;
 
@@ -286,7 +336,7 @@ export function KeyManagerDrawer({
   };
 
   return (
-    <KeyManagerDrawerBody
+    <KeyManagerContent
       key={`${drawerState.nonce}-${effectiveOpenAdd ? "add" : "list"}-${effectiveFocusId}`}
       disabled={disabled}
       focusProviderId={effectiveFocusId}

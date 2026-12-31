@@ -25,7 +25,7 @@ try {
   await page.locator("#voice-group-official-jev").waitFor();
   await nav("设置");
   await page.getByTestId("settings-entry-ai").click();
-  await page.locator("#settings-open-key-manager-btn").waitFor();
+  await page.getByTestId("key-manager-page").waitFor();
   assert.equal(await page.locator("#settings-jev").count(), 0, "桌面端偏好设置不再显示 Jev");
   assert.equal(
     await page.locator("#settings-laser-bench-section, #settings-laser-dry-run-toggle, #voice-laser-dry-run-toggle").count(),
@@ -454,7 +454,7 @@ try {
   const infoGetsBeforeModal = getSystemInfoCount();
   await nav("设置");
   await page.getByTestId("settings-entry-ai").click();
-  await page.locator("#settings-open-key-manager-btn").waitFor();
+  await page.getByTestId("key-manager-page").waitFor();
   await page.clock.fastForward(4100);
   await waitUntil(() => getSystemInfoCount() > infoGetsBeforeModal);
   await flushUi(); // 等偏好设置读完当前系统信息与链路再断言，避免只测到“未读到前不显示”
