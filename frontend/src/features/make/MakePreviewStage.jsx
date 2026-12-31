@@ -57,6 +57,7 @@ function OriginCrosshair({ xPct, yPct, origin }) {
 export function MakePreviewStage({
   tool = "text",
   hasContent = false,
+  loadingFile = false,
   material = "椴木",
   previewUrl = "",
   originalPhotoThumb = "",
@@ -101,17 +102,19 @@ export function MakePreviewStage({
     photoKey: originalPhoto.photoKey,
   });
 
-  const stageState = !hasContent
-    ? "empty"
-    : isError
-      ? "error"
-      : isUpdating
-        ? "updating"
-        : showBoard && previewStatus === "fresh"
-          ? "fresh"
-          : showBoard
-            ? "stale"
-            : "empty";
+  const stageState = loadingFile && !hasContent
+    ? "updating"
+    : !hasContent
+      ? "empty"
+      : isError
+        ? "error"
+        : isUpdating
+          ? "updating"
+          : showBoard && previewStatus === "fresh"
+            ? "fresh"
+            : showBoard
+              ? "stale"
+              : "empty";
 
   const inkBlendClass = burn.blend === "multiply" ? "m-make-burn-multiply" : "m-make-burn-normal";
 
@@ -150,7 +153,9 @@ export function MakePreviewStage({
       data-preview-state={stageState}
       data-material-kind={look.kind}
     >
-      {!hasContent ? (
+      {loadingFile && !hasContent ? (
+        <Spinner size="lg" label="正在载入文件…" data-testid="make-preview-status" />
+      ) : !hasContent ? (
         <Empty
           icon={emptyConfig.icon}
           title={emptyConfig.title}

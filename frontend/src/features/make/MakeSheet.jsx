@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { FileCode, Image as ImageIcon, Move } from "lucide-react";
 import { showAlert } from "../../ui/appDialog.js";
 import { formatEstimatedDuration } from "../../engrave/makeConfirmPrompt.js";
-import { routeMakeFile } from "../../engrave/makeFileRouter.js";
+import { MAKE_FILE_ACCEPT, MAKE_IMAGE_ACCEPT } from "../../engrave/makeFileRouter.js";
 import { otherActiveJobBusyReason } from "../../engrave/useEngraveSend.js";
 import {
   formatResumeActionLabel,
@@ -31,7 +31,7 @@ import { Button, Group, Row, Segmented, Sheet, Stepper, Swatch, Switch, Tile } f
 import { MakeMoreSheet } from "./MakeMoreSheet.jsx";
 import { BorderPicker, MaterialPicker, OriginPicker, PowerSpeedPicker } from "./MakePickers.jsx";
 import { MakePreviewStage } from "./MakePreviewStage.jsx";
-import { useIncomingMakeFile, usePhoneViewportHeight } from "./makeSheetHooks.js";
+import { useMakeFileLoader, usePhoneViewportHeight } from "./makeSheetHooks.js";
 import { resolveMakeOriginPolicy } from "./makeOriginPolicy.js";
 import "./MakeSheet.css";
 
@@ -244,36 +244,28 @@ function MakeSheetContent({
     hasRegistration: Boolean(workflow?.registration),
   });
 
-  const handleFileChange = async (file, mode) => {
-    if (!file) return;
-    const result = await routeMakeFile(file, {
-      mode,
-      uploadSeqRef: mode === "image" ? imageUploadSeqRef : gcodeUploadSeqRef,
-      ownerMountedRef,
-      onNavigate: (path) => {
-        onClose?.("handoff");
-        onNavigate?.(path);
-      },
-      addLog: onLog,
-      alert: showAlert,
-    });
-    if (!result.ok) return;
-    if (result.route === "image") {
+  const { loadingFile, handleFileChange } = useMakeFileLoader({
+    open,
+    incomingFile,
+    handledSeqsRef: handledIncomingSeqsRef,
+    imageUploadSeqRef,
+    gcodeUploadSeqRef,
+    ownerMountedRef,
+    onLoadedImage: (result, file) => {
       setUploadedImagePath(result.filePath);
       setUploadedImageName(result.fileName);
       setUploadedImageThumb(result.thumbUrl || "");
       setUploadedImageMeta({ sizeBytes: file.size });
-    } else if (result.route === "gcode") {
+    },
+    onLoadedGcode: (result) => {
       setUploadedGcodePath(result.filePath);
       setUploadedGcodeName(result.fileName);
-    }
-  };
-
-  useIncomingMakeFile({
-    open,
-    incomingFile,
-    handledSeqsRef: handledIncomingSeqsRef,
-    onFile: handleFileChange,
+    },
+    onHandoffNavigate: (path) => {
+      onClose?.("handoff");
+      onNavigate?.(path);
+    },
+    onLog,
   });
 
   const handleSaveFillToMaterial = () =>
@@ -507,7 +499,7 @@ function MakeSheetContent({
           <input
             ref={imageFileInputRef}
             type="file"
-            accept=".png,.jpg,.jpeg,.bmp,.gif,.webp,.svg,image/svg+xml"
+            accept={MAKE_IMAGE_ACCEPT}
             className="m-make-file-input"
             data-testid="make-image-file-input"
             onChange={(e) => {
@@ -521,7 +513,7 @@ function MakeSheetContent({
           <input
             ref={makeFileInputRef}
             type="file"
-            accept=".svg,.dxf,.gcode,.nc,image/svg+xml"
+            accept={MAKE_FILE_ACCEPT}
             className="m-make-file-input"
             data-testid="make-open-file-input"
             onChange={(e) => {
@@ -535,6 +527,7 @@ function MakeSheetContent({
           <MakePreviewStage
             tool={normalizedTool}
             hasContent={hasDraftContent}
+            loadingFile={loadingFile}
             material={selectedMaterial}
             previewUrl={previewUrl}
             originalPhotoThumb={uploadedImageThumb}

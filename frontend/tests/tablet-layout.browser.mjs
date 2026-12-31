@@ -335,9 +335,8 @@ try {
         `${vp.name}：板子居中而非缩在左上角（dx=${boardCenter.centerDx}，${boardCenterDiag}）`,
       );
 
-      // 创作窗口横放：右栏独立可滚，底部按钮始终可见可点
-      await open("/");
-      await page.getByTestId("home-make-image").click();
+      // 创作窗口横放：右栏独立可滚，底部按钮始终可见可点（旧地址无手势直开弹层）
+      await open("/?p=workbench&tool=image");
       await page.getByTestId("make-sheet").waitFor();
       await page.waitForTimeout(300);
       await assertCleanTouchPage(page, `${vp.name} 创作窗口`);
@@ -585,15 +584,18 @@ try {
     try {
       const cdp = await context.newCDPSession(page);
 
-      // 5a. 创作窗口照片对比：真实触摸拖动手柄改变分界
+      // 5a. 创作窗口照片对比：首页点「刻张照片」直唤选文件，带图打开后真实触摸拖动手柄改变分界
       await open("/");
-      await page.getByTestId("home-make-image").click();
-      await page.getByTestId("make-sheet").waitFor();
-      await page.getByTestId("make-image-file-input").setInputFiles({
+      const [imgChooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        page.getByTestId("home-make-image").click(),
+      ]);
+      await imgChooser.setFiles({
         name: "tablet-photo.png",
         mimeType: "image/png",
         buffer: photoPng,
       });
+      await page.getByTestId("make-sheet").waitFor();
       const cmp = page.getByTestId("make-photo-compare");
       await cmp.waitFor({ timeout: 10_000 });
       const handle = page.getByTestId("make-compare-handle");

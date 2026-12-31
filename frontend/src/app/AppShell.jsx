@@ -211,6 +211,7 @@ export function AppShell() {
     explicitImageOrigin: true,
     confirmStyle: "sheet",
     onSendAccepted: () => {
+      sheets.markMakeDraftSent();
       run.open();
       closeMakeSheet();
       void homeDataReloadRef.current?.({ silent: true });
@@ -218,6 +219,12 @@ export function AppShell() {
     onLog: emitDeviceLog,
   });
   engraveRef.current = engrave;
+  const hasImageDraft = Boolean(
+    engrave.draft.uploadedImagePath && engrave.draft.uploadedImagePath !== sheets.sentDraftPaths.image,
+  );
+  const hasFileDraft = Boolean(
+    engrave.draft.uploadedGcodePath && engrave.draft.uploadedGcodePath !== sheets.sentDraftPaths.gcode,
+  );
 
   const homeData = useHomeData({
     connectionStatus,
@@ -326,8 +333,11 @@ export function AppShell() {
           runItems={homeRunItems}
           hasRunningJob={hasRunningJob}
           resumeBusy={engrave.send.isPreparing}
+          hasImageDraft={hasImageDraft}
+          hasFileDraft={hasFileDraft}
           onResumeWork={sheets.handleResumeWork}
           onOpenMake={openMake}
+          onPickMakeFile={sheets.pickMakeFileFromHome}
           onNavigate={navigateTo}
           onOpenConnection={openConnectionModal}
         />

@@ -681,6 +681,190 @@ try {
     }
   }
 
+  // ========================================================================
+  // 3. 首页「刻张照片 / 打开文件」直选文件（A-09，结构-2）：
+  //    三种文件分流、取消留首页、重选同一文件、不支持格式提示、未刻草稿续编与弹层内换文件、旧地址兜底、手机可用、零自动开刻
+  // ========================================================================
+  {
+    const TINY_PNG = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    let uploadCalls = 0;
+    const { context, page, st, open } = await openApp(env, {
+      kind: "desktop",
+      viewport: { width: 1440, height: 900 },
+      theme: "light",
+      handler(reqPath, body) {
+        if (reqPath.endsWith("/material-lab/bootstrap")) {
+          return { materials: { power_scale: 1000, materials: SAMPLE_MATERIALS } };
+        }
+        if (reqPath === "/api/upload/raw") {
+          uploadCalls += 1;
+          return { file_path: `uploads/picked-${uploadCalls}` };
+        }
+        if (reqPath === "/api/workflow" && body.action === "recent") {
+          return { workflows: [] };
+        }
+        return null;
+      },
+    });
+    try {
+      await open("/");
+      await page.getByTestId("home-make-image").waitFor();
+
+      // (a) 取消选择（filechooser 不设文件）：留在首页，弹层不打开，无残留状态
+      const [cancelChooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        page.getByTestId("home-make-image").click(),
+      ]);
+      await cancelChooser.setFiles([]);
+      await page.waitForTimeout(150);
+      assert.equal(await page.getByTestId("make-sheet").count(), 0, "取消选照片应留在首页，不打开空弹层");
+      assert.equal(uploadCalls, 0);
+
+      // (b) 选不支持格式：沿用现有提示弹窗，留在首页不弹空 MakeSheet
+      const [badChooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        page.getByTestId("home-make-gcode").click(),
+      ]);
+      await badChooser.setFiles({ name: "notes.docx", mimeType: "application/octet-stream", buffer: Buffer.from("x") });
+      const badDlg = page.getByTestId("app-dialog").filter({ hasText: "不支持的文件格式" });
+      await badDlg.waitFor({ timeout: 5_000 });
+      await page.keyboard.press("Escape");
+      await badDlg.waitFor({ state: "detached" });
+      assert.equal(await page.getByTestId("make-sheet").count(), 0, "不支持格式不得打开空弹层");
+      assert.equal(uploadCalls, 0);
+
+      // (c) 打开文件选 SVG / DXF：直接本地清洗转画板，零上传且绝不闪一下空弹层
+      for (const vec of [
+        { name: "badge.svg", mimeType: "image/svg+xml", buffer: Buffer.from(SIMPLE_SVG, "utf8") },
+        { name: "bracket.dxf", mimeType: "", buffer: Buffer.from(SIMPLE_DXF, "utf8") },
+      ]) {
+        await open("/");
+        await page.getByTestId("home-make-gcode").waitFor();
+        await page.evaluate(() => {
+          window.__flashed = false;
+          window.__obs = new MutationObserver(() => {
+            if (document.querySelector('[data-testid="make-sheet"]')) window.__flashed = true;
+          });
+          window.__obs.observe(document.body, { subtree: true, childList: true });
+        });
+        const [vecChooser] = await Promise.all([
+          page.waitForEvent("filechooser"),
+          page.getByTestId("home-make-gcode").click(),
+        ]);
+        await vecChooser.setFiles(vec);
+        await page.waitForFunction(() => location.pathname === "/draw", null, { timeout: 8_000 });
+        const flashed = await page.evaluate(() => {
+          window.__obs?.disconnect();
+          return Boolean(window.__flashed);
+        });
+        assert.equal(flashed, false, `首页选 ${vec.name} 直达画板期间不得闪现空弹层`);
+        assert.equal(uploadCalls, 0, `${vec.name} 绝不上传后端`);
+      }
+
+      // (d) 刻张照片选图 → 带图打开弹层 → 收起草稿 → 再点卡片直接续编（不弹 filechooser）→ 弹层内可重选同一文件换图
+      await open("/");
+      await page.getByTestId("home-make-image").waitFor();
+      const [imgChooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        page.getByTestId("home-make-image").click(),
+      ]);
+      await imgChooser.setFiles({ name: "cat.png", mimeType: "image/png", buffer: TINY_PNG });
+      await page.locator('[data-testid="make-sheet"][data-make-tool="image"]').waitFor();
+      await page.waitForFunction(() => document.querySelector('[data-testid="make-sheet"]')?.innerText.includes("cat.png"));
+      assert.equal(uploadCalls, 1);
+
+      // 收起弹层，此时有未刻完的照片草稿
+      await page.keyboard.press("Escape");
+      await page.getByTestId("make-sheet").waitFor({ state: "detached" });
+
+      let unexpectedChooser = false;
+      const onUnexpectedChooser = () => { unexpectedChooser = true; };
+      page.on("filechooser", onUnexpectedChooser);
+      await page.getByTestId("home-make-image").click();
+      await page.locator('[data-testid="make-sheet"][data-make-tool="image"]').waitFor();
+      await page.waitForTimeout(150);
+      page.off("filechooser", onUnexpectedChooser);
+      assert.equal(unexpectedChooser, false, "已有未刻照片草稿时再点卡片应直接续编，不得重复弹选文件");
+
+      // 在弹层内点「换一张」重选同一个文件 cat.png 仍可触发上传
+      const [reImgChooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        page.getByTestId("make-sheet").getByText("换一张").click(),
+      ]);
+      await reImgChooser.setFiles({ name: "cat.png", mimeType: "image/png", buffer: TINY_PNG });
+      await page.waitForFunction((n) => n >= 2, null).catch(() => {});
+      await page.waitForTimeout(250);
+      assert.equal(uploadCalls, 2, "弹层内重选同一文件 cat.png 必须再次触发载入");
+      await page.keyboard.press("Escape");
+      await page.getByTestId("make-sheet").waitFor({ state: "detached" });
+
+      // (e) 打开文件选 G 码 → 带文件打开弹层 → 收起草稿 → 再点卡片直接续编
+      const [gcChooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        page.getByTestId("home-make-gcode").click(),
+      ]);
+      await gcChooser.setFiles({ name: "plate.gcode", mimeType: "text/plain", buffer: Buffer.from(SAMPLE_GCODE, "utf8") });
+      await page.locator('[data-testid="make-sheet"][data-make-tool="file"]').waitFor();
+      await page.waitForFunction(() => document.querySelector('[data-testid="make-sheet"]')?.innerText.includes("plate.gcode"));
+      assert.equal(uploadCalls, 3);
+      await page.keyboard.press("Escape");
+      await page.getByTestId("make-sheet").waitFor({ state: "detached" });
+
+      let unexpectedFileChooser = false;
+      const onUnexpectedFileChooser = () => { unexpectedFileChooser = true; };
+      page.on("filechooser", onUnexpectedFileChooser);
+      await page.getByTestId("home-make-gcode").click();
+      await page.locator('[data-testid="make-sheet"][data-make-tool="file"]').waitFor();
+      await page.waitForTimeout(150);
+      page.off("filechooser", onUnexpectedFileChooser);
+      assert.equal(unexpectedFileChooser, false, "已有未刻 G 码草稿时再点卡片应直接续编");
+      await page.keyboard.press("Escape");
+
+      // (f) 旧地址 /?p=workbench&tool=image 与 tool=gcode 无点击手势，仍直接打开弹层
+      await open("/?p=workbench&tool=image");
+      await page.locator('[data-testid="make-sheet"][data-make-tool="image"]').waitFor();
+      await open("/?p=workbench&tool=gcode");
+      await page.locator('[data-testid="make-sheet"][data-make-tool="file"]').waitFor();
+
+      assertNoMotionOrSendPosts(st.posts, "首页直选文件全流程");
+      assert.deepEqual(st.errors, [], "首页直选文件全程无异常");
+    } finally {
+      await context.close();
+    }
+  }
+
+  // 触屏手机端同样能在同一次点击内直接唤起系统文件选择器
+  {
+    const { context, page, st, open } = await openApp(env, {
+      kind: "local",
+      viewport: PHONES.portrait,
+      touch: true,
+      theme: "light",
+      handler(reqPath) {
+        if (reqPath === "/api/upload/raw") return { file_path: "uploads/mobile-1.gcode" };
+        return null;
+      },
+    });
+    try {
+      await open("/");
+      await page.getByTestId("home-make-gcode").waitFor();
+      const [mobChooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        page.getByTestId("home-make-gcode").click(),
+      ]);
+      await mobChooser.setFiles({ name: "mobile.gcode", mimeType: "text/plain", buffer: Buffer.from(SAMPLE_GCODE, "utf8") });
+      await page.locator('[data-testid="make-sheet"][data-make-tool="file"]').waitFor();
+      await page.waitForFunction(() => document.querySelector('[data-testid="make-sheet"]')?.innerText.includes("mobile.gcode"));
+      assertNoMotionOrSendPosts(st.posts, "手机直选文件");
+      assert.deepEqual(st.errors, [], "手机直选文件无异常");
+    } finally {
+      await context.close();
+    }
+  }
+
   console.log("OPEN_DROP_SEARCH_BROWSER_TEST=PASS");
 } finally {
   await env.close();

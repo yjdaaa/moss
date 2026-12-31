@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Folder, Image as ImageIcon, PenTool, Type } from "lucide-react";
+import { MAKE_FILE_ACCEPT, MAKE_IMAGE_ACCEPT } from "../../engrave/makeFileRouter.js";
 import { Button, LinkButton, Spinner, Tile, Warn, useTheme } from "../../ui/index.js";
 import { usePhoneLayout } from "../../shared/lib/phoneLayout.js";
 import textLight from "./shots/text-light.webp";
@@ -83,8 +84,11 @@ export function HomePageV3({
   runItems: injectedRunItems = null,
   hasRunningJob = false,
   resumeBusy = false,
+  hasImageDraft = false,
+  hasFileDraft = false,
   onResumeWork = null,
   onOpenMake,
+  onPickMakeFile = null,
   onNavigate,
   onOpenConnection,
 }) {
@@ -93,6 +97,26 @@ export function HomePageV3({
   const isDark = theme === "dark";
   const run = homeData.banners?.run || null;
   const [cachedHasWorks, setCachedHasWorks] = useState(readCachedHasWorks);
+  const imageInputRef = useRef(null);
+  const fileInputRef = useRef(null);
+
+  const handleMakeCardClick = (tool) => {
+    if (tool === "draw") {
+      onNavigate("/draw");
+      return;
+    }
+    if (tool === "image" && onPickMakeFile && !hasImageDraft && imageInputRef.current) {
+      imageInputRef.current.value = "";
+      imageInputRef.current.click();
+      return;
+    }
+    if (tool === "gcode" && onPickMakeFile && !hasFileDraft && fileInputRef.current) {
+      fileInputRef.current.value = "";
+      fileInputRef.current.click();
+      return;
+    }
+    onOpenMake(tool, null);
+  };
 
   const runItems = useMemo(
     () => (Array.isArray(injectedRunItems) ? injectedRunItems : (run ? buildHomeRunItems({ ...run, recentWorks: homeData.recentWorks }) : [])),
@@ -163,6 +187,38 @@ export function HomePageV3({
 
   return (
     <div className="m-page" data-page="home">
+      {onPickMakeFile ? (
+        <>
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept={MAKE_IMAGE_ACCEPT}
+            tabIndex={-1}
+            aria-hidden="true"
+            className="m-sr-only"
+            data-testid="home-image-file-input"
+            onChange={(e) => {
+              const file = e.target.files?.[0] || null;
+              e.target.value = "";
+              if (file) onPickMakeFile(file, "image");
+            }}
+          />
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={MAKE_FILE_ACCEPT}
+            tabIndex={-1}
+            aria-hidden="true"
+            className="m-sr-only"
+            data-testid="home-open-file-input"
+            onChange={(e) => {
+              const file = e.target.files?.[0] || null;
+              e.target.value = "";
+              if (file) onPickMakeFile(file, "file");
+            }}
+          />
+        </>
+      ) : null}
       <div className="m-page-in is-wide">
         {!phone ? <h1 className="m-page-h1">{pageHeading}</h1> : null}
 
@@ -190,7 +246,7 @@ export function HomePageV3({
               type="button"
               className="m-make"
               data-testid={`home-make-${tool}`}
-              onClick={() => (tool === "draw" ? onNavigate("/draw") : onOpenMake(tool, null))}
+              onClick={() => handleMakeCardClick(tool)}
             >
               <span className="m-make-h">
                 <Tile tone={tone} size="lg" icon={<Icon />} />

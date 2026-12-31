@@ -104,16 +104,14 @@ export const CASES = [
     kept: async (page) => assert.equal(await page.locator('[data-testid="make-text-input"]').inputValue(), "急停保留草稿"),
   },
   {
-    name: "make-image", path: "/", box: '[data-testid="make-sheet"]', close: ".m-sb .m-link", after: "keep",
+    name: "make-image", path: "/?p=workbench&tool=image", box: '[data-testid="make-sheet"]', close: ".m-sb .m-link", after: "keep",
     open: async (page) => {
-      await page.locator('[data-testid="home-make-image"]').click();
       await page.locator('[data-make-tool="image"]').waitFor();
     },
   },
   {
-    name: "make-file", path: "/", box: '[data-testid="make-sheet"]', close: ".m-sb .m-link", after: "keep",
+    name: "make-file", path: "/?p=workbench&tool=gcode", box: '[data-testid="make-sheet"]', close: ".m-sb .m-link", after: "keep",
     open: async (page) => {
-      await page.locator('[data-testid="home-make-gcode"]').click();
       await page.locator('[data-make-tool="file"]').waitFor();
     },
   },

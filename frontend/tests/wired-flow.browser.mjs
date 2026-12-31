@@ -128,25 +128,28 @@ try {
       const sentJob = st.posts.find((p) => p.body?.action === "confirm_send");
       assert.ok(sentJob, "确认后应提交 confirm_send");
 
-      // 收起后从首页打开“刻张照片”准备下一件：上传照片出预览，此时上一件仍在刻，主按钮必须禁用
-      await page.locator('[data-testid="home-make-image"]').click();
-      await page.locator('[data-testid="make-sheet"][data-make-tool="image"]').waitFor();
+      // 收起后从首页点“刻张照片”直唤选文件准备下一件：带图打开弹层并出预览，此时上一件仍在刻，主按钮必须禁用
       // 从选照片起一直盯着：“开始雕刻”只要亮过一次就算失败，不只看最后一眼
       await page.evaluate(() => {
-        const sheet = document.querySelector('[data-testid="make-sheet"]');
         window.__litStart = 0;
         const check = () => {
-          const button = sheet.querySelector('[data-testid="make-primary-btn"]');
+          const sheet = document.querySelector('[data-testid="make-sheet"]');
+          const button = sheet?.querySelector('[data-testid="make-primary-btn"]');
           if (button && !button.disabled && button.textContent.includes("开始雕刻")) window.__litStart += 1;
         };
-        new MutationObserver(check).observe(sheet, { subtree: true, childList: true, attributes: true, characterData: true });
+        new MutationObserver(check).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
         check();
       });
-      await page.locator('[data-testid="make-image-file-input"]').setInputFiles({
+      const [snowChooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        page.locator('[data-testid="home-make-image"]').click(),
+      ]);
+      await snowChooser.setFiles({
         name: "snow.png",
         mimeType: "image/png",
         buffer: TINY_PNG,
       });
+      await page.locator('[data-testid="make-sheet"][data-make-tool="image"]').waitFor();
       // 弹层刚打开时预览还是上一件的“fresh”，不能拿它当准备好了；等按钮换成“正在雕刻…”
       const making = page.locator('[data-testid="make-primary-btn"]').filter({ hasText: "正在雕刻…" });
       await making.waitFor();
@@ -514,15 +517,29 @@ try {
       assert.equal(await page.locator('[data-testid="make-text-input"]').inputValue(), "草稿祝福");
       await page.keyboard.press("Escape");
 
-      // 打开文件选 SVG → 零上传转入画板 /draw
-      await page.locator('[data-testid="home-make-gcode"]').click();
-      await page.locator('[data-testid="make-sheet"][data-make-tool="file"]').waitFor();
-      await page.locator('[data-testid="make-open-file-input"]').setInputFiles({
+      // 打开文件直唤选文件选 SVG → 零上传转入画板 /draw，且全程不闪空开刻弹层
+      await page.evaluate(() => {
+        window.__makeSheetFlashed = false;
+        window.__makeSheetObs = new MutationObserver(() => {
+          if (document.querySelector('[data-testid="make-sheet"]')) window.__makeSheetFlashed = true;
+        });
+        window.__makeSheetObs.observe(document.body, { subtree: true, childList: true });
+      });
+      const [svgChooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        page.locator('[data-testid="home-make-gcode"]').click(),
+      ]);
+      await svgChooser.setFiles({
         name: "shape.svg",
         mimeType: "image/svg+xml",
         buffer: Buffer.from(SIMPLE_SVG, "utf8"),
       });
       await page.waitForFunction(() => location.pathname === "/draw", null, { timeout: 8_000 });
+      const flashed = await page.evaluate(() => {
+        window.__makeSheetObs?.disconnect();
+        return Boolean(window.__makeSheetFlashed);
+      });
+      assert.equal(flashed, false, "首页选 SVG 直达画板期间不得闪现空开刻弹层");
       assert.equal(uploads.length, 0, "SVG 必须本地清洗转画板，绝不上传后端");
 
       // 连上机器后，创作弹层点“移动激光头”跳转到 /device/laser
