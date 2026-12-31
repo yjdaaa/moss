@@ -983,7 +983,7 @@ try {
 
   // 添加服务商：粘贴 OpenRouter Key 前缀纯离线高亮识别（确认前 0 次 AI 或外网请求）
   await drawer.locator('[data-km-add-btn="true"]').click();
-  const vendorSearch = drawer.locator('input[aria-label="搜索厂商或粘贴密钥识别"]');
+  const vendorSearch = drawer.locator('input[aria-label="搜索服务商或粘贴密钥识别"]');
   await vendorSearch.waitFor({ state: "visible" });
   const hitsBeforePasteKey = aiOutboundHits.length;
   await vendorSearch.fill("sk-or-" + "demo123456");
@@ -1344,14 +1344,14 @@ try {
   await openProvider(txtCfg, "阿里云百炼");
   await txtCfg.locator('[data-model-id="qwen-plus"][data-model-state="pending"]').waitFor({ state: "visible" });
 
-  // Minor #1 回归：有待确认草稿时返回列表、打开「添加供应商」，贴底确认条都保持可见
+  // Minor #1 回归：有待确认草稿时返回列表、打开「添加服务商」，贴底确认条都保持可见
   const pendingBarVisible = txtCfg.locator('[data-anchor-bar="draw_text"][data-anchor-state="pending"]');
   await txtCfg.locator("[data-source-back]").click();
   assert.equal(await txtCfg.getAttribute("data-source-screen"), "list");
   assert.equal(await pendingBarVisible.isVisible(), true, "返回列表时待确认条不得消失");
   await txtCfg.locator('[data-add-provider-btn="true"]').click();
   assert.equal(await txtCfg.getAttribute("data-source-screen"), "add");
-  assert.equal(await txtCfg.locator('[data-confirm-model-btn="true"]').isVisible(), true, "添加供应商时待确认条不得消失");
+  assert.equal(await txtCfg.locator('[data-confirm-model-btn="true"]').isVisible(), true, "添加服务商时待确认条不得消失");
   await openProvider(txtCfg, "阿里云百炼");
 
   // M2 回归（密钥框焦点隔离）：焦点在原地替换密钥输入框时按 ⌘/Ctrl+Enter 绝不误提交待确认模型（0 PUT），按 Esc 仅退出密钥编辑不丢模型草稿

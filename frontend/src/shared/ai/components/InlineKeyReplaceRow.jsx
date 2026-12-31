@@ -34,7 +34,7 @@ export function validateRawApiKey(rawKey, { vendorId, catalog, affectedSlots = [
       ok: false,
       empty: false,
       level: "warn",
-      message: `这是 ${vendorMismatch.suggestedVendorName} 的密钥前缀，与当前所选厂商不匹配，已拦截。`,
+      message: `这是 ${vendorMismatch.suggestedVendorName} 的密钥前缀，与当前所选服务商不匹配，已拦截。`,
     };
   }
   const tokenPlanErr = dashscopeTokenPlanKeyError(trimmed, affectedSlots);

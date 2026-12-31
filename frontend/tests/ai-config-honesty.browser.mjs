@@ -108,7 +108,7 @@ for (const [where, open] of [
   }],
 ]) {
   await scenario(`新建供应商（${where}）：地址换到别的源站后清空密钥，同源站只差斜杠时保留`, null, async ({ page, state }) => {
-    const form = await connect(await open(page), "自定义 HTTPS 兼容地址");
+    const form = await connect(await open(page), "自定义 OpenAI 兼容");
     const address = form.getByLabel("接口地址");
     // 先填密钥、后填地址：第一次填上的地址就是它的归属
     await form.locator("[data-key-input]").fill(NEW_KEY);
@@ -137,11 +137,11 @@ await scenario("新建供应商：粘贴密钥识别厂商后不误清；自己�
   const cfg = cfgOf(page, "voice_llm");
   await cfg.locator('[data-add-provider-btn="true"]').click();
   const pasted = "sk-or-v1-" + "fakekey0123456789abcdef0123456789";
-  await cfg.getByLabel("搜索厂商或粘贴密钥识别").fill(pasted);
+  await cfg.getByLabel("搜索服务商或粘贴密钥识别").fill(pasted);
   const recognized = await connect(cfg, "OpenRouter");
   assert.equal(await keyOf(recognized), pasted, "识别带来的密钥要跟着预填地址");
   await recognized.getByRole("button", { name: "返回" }).click();
-  await cfg.getByLabel("搜索厂商或粘贴密钥识别").fill("");
+  await cfg.getByLabel("搜索服务商或粘贴密钥识别").fill("");
   const gateway = await connect(cfg, "Ollama");
   await gateway.locator("[data-key-input]").fill(NEW_KEY);
   const before = await gateway.getByLabel("本机服务地址").inputValue();

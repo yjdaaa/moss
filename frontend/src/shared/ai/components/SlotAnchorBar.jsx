@@ -179,7 +179,7 @@ export function SlotAnchorBar({
     isRuntimeOverride ? runtimeOverride.text : (hasPending && savedModelText ? `当前：${savedModelText}` : ""),
     cloudLocked ? runtimeOverride.lockedReason : "",
     canSwitchToCloud && (hasPending || savedModelText) ? runtimeOverride.impact : "",
-    scopeStale && (!hasPending || pendingProvider.id === boundProvider.id) ? "供应商地址改过，确认后才会用新地址" : "",
+    scopeStale && (!hasPending || pendingProvider.id === boundProvider.id) ? "服务商地址改过，确认后才会用新地址" : "",
     isRuntimeOverride ? "" : idleReason,
     hasPending ? "" : boundState.reason,
     !hasPending && slotId === "draw_text" && isReasoningModelSelected(boundProvider, currentBinding.model_id)

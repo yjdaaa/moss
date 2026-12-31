@@ -423,7 +423,7 @@ export function SlotModelPicker({
           <p className="m-ai-note is-warn" role="status">
             已绑定的 <span className="m-mono">{pinnedMismatchBoundModel.model.id}</span>{" "}
             {(slotId === "voice_asr" || slotId === "voice_tts") && isDedicatedAudioProtocolModel(pinnedMismatchBoundModel.model.id)
-              ? "需要专用接口，当前槽位不支持"
+              ? "需要专用接口，这项功能不支持"
               : pinnedMismatchBoundModel.verdict === "unknown"
                 ? "尚未标注能力"
                 : `未标「${requiredCapLabel}」能力`}

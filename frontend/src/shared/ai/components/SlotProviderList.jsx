@@ -5,7 +5,7 @@ import { VendorMark } from "./VendorMark.jsx";
 import "./aiModels.css";
 
 /**
- * 第一层：每个来源一行。点整行进详情，右侧开关单选“实际使用哪一家”。
+ * 第一层：每个来源一行。点整行进详情，右侧圆点单选“实际使用哪一家”。
  * `rows`：`{ key, vendorId, Icon, name, tag, sub, keyHint, warn, checked, stateText, boundState?, useDisabled, useTitle }`
  */
 export function SlotProviderList({ label, rows, disabled = false, onUse, onOpen, onAdd, onManageKeys }) {
@@ -28,7 +28,7 @@ export function SlotProviderList({ label, rows, disabled = false, onUse, onOpen,
               <span className="m-ai-src-tx">
                 <span className="m-ai-src-name">
                   <strong>{row.name}</strong>
-                  {row.tag ? <span className="m-ai-tag">{row.tag}</span> : null}
+                  {row.tag && row.tag !== row.name ? <span className="m-ai-tag">{row.tag}</span> : null}
                 </span>
                 <small className={row.warn ? "is-warn" : undefined}>{row.sub}</small>
               </span>
@@ -41,7 +41,7 @@ export function SlotProviderList({ label, rows, disabled = false, onUse, onOpen,
             </button>
             {row.stateText ? (
               <span
-                className={`m-ai-src-state${row.stateText === "正在用" ? " is-live" : row.warn ? " is-warn" : ""}`}
+                className={row.stateText === "正在用" ? "m-sr-only" : `m-ai-src-state${row.warn ? " is-warn" : ""}`}
                 data-source-state={row.key}
                 data-bound-state={row.boundState}
               >
@@ -69,7 +69,7 @@ export function SlotProviderList({ label, rows, disabled = false, onUse, onOpen,
         <div className="m-ai-src-foot">
           {onAdd ? (
             <Button variant="ghost" size="sm" icon={<Plus size={14} aria-hidden="true" />} data-add-provider-btn="true" onClick={onAdd}>
-              添加供应商
+              添加服务商
             </Button>
           ) : <span />}
           {onManageKeys ? (

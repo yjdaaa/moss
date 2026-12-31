@@ -246,7 +246,7 @@ export function InlineSlotConfigurator({
 
       {cfg.screen === "add" ? (
         <>
-          {cfg.hasSources ? renderBackHeader("添加供应商", null) : null}
+          {cfg.hasSources ? renderBackHeader("添加服务商", null) : null}
           <VendorConnectFlow
             slotId={slotId}
             catalog={cfg.effectiveCatalog}

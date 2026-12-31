@@ -46,6 +46,10 @@ function KeyManagerDrawerBody({
 
   const keyedCount = km.providers.filter((p) => p.has_key).length;
 
+  const providerCount = km.providers.length > 0
+    ? `共 ${km.providers.length} 家 · ${keyedCount} 家已存密钥`
+    : km.storeError || km.forbidden ? "" : km.loading || !km.snapshot ? "读取中…" : "暂未接入";
+
   const headerLeft = km.effectiveAddMode ? (
     <LinkButton
       back
@@ -59,9 +63,7 @@ function KeyManagerDrawerBody({
     </LinkButton>
   ) : phone ? null : (
     <span className="m-ai-note m-ai-km-count">
-      {km.providers.length > 0
-        ? `共 ${km.providers.length} 家 · ${keyedCount} 家已存密钥`
-        : "暂未接入"}
+      {providerCount}
     </span>
   );
 
@@ -136,7 +138,9 @@ function KeyManagerDrawerBody({
       ) : null}
 
       {km.storeError && !km.forbidden ? (
-        <Warn tone="error">{km.storeError}</Warn>
+        <Warn tone="error" action={<Button size="sm" disabled={km.loading} onClick={() => void km.refresh()}>重试</Button>}>
+          {km.storeError}
+        </Warn>
       ) : null}
       {km.errorMsg ? (
         <Warn tone="error">{km.errorMsg}</Warn>
@@ -169,7 +173,7 @@ function KeyManagerDrawerBody({
           {phone ? (
             <div className="m-ai-km-phone-top">
               <span className="m-ai-note m-ai-km-count-phone">
-                {km.providers.length > 0 ? `共 ${km.providers.length} 家 · ${keyedCount} 家已存密钥` : "暂未接入"}
+                {providerCount}
               </span>
               {!km.isReadonly ? (
                 <Button
@@ -193,7 +197,7 @@ function KeyManagerDrawerBody({
             <Spinner size="sm" label="正在加载服务商列表…" />
           ) : null}
 
-          {!km.loading && km.providers.length === 0 ? (
+          {km.snapshot && !km.loading && !km.storeError && !km.forbidden && km.providers.length === 0 ? (
             <Empty
               title="还没有接入任何服务商"
               detail={

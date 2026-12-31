@@ -129,8 +129,8 @@ export function KeyManagerProviderCard({
   const needsKey = provider.key_requirement === "required"
     && !provider.has_key
     && !protocolIsKeyless(provider.protocol);
-  const statusDotTone = !provider.enabled ? "neutral" : needsKey ? "warn" : "ok";
-  const statusDotTitle = !provider.enabled ? "已停用" : needsKey ? "缺少密钥" : "已启用";
+  const protocol = protoInfo?.shortLabel || provider.protocol;
+  const tag = [protocol, presetInfo?.label].filter((text) => text && text !== provider.name).join(" · ");
 
   return (
     <article
@@ -141,12 +141,9 @@ export function KeyManagerProviderCard({
         <VendorMark vendorId={vid} size="lg" />
         <div className="m-ai-km-card-meta">
           <div className="m-ai-km-card-name-row">
-            <Dot tone={statusDotTone} title={statusDotTitle} />
+            {!provider.enabled ? <Dot tone="neutral" title="已停用" /> : needsKey ? <Dot tone="warn" title="缺少密钥" /> : null}
             <strong>{provider.name}</strong>
-            <span className="m-ai-tag">
-              {protoInfo?.shortLabel || provider.protocol}
-              {presetInfo ? ` · ${presetInfo.label}` : ""}
-            </span>
+            {tag && <span className="m-ai-tag">{tag}</span>}
           </div>
           <small className="m-ai-km-card-sub">
             {inUse ? `正在为 ${usedSlots.length} 项功能服务` : "暂未绑定功能"}

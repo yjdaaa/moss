@@ -476,6 +476,7 @@ export function useKeyManager({ disabled = false, openAdd = false, onChanged }) 
   return {
     snapshot,
     loading,
+    refresh,
     storeError,
     forbidden,
     isReadonly,
