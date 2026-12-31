@@ -363,7 +363,7 @@ test("数字孪生运行态禁止切回演示刀路，且更新行程不在 setM
   assert.equal(canResetTwinToDemo({ jobStatus: "completed", jobSendResult: { running: false } }), true);
 
   const twinSource = readPageSource("features/twin/DeviceTwin.jsx");
-  assert.match(twinSource, /<option value="" disabled=\{isJobRunning\}>/);
+  assert.match(twinSource, /value: "",\s*disabled: isJobRunning,/);
   assert.match(twinSource, /if \(!canResetTwinToDemo\(\{ jobStatus, jobSendResult \}\)\) return false;/);
   assert.doesNotMatch(
     twinSource,

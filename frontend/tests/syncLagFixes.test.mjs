@@ -939,9 +939,9 @@ test("D-3c: useWakeWord 重新显示时立即拉一次；VoiceSpeakerCard 下拉
     cleanups.push(() => speakerHost.unmount());
     speakerHost.render({ active: true });
     await tick(30);
-    const select = findElement(speakerHost.tree(), (el) => el.type === "select");
+    const select = findElement(speakerHost.tree(), (el) => el.props?.id === "voice-speaker-session");
     assert.ok(select, "应找到采集设备下拉框");
-    const selectText = JSON.stringify(select.props.children);
+    const selectText = JSON.stringify(select.props.options);
     assert.match(selectText, /工作间小智/, "已备注设备应显示备注名");
     assert.match(selectText, /aa:bb:cc:dd:ee:02/, "未备注设备应回退显示 device_id");
   } finally {
