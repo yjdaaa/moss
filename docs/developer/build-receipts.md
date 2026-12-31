@@ -1,6 +1,23 @@
 # 交付构建回执
 
-阶段收尾或交付时的构建证据：时间、大小、SHA-256 与核对说明。规则见 [`AGENTS.md`](../../AGENTS.md)。本文件只保留最近两个正式版本（当前为 `v0.7.0`、`v0.6.0`）的回执，新回执追加在最前面，更早的历史回执查 Git；历史条目内嵌的 hash 仍保留在 `CHANGELOG.md` 与 [`docs/changelog/`](../changelog/) 原条目中。
+阶段收尾或交付时的构建证据：时间、大小、SHA-256 与核对说明。规则见 [`AGENTS.md`](../../AGENTS.md)。本文件只保留最近两个正式版本（当前为 `v0.7.1`、`v0.7.0`）的回执，新回执追加在最前面，更早的历史回执查 Git；历史条目内嵌的 hash 仍保留在 `CHANGELOG.md` 与 [`docs/changelog/`](../changelog/) 原条目中。
+
+## GitHub 仓库 `v0.7.1` 三端正式发布（2026-12-31）
+
+首次使用“main 提前打包，打标签只核验、签名、发布”的流程。`main` 的 `f6bec0bf` 通过全量 CI [Run `52889447987`](https://github.com/yjdaaa/moss/actions/runs/52889447987)（7.9 分钟，按改动范围选测），再由 `prebuild-release.yml` [Run `52889447926`](https://github.com/yjdaaa/moss/actions/runs/52889447926) 编好三端未签名包。推送附注标签 `v0.7.1` 触发 `release.yml` [Run `52892511846`](https://github.com/yjdaaa/moss/actions/runs/52892511846)，直接复用预打包，核验、签名、发布共 1.7 分钟，`v0.7.0` 为 27.6 分钟。Windows 离线语音版按原生许可门禁跳过。发布前未整理 `0.7.1` 更新记录章节，发布说明为提交列表。[Release v0.7.1](https://github.com/yjdaaa/moss/releases/tag/v0.7.1) 于 `03:17:37 UTC` 公开并设为最新版本。
+
+| 产物 | 上传时间（UTC） | 字节 | SHA-256 |
+| --- | --- | ---: | --- |
+| `MOSS_0.7.1_android_aarch64.apk` | 03:17:35 | 54,302,213 | `219623b2d721d02dddd9682139b635a366bc999ab75ba0a9aaee90678a6dad3a` |
+| `MOSS_0.7.1_macos_universal.dmg` | 03:17:20 | 103,309,692 | `4000dbb60cd9272ad20f99cfd82dc813de0fee297eeacc86736ad7f056cd9cb1` |
+| `MOSS_0.7.1_windows_x64_portable.exe` | 03:17:20 | 118,059,520 | `8f17d7c0028e4e360397f6da735655d608adf72b5b5313dd0ab3e9b21cbfcd08` |
+| `MOSS_0.7.1_x64-lite-setup.exe` | 03:17:20 | 32,075,220 | `a3c40d30e99e4db14c985d3770cdcda370d9b86b4e8db416d28e9bcd09170429` |
+| `SHA256SUMS.txt` | 03:17:16 | 470 | `a087e173bf23ae6491be29870ea3f0e731d49be30b84c094018176f67891efa1` |
+| `latest.json` | 03:17:16 | 1,306 | `adb6e097a1f6b21f61b3b28d61ff2570d2b45e2132afa71d890fc724385e1bbb` |
+
+核对：实际下载全部安装包与 `latest.json`，SHA-256 与 `SHA256SUMS.txt` 逐项一致；`latest.json` 版本为 `0.7.1`，包含 `windows-x86_64-lite` 与 `android-aarch64`；Android 签名证书指纹与 `v0.7.0` 相同；macOS 包内版本为 `0.7.1`，含 `x86_64` 与 `arm64`，`codesign --verify --deep --strict` 通过。
+
+**未验证（`unverified`）**：未在干净机器安装运行，未实测从 `v0.7.0` 经应用内更新升级；Windows 无 OV/EV 代码签名，macOS 采用 ad-hoc 签名且未公证；未连接真实激光雕刻机、摄像头与小智硬件设备。
 
 ## GitHub 仓库 `v0.7.0` 三端正式发布（2026-12-30）
 
@@ -18,20 +35,3 @@
 核对：通过 `gh release view v0.7.0` 确认六个资产均为 `uploaded` 且实拉 `SHA256SUMS.txt` 与 `latest.json` 成功；四份安装包与 `latest.json` 的 GitHub 资产摘要与 `SHA256SUMS.txt` 逐项一致；`latest.json` 版本为 `0.7.0`，包含 `windows-x86_64-lite` 与 `android-aarch64` 的 `v0.7.0` 下载地址及带 `version:0.7.0` 的 minisign 签名。
 
 **未验证（`unverified`）**：未下载云端大体积安装包到干净机器实装运行，未实测从 `v0.6.0` 经应用内更新升级到 `v0.7.0`；Windows 无 OV/EV 代码签名，macOS 采用 ad-hoc 签名且未公证；未连接真实激光雕刻机、真实 USB/局域网摄像头与小智硬件设备。
-
-## GitHub 仓库 `v0.6.0` 三端正式发布（2026-12-23）
-
-从 `main` 的 `6a31d589` 推送附注标签 `v0.6.0`，触发 `.github/workflows/release.yml` [Run `51314001613`](https://github.com/yjdaaa/moss/actions/runs/51314001613)，Windows（22m 33s）、macOS Universal（37m 7s）、Android（12m 12s）与发布任务（17s）全部成功。Android 固定使用 Build Tools 36.0.0 完成正式证书校验，Windows 离线语音版按原生许可门禁跳过；更新说明读取自归档 `docs/changelog/0.6.md`（56 条）。[Release v0.6.0](https://github.com/yjdaaa/moss/releases/tag/v0.6.0) 于 `11:30:04 UTC` 公开并设为最新版本。
-
-| 产物 | 上传时间（UTC） | 字节 | SHA-256 |
-| --- | --- | ---: | --- |
-| `MOSS_0.6.0_android_aarch64.apk` | 11:30:01 | 51,995,666 | `6509f99c0ba145022e27eb402e0d7835fabe9e20306c9ae22803e9e2e4c39454` |
-| `MOSS_0.6.0_macos_universal.dmg` | 11:30:02 | 91,816,872 | `2516d9250d0a31163dee892825e2f16c4bdbfdb3377d621fc1108defb511af38` |
-| `MOSS_0.6.0_windows_x64_portable.exe` | 11:30:03 | 107,692,032 | `33da10526fe0139fe70baaccbd1605d72acf9c3c33af5ddfbe2bc32633cf2b3f` |
-| `MOSS_0.6.0_x64-lite-setup.exe` | 11:30:00 | 33,781,454 | `199927f4919f9a54fac53334af65509de6189429a89128a0c11730ddecf1a1d4` |
-| `SHA256SUMS.txt` | 11:29:59 | 470 | `b3b751a6289edc7f056978b7ba201f7b64f4595aac2f5b1d1ef375c7a19dccc0` |
-| `latest.json` | 11:30:00 | 1,298 | `4abe8e4a22968d19712dc77846ab360a2bb537100e53fefcf5e0e3aa95cfdd24` |
-
-核对：通过 `gh release view v0.6.0` 确认六个资产均为 `uploaded` 且公网直连拉取 `SHA256SUMS.txt` 与 `latest.json` 成功；四份安装包与 `latest.json` 的 GitHub 资产摘要与 `SHA256SUMS.txt` 逐项一致；`latest.json` 版本为 `0.6.0`，包含 `windows-x86_64-lite` 与 `android-aarch64` 的 `v0.6.0` 下载地址及带 `version:0.6.0` 的 minisign 签名。同日另于 Windows 开发机通过 `scripts/quick-update-desktop.ps1 -WithHost -WithVoiceHelper -Version 0.6.0` 完成本机快更：`target/release/moss-desktop.exe`（`121,774,592` 字节，SHA-256 `1f87b325b6da102c71c7b4e56373adce63a2c6e67f3cdb3cbf16d0006c44a631`）、`target/release/moss-host.exe`（`37,193,728` 字节，SHA-256 `fbad224f726d31c7d838ae433ce2631c0064a4404b0ed1b958faf5e7e2287725`）、`target/release/moss-voice-local.exe`（协议 12，`21,199,360` 字节，SHA-256 `cd48749bb95c6d7a17dd2acc5ecb7bcc607b93e9f758a721af2fc329f9eff971`）。
-
-**未验证（`unverified`）**：未下载云端大体积安装包到干净机器实装运行，未实测从 `v0.5.0` 经应用内更新升级到 `v0.6.0`；Windows 无 OV/EV 代码签名，macOS 采用 ad-hoc 签名且未公证；未连接真实激光雕刻机、真实 USB/局域网摄像头与小智硬件设备。
