@@ -1,6 +1,8 @@
 // CI 失败复验的数据与校验：解析失败标注、提交尾注、手动输入，生成 nextest 参数。只做纯计算，不联网、不启动进程。
 import { posix } from "node:path";
 
+import { stripAnsi } from "./github-annotations.mjs";
+
 export const PLATFORMS = Object.freeze(["macos", "windows"]);
 // 每个平台同时用几台机器重复跑。免费账户最多并行 5 个 macOS 任务。
 export const TARGETED_RUNNERS = 3;
@@ -265,7 +267,7 @@ export function nextestSteps(target, { count, seconds, shard = null }) {
 
 /** 从 nextest 输出取重复轮数，用来说明这次通过能证明到什么程度。 */
 export function stressSummary(output) {
-  const match = /Summary \[[^\]]*\]\s+(\d+)(?:\/\d+)? stress run iterations?: (.+)/.exec(output);
+  const match = /Summary \[[^\]]*\]\s+(\d+)(?:\/\d+)? stress run iterations?: (.+)/.exec(stripAnsi(output));
   return match && { iterations: Number(match[1]), result: match[2].trim() };
 }
 

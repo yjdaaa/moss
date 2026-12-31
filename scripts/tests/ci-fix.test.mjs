@@ -190,6 +190,9 @@ test("nextest 重复运行的输出能解析出用例和轮数，同一用例只
   assert.equal(parseRustTestFailures("        FAIL [   0.1s] [12] (1/1) nxt tests::timed")[0].title, "nxt tests::timed");
   assert.deepEqual(stressSummary(summary), { iterations: 6, result: "4 passed, 2 failed" });
   assert.deepEqual(stressSummary("     Summary [  14.584s] 1 stress run iteration: 1 passed"), { iterations: 1, result: "1 passed" });
+  // GitHub 上强制彩色输出，颜色码会夹在数字和文字之间
+  assert.deepEqual(stressSummary("\u001b[32;1m     Summary\u001b[0m [  14.584s] \u001b[1m3\u001b[0m stress run iterations: \u001b[1m3\u001b[0m \u001b[32;1mpassed\u001b[0m"),
+    { iterations: 3, result: "3 passed" });
 });
 
 test("复验工作流只读缓存、不拼接输入、不重试，镜像与 CI 一致", () => {
