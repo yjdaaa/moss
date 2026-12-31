@@ -141,7 +141,6 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const { TestBurnSheet } = await server.ssrLoadModule("/src/features/materials/TestBurnSheet.jsx");
     const { TestBurnBoard } = await server.ssrLoadModule("/src/features/materials/TestBurnBoard.jsx");
     const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
-    const { FoldHeader } = await server.ssrLoadModule("/src/ui/FoldHeader.jsx");
     const { ConsoleDrawer } = await server.ssrLoadModule("/src/shared/workbench/ConsoleDrawer.jsx");
     const { JogSheet } = await server.ssrLoadModule("/src/features/device/JogSheet.jsx");
     const renderMake = await makeRenderer(server);
@@ -225,16 +224,10 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     });
 
     // ---------- B4 ----------
-    await t.test("B4：侧栏、折叠标题、底部控制台与急停提示去冗余", () => {
+    await t.test("B4：侧栏、底部控制台与急停提示去冗余", () => {
     const navHtml = getNavHtml();
     assert.doesNotMatch(navHtml, /ob-nav-tag/);
     assert.doesNotMatch(navHtml, />(HOST|CAD|LAB|TWIN|CAM|VOICE)</);
-
-    const foldHtml = renderToStaticMarkup(
-      React.createElement(FoldHeader, { id: "test-card", title: "测试卡片", n: 1, k: "IGNORED" }),
-    );
-    assert.doesNotMatch(foldHtml, /ob-k/);
-    assert.doesNotMatch(foldHtml, /IGNORED/);
 
     const drawerHtml = renderToStaticMarkup(React.createElement(ConsoleDrawer, { logs: [] }));
     assert.match(drawerHtml, /开始雕刻或探测设备后，这里显示与雕刻机的实时通信记录/);
@@ -284,17 +277,6 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     // ---------- B6 ----------
     await t.test("B6：设置分组折叠摘要与 JevSettingsSection SSR 渲染（账本摘要与开关）", async () => {
-    const secHtml = renderToStaticMarkup(
-      React.createElement(FoldHeader, {
-        variant: "section",
-        id: "settings-port",
-        title: "服务监听端口 (Web Port)",
-        summary: "端口 9666",
-        defaultOpen: false,
-      }),
-    );
-    assert.match(secHtml, /<span class="m-fold-summary" data-fold-summary="true">端口 9666<\/span>/);
-
     // Jev 一节抽成独立组件（2026-11-26），核对绑定状态与开关
     const jevInitialHtml = renderToStaticMarkup(
       React.createElement(JevSettingsSection, { frame: "settings" }),
@@ -324,7 +306,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     }
     for (const rel of ["features/settings/ProcessTraceSection.jsx"]) {
       const src = readFileSync(path.join(srcRoot, rel), "utf8");
-      assert.match(src, /<(?:FoldHeader|Disclosure)[^>]*summary=/, `${rel} 的折叠标题须带当前值摘要`);
+      assert.match(src, /<Disclosure[^>]*summary=/, `${rel} 的折叠标题须带当前值摘要`);
     }
     });
 
