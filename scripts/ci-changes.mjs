@@ -128,14 +128,34 @@ export function rustTestFilter(files) {
   return [...affected].sort().map((name) => "package(=" + name + ")").join(" | ");
 }
 
-function collectChangedFiles(env = process.env) {
+/**
+ * main 最近一次通过的全量 CI 对应的提交。推送按它到当前提交的累计差异选测，
+ * 否则上一次变红、这一次只改别处时，没修好的失败会被跳过而显示全绿。
+ */
+async function lastGreenCommit(env) {
+  const url = `${env.GITHUB_API_URL || "https://api.github.com"}/repos/${env.GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1`;
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${env.GH_TOKEN}` },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return (await response.json()).workflow_runs[0]?.head_sha ?? "";
+  } catch (error) {
+    console.warn(`[ci-changes] 查不到最近一次通过的 CI，改跑全量：${error.message}`);
+    return "";
+  }
+}
+
+async function collectChangedFiles(env = process.env) {
   if (env.GITHUB_EVENT_NAME === "workflow_dispatch") return null;
   const isPr = env.GITHUB_EVENT_NAME === "pull_request";
   const head = (isPr ? "HEAD" : env.GITHUB_HEAD_SHA || "HEAD").trim();
-  const base = (isPr ? env.GITHUB_BASE_SHA : env.GITHUB_BEFORE_SHA || "").trim();
+  const base = (isPr ? env.GITHUB_BASE_SHA || "" : await lastGreenCommit(env)).trim();
   if (!base || ZERO_SHA_RE.test(base)) return null;
 
-  const verify = spawnSync("git", ["cat-file", "-e", `${base}^{commit}`], { stdio: "ignore" });
+  // 推送的基准必须是当前提交的祖先：重跑旧提交或改写过历史时跑全量
+  const verify = spawnSync("git", isPr ? ["cat-file", "-e", `${base}^{commit}`] : ["merge-base", "--is-ancestor", base, head], { stdio: "ignore" });
   if (verify.status !== 0) return null;
 
   const range = isPr ? `${base}...${head}` : `${base}..${head}`;
@@ -144,8 +164,8 @@ function collectChangedFiles(env = process.env) {
   return diff.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 }
 
-function main() {
-  const files = collectChangedFiles(process.env);
+async function main() {
+  const files = await collectChangedFiles(process.env);
   const result = files === null ? { ...ALL_TRUE } : classifyChangedFiles(files);
   result.rust_filter = result.rust ? rustTestFilter(files) : "all()";
   console.log(
@@ -160,5 +180,5 @@ function main() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main();
+  await main();
 }

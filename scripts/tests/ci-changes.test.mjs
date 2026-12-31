@@ -1,6 +1,12 @@
 // CI 路径分流分类器回归测试（scripts/ci-changes.mjs）。
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { classifyChangedFiles, rustTestFilter } from "../ci-changes.mjs";
 
 test("空改动或未知顶层配置一律 fail-closed 触发全量 CI", () => {
@@ -13,6 +19,53 @@ test("空改动或未知顶层配置一律 fail-closed 触发全量 CI", () => {
   assert.deepEqual(classifyChangedFiles(["Cargo.lock"]), all);
   assert.deepEqual(classifyChangedFiles([".config/nextest.toml"]), all);
   assert.deepEqual(classifyChangedFiles(["scripts/ci-changes.mjs"]), all);
+});
+
+test("推送按最近一次通过的提交累计选测：变红后只改别处也会重跑，查不到或不是祖先时跑全量", async (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "moss-ci-changes-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const git = (...args) => {
+    const result = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.hooksPath=/dev/null", ...args], { cwd: repo, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const commit = (file) => {
+    mkdirSync(dirname(join(repo, file)), { recursive: true });
+    writeFileSync(join(repo, file), file);
+    git("add", "-A");
+    git("commit", "-qm", file);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q", "-b", "main");
+  const green = commit("README.md");
+  const red = commit("frontend/src/App.jsx");
+  const head = commit("docs/guide.md");
+
+  const classify = async (status, sha, headSha = head) => {
+    const server = createServer((_, res) => {
+      res.writeHead(status);
+      res.end(JSON.stringify({ workflow_runs: sha ? [{ head_sha: sha }] : [] }));
+    });
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    const child = spawn(process.execPath, [fileURLToPath(new URL("../ci-changes.mjs", import.meta.url))], {
+      cwd: repo,
+      env: { ...process.env, GITHUB_EVENT_NAME: "push", GITHUB_HEAD_SHA: headSha, GITHUB_REPOSITORY: "owner/moss",
+        GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GH_TOKEN: "test", GITHUB_OUTPUT: "" },
+    });
+    let out = "";
+    child.stdout.on("data", (chunk) => { out += chunk; });
+    await new Promise((done) => child.on("close", done));
+    server.close();
+    const { browser, android, docs_only: docsOnly } = JSON.parse(out.slice(out.indexOf("{")));
+    return { browser, android, docsOnly };
+  };
+  const all = { browser: true, android: true, docsOnly: false };
+  const [afterRed, afterGreen, none, broken, older] = await Promise.all([
+    classify(200, green), classify(200, red), classify(200, ""), classify(500, green), classify(200, head, red),
+  ]);
+  assert.deepEqual(afterRed, { browser: true, android: false, docsOnly: false }, "上次变红的前端改动要一起重跑");
+  assert.deepEqual(afterGreen, { browser: false, android: false, docsOnly: true });
+  for (const result of [none, broken, older]) assert.deepEqual(result, all);
 });
 
 test("独立测试文件只触发所属检查，混合改动取并集，未知文件仍全跑", () => {

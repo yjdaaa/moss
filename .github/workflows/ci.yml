@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # push 只看 before..head，必须独立排队。PR 按累计差异检查，可替换同一 PR 的旧运行。
+  # push 看最近一次通过的提交到当前提交的累计差异，各自独立排队。PR 按累计差异检查，可替换同一 PR 的旧运行。
   group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.run_id || 'latest' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -17,6 +17,9 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       browser: ${{ steps.filter.outputs.browser }}
       rust_filter: ${{ steps.filter.outputs.rust_filter }}
@@ -38,7 +41,7 @@ jobs:
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          GITHUB_BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
           GITHUB_HEAD_SHA: ${{ github.sha }}
         run: node scripts/ci-changes.mjs
 
