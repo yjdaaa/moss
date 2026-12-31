@@ -157,8 +157,8 @@ export const VOICE_DIAG_CATEGORIES = {
 
 /** 常见错误码 → 大白话（后端 `message` 不够直白时补上“是什么问题、怎么办”）。 */
 export const VOICE_ERROR_CODES = {
-  voice_unavailable: "语音中心不可用：本机后端未启动。",
-  voice_desktop_only: "语音中心仅在 MOSS 桌面端可用。",
+  voice_unavailable: "小智页面不可用：本机后端未启动。",
+  voice_desktop_only: "小智页面仅在 MOSS 桌面端可用。",
   voice_acl_denied: "这个操作只能在 MOSS 主窗口里做。",
   voice_internal: "MOSS 内部出错了，重启 MOSS 再试；一直出现请导出诊断包反馈。",
   builtin_start_failed: "内置语音服务没能启动。",

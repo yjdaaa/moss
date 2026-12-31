@@ -225,7 +225,7 @@ export function SlotAnchorBar({
     if (!probe && !httpOk) {
       return (
         <span className="m-ai-note" data-slot-test-unsupported="true">
-          该协议暂不支持免费检查，请在语音中心试说或试听验证
+          该协议暂不支持免费检查，请在小智试说或试听验证
         </span>
       );
     }

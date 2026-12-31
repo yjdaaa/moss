@@ -2928,7 +2928,7 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
     for (const id of ["p_db", "p_edge", "p_sv"]) {
       const html = card(id);
       assert.match(html, /data-km-no-probe="true"/);
-      assert.match(html, /无免费账号检查，请在语音中心测试模型/);
+      assert.match(html, /无免费账号检查，请在小智测试模型/);
       assert.doesNotMatch(html, /<button[^>]*>[\s\S]*检查账号/);
     }
   } finally {

@@ -498,10 +498,10 @@ try {
   });
   const prepFailedAlert = page.locator("#alert-stack [data-category='prep-failed']");
   await prepFailedAlert.waitFor({ timeout: 5_000 });
-  await prepFailedAlert.locator("button[data-testid=alert-action]").filter({ hasText: "去语音中心" }).click();
+  await prepFailedAlert.locator("button[data-testid=alert-action]").filter({ hasText: "打开小智" }).click();
   await prepFailedAlert.waitFor({ state: "detached", timeout: 5_000 });
   await page.locator("nav.m-ftabs button", { hasText: "首页" }).click();
-  assert.deepEqual(writes(), [], "点击去语音中心收起失败通知后同样零写请求");
+  assert.deepEqual(writes(), [], "点击打开小智收起失败通知后同样零写请求");
 
   // 7. 「桌面通知」开关：默认开启，关掉后记在本机，刷新仍是关闭，且不再请求系统通知
   assert.equal(await page.evaluate(() => localStorage.getItem("moss_desktop_notify")), null, "没动过开关时不写存储");

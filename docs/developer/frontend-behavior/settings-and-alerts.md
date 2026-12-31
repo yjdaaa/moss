@@ -44,7 +44,7 @@
 
 ## 11. 全局醒目提示与系统通知（2026-12-05，融合技术书 r89）
 
-只做展示与导航，不执行任何动作：提示卡和系统通知上的按钮只把用户带到现有界面（审批卡、首页、语音中心某个分组），批准、开始、停止、急停、推送都仍在原处由用户自己操作。页面不会因为点提示发出任何写请求（`tests/alerts.browser.mjs` 断言）。
+只做展示与导航，不执行任何动作：提示卡和系统通知上的按钮只把用户带到现有界面（审批卡、首页、小智对应页面），批准、开始、停止、急停、推送都仍在原处由用户自己操作。页面不会因为点提示发出任何写请求（`tests/alerts.browser.mjs` 断言）。
 
 - **结构**：
   - 纯逻辑 `alertsState.js`（检测函数 `(记忆, 快照, 时间) → 事件`、提示栈归约、通知计划、「桌面通知」偏好；单元测试 `tests/alertsState.test.mjs`）；数据汇集 hook `useAlerts.js`；展示 `app/AlertStack.jsx`（挂在 `AppShell` 顶栏之后，样式 `features/run/notices.css`）；系统通知发送方 `alertNotifier.js`（Tauri / 浏览器 `Notification` / 无操作三选一）；
@@ -68,8 +68,8 @@
 | a 有请求等待批准（雕刻发送、家居动作、严格模式本机 Agent） | `/api/system/info` 的 `pending_approval_sig` 编号集合；出现没见过的编号才重新弹出并通知（走一个来一个、数量不变也算），降到 0 解除 | 黄，粘住，「去批准」打开审批卡 |
 | b 雕刻异常停止 | 见下方「b 雕刻异常停止」详述 | 红，粘住，「去查看」按任务来源跳回首页、创作画板（`/draw`）或材料实验室（`/material-lab`）；若已在目标页则只滚回顶部，不自动关闭安全类提示 |
 | c 雕刻完成 | 同上，`completed` | 绿，淡出，只弹一次（点击「去查看」导航或滚回顶部后自动收起） |
-| d 内置语音服务停止或启动失败 | 内置模式下系统信息 `voice.device_sessions` 由有变无，连续 12 秒才算意外停止；用户点了停止（`voiceApi` 在 `voice_builtin_stop` 成功后记信号）不提示，用户启动、重启、保存会使其重启的设置或点击受管克隆「启用」（`voice_managed_clone` `enable`）前后 45 秒内不提示；从未跑起来且内置语音状态 `last_error` 非空算启动失败 | 黄，粘住，「去语音中心」（持续状态提示，点跳转不自动收起，服务恢复或切走内置链路后自动解除） |
-| e 长时间准备完成或失败 | 本机声音克隆「准备并试听」的开始与最终结果由 `voiceApi` 包装层发信号（用户取消、已有任务在准备不算失败）；本地模型下载与 Laya 运行环境读内置语音状态 `local.models[].progress` / `local.laya_setup.state` 的“进行中 → 结束”边沿，取消不提示。失败类按槽位稳定键去重（`prep-failed:clone`、`prep-failed:models`、`prep-failed:laya`），开始重试或后续成功时自动解除；用户正停留在前台 `/voice` 且对应分组展开可见时（`isTargetGroupVisibleInFront`）抑制重复顶栏失败横幅（就地展示卡片报错） | 完成绿、失败黄，「去语音中心」（点击跳转到达分组后自动收起一次性失败通知，`dismissOnAction`） |
+| d 内置语音服务停止或启动失败 | 内置模式下系统信息 `voice.device_sessions` 由有变无，连续 12 秒才算意外停止；用户点了停止（`voiceApi` 在 `voice_builtin_stop` 成功后记信号）不提示，用户启动、重启、保存会使其重启的设置或点击受管克隆「启用」（`voice_managed_clone` `enable`）前后 45 秒内不提示；从未跑起来且内置语音状态 `last_error` 非空算启动失败 | 黄，粘住，「打开小智」（持续状态提示，点跳转不自动收起，服务恢复或切走内置链路后自动解除） |
+| e 长时间准备完成或失败 | 本机声音克隆「准备并试听」的开始与最终结果由 `voiceApi` 包装层发信号（用户取消、已有任务在准备不算失败）；本地模型下载与 Laya 运行环境读内置语音状态 `local.models[].progress` / `local.laya_setup.state` 的“进行中 → 结束”边沿，取消不提示。失败类按槽位稳定键去重（`prep-failed:clone`、`prep-failed:models`、`prep-failed:laya`），开始重试或后续成功时自动解除；用户正停留在前台 `/voice` 且对应分组展开可见时（`isTargetGroupVisibleInFront`）抑制重复顶栏失败横幅（就地展示卡片报错） | 完成绿、失败黄，「打开小智」（点击跳转到达分组后自动收起一次性失败通知，`dismissOnAction`） |
 | f 新设备请求接入 | 内置语音状态 `devices[]` 里新增的待允许设备编号 | 只发系统通知，不另弹应用内提示（`VoiceDeviceAllowModal` 已提示） |
 | g 磁盘不足已暂停保存录音 | 内置语音状态 `process_trace_low_disk` 由 false 变 true，恢复后解除 | 黄，每次出现一次，「去清理」到「记录」标签的实时调试记录分组 |
 | h 固件 / 唤醒词推送最终结果 | 见下方「h 固件 / 唤醒词推送最终结果」详述 | 完成绿、没有确认黄，「去设备页」（点击跳转后自动收起一次性未确认通知，`dismissOnAction`） |

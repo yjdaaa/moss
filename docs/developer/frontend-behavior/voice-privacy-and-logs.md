@@ -27,7 +27,7 @@
     - “允许语音控制”单独开启。设备按灯、开关和插座、空调、播放器、门锁与报警器及窗帘分组。默认每次问我，最后一组固定询问。更换 Home Assistant 地址后，旧地址的直接执行设置不会随设备草稿保存到新地址。设备行和同类批量切换即时保存，首次直接执行需确认。点名称编辑别名、音乐白名单或移除设备，底部添加设备进入勾选列表。
     - 浏览器测试 `tests/voice-home.browser.mjs`、`tests/voice-speaker.browser.mjs`。
 - 记录与诊断标签（2026-11-07 n68 改版；2026-11-27 VD6 收敛联调测试入口）：
-  - 「AI 联调与测试」（`AiBenchAssistantCard`）已迁至「设置 → 高级」（`/settings/advanced/testing` 的「AI 测试与验收」分组，见第 12 节），语音中心「记录与诊断」不再挂载，也不再显示搬迁提示（2026-12-14 用户决定，原 `#voice-ai-bench-moved` 提示条已删除）；「服务」页与偏好设置中均不显示调试注入开关、AI 联调卡或激光测试卡，「设备」页仍只保留与单台设备相关的“发送测试文字”输入框及测试时间窗标记/结束按钮；空跑开启时顶栏醒目显示 `#nav-dry-run-badge`，点击直达 `/ai`。
+  - 「AI 联调与测试」（`AiBenchAssistantCard`）已迁至「设置 → 高级」（`/settings/advanced/testing` 的「AI 测试与验收」分组，见第 12 节），小智「最近发生了什么」不再挂载，也不再显示搬迁提示（2026-12-14 用户决定，原 `#voice-ai-bench-moved` 提示条已删除）；「服务」页与偏好设置中均不显示调试注入开关、AI 联调卡或激光测试卡，「设备」页仍只保留与单台设备相关的“发送测试文字”输入框及测试时间窗标记/结束按钮；空跑开启时顶栏醒目显示 `#nav-dry-run-badge`，点击直达 `/ai`。
   - 审批记录（所有链路，存在 `pending` 待批准记录时默认展开，否则默认收起）：标题按后端 `limit` 写“最近 N 条”，满 50 条时注明“只显示最近 50 条”，不把它当总数（`approvalListSummary`）；失败 / 取消的记录在状态下显示“原因：`outcome.message`（错误码 …）”（`approvalOutcomeReason`）；读取失败时显示红色提示并说明下面是上次读到的记录。
   - 「事件记录（小智 · 激光雕刻 · MOSS 软件）与诊断包」（`DiagnosticPages.jsx`，默认展开；n76 起所有链路都显示，原名“服务事件与诊断包”、只在内置链路）：
     - 保留全部事件（n174 起超过 30 条时默认先渲染前 30 条，底部 `#voice-events-more-bar` 提供 `#voice-events-show-more` 每次再显示 50 条与 `#voice-events-show-all` 展开全部，切换筛选条件自动回到 30 条，离开「记录与诊断」标签期间跳过后台重渲染），每条最前面是来源标签（小智 / 激光雕刻 / MOSS 软件，`data-source`，`VOICE_EVENT_SOURCES`，没有 `source` 的旧记录按小智），上方来源筛选按钮 `#voice-events-source-{all|xiaozhi|laser|moss}` 显示各来源条数与问题数（`voiceEventSourceCounts`），可与“只看错误和警告”组合（`filterVoiceEvents(events, onlyProblems, source)`）；
@@ -48,7 +48,7 @@
     - 已标记轮次展示“问题：<类型> · 已入回归集”胶囊，支持「编辑问题」与「取消标记」［经 `showConfirm` 询问是否同时移出回归集，默认保留］），
     - 非纯文字轮次支持一键「✓ 识别正确」与划词「纠偏此句 → 加入同音纠偏」同步写入过程记录 `.label.json` 测评真值（`diagnostics_bundle()` 导出自动剥离录音、真值标注与问题标记），支持关键词搜索及划词一键加入同音纠偏或热词。
     - 最近 50 轮耗时的结果用中文（完成 / 合成失败未出声 / 被打断 / 没识别出文字，已忽略 / 转去播放音乐 / 设备断开，本轮中止 / 进行中 / 失败；未知值显示“未知结果（原值）”，`voiceOutcomeLabel`），摘要带设备编号与有声轮次的 `说完到出声 X.X 秒`（悬停提示“从你说完到小智开始出声”）；“复制耗时数据”带会话号、设备编号、结束时间、`voice_to_voice_ms` 与后端新增的数字阶段（`voiceTimingReport`）。
-    - 最近轮次的汇总全语音中心仅在 `HelpPage`（「没反应」）一处显示：`小智开口约 X.X 秒`（`voiceLatencySummaryView`，一位小数，悬停提示“最近 N 轮的一般水平：从你说完到小智开始出声”），不在卡片正文、模型链路栏或对话记录重复挂胶囊，界面不出现“中位”“P90”“首帧”“VAD”等术语。
+    - 最近轮次的汇总在小智中仅在 `HelpPage`（「没反应」）一处显示：`小智开口约 X.X 秒`（`voiceLatencySummaryView`，一位小数，悬停提示“最近 N 轮的一般水平：从你说完到小智开始出声”），不在卡片正文、模型链路栏或对话记录重复挂胶囊，界面不出现“中位”“P90”“首帧”“VAD”等术语。
   - 不再出现“0ms 纠偏”“100% 生效”这类没有测量依据的说法。错误弹窗文字统一由 `voiceErrorText` 生成：先看错误码（`VOICE_ERROR_CODES`）与分类（`VOICE_DIAG_CATEGORIES`）给出大白话，再附后端具体原因和建议，任何输入都不会显示 “[object Object]”。控制台抽屉的 MCP“协议版本”只显示后端真实握手值，没握手时显示“未知（尚未握手）”。
 - **先打开再插 USB（n254）**：
   - `useVoiceUsbWatch` 挂在 `CameraPage` 这一层，USB 已打开但还没有可用的那台时每 2.5 秒读一次设备列表（页面隐藏或收进托盘时停，重新显示时马上再查一次；托盘恢复以主窗口重新获得焦点为准），选定的那台插着就不轮询。
@@ -61,9 +61,9 @@
   - 界面所用操作经 `voice_context_manage`（`status`、`set_options`、`list_all`、`quick_create`、`edit`、`delete`、`clear_all`）；界面收敛为零配置三要素：
   - ① 唯一总开关 `#context-memory-switch`「让小智记住我的习惯」（仅在 `retrieval && extraction` 同时为真时显示勾选；旧配置处于 `retrieval=true, extraction=false` 或 `retrieval=false, extraction=true` 半开态、或总开关关闭但已有保存条目时，下方渲染 `#context-memory-inactive-hint` 明确告知当前状态，并在 `extraction=true, retrieval=false` 下提供 `#context-memory-stop-extraction`「关闭后台提取」一键停用按钮；开启前经确认框说明云端大模型会收到过滤后的对话文字，`set_options` 同时联动检索与提取并带 `sync_legacy_memory:true` 迁入旧设备摘要）；
   - ② 一句话添加栏（输入框 + “保存新记忆”按钮，回车同样保存，失败保留草稿；有多个已允许设备或人时先选记忆范围）；
-  - ③ 单层可编辑/可删除记忆列表 `#context-memories`（超过 3 条或正在筛选时显示“按词筛选”输入框与“查找”/“重置”按钮，支持行内“编辑”“保存这条记忆”、单条删除与“清空全部”；单条删除不弹窗，先隐藏并提示“已删除 · 撤销”约 5 秒、到点才调接口，清空要确认并写明条数，见下条“语音中心分级确认”）。
+  - ③ 单层可编辑/可删除记忆列表 `#context-memories`（超过 3 条或正在筛选时显示“按词筛选”输入框与“查找”/“重置”按钮，支持行内“编辑”“保存这条记忆”、单条删除与“清空全部”；单条删除不弹窗，先隐藏并提示“已删除 · 撤销”约 5 秒、到点才调接口，清空要确认并写明条数，见下条“小智分级确认”）。
 - 「我的资料」页（`ExtensionPages.jsx`、`useKnowledge.js`）：独立于私人记忆总开关，经 `voice_context_pick_folder` 直接将任意本机文件夹挂载至 `workspace:local-kb` 范围（无需预先设置项目名称），展示目录名称、文件数与索引时间，支持按目录勾选启用/暂停（`knowledge_toggle`）、重建索引（`knowledge_reindex`）与移除（`knowledge_remove`，不删磁盘原文件）。
-- 语音中心分级确认（2026-12-04 用户确认）：
+- 小智分级确认（2026-12-04 用户确认）：
   - 试听、测试不确认；单条删除（单条记忆）不弹窗，用 `features/voice/useUndoableDelete.js`（`schedule` / `undo` / `isPending`，卸载时立即提交待删项）先从界面隐藏、显示“已删除 · 撤销”5 秒，到点才调删除接口，撤销不调接口；其余删除 / 撤销 / 清除类操作用 `showConfirm`，带 `danger`、`defaultFocus: "cancel"`（`appDialog.js` 新增选项，默认焦点落在取消按钮，缺省仍在确认按钮），文案写明删什么、几条或哪一项、能否恢复，按钮用具体动词。
   - 已覆盖：清空记忆（写条数；筛选中按各范围合计）、撤销 HA 令牌与撤销查询权限 `#voice-home-read-revoke`、移除本机克隆参考录音与“更换参考 WAV”覆盖已有录音（`LocalTtsSettings` 与 `ManagedCloneGroup` 共用 `cloneReference.js::confirmReplaceCloneReference` / `confirmRemoveCloneReference`，只在已有录音时问）、Colab 参考音频“恢复默认”、重新拉起（仅已在运行时）/ 释放 T4 / 退出登录、联网查询插件与视觉模型保存时选了“清除密钥”（仅本机确有已存密钥时，取消则不保存）、停止内置服务（写明在线设备数）、删除本地模型（`localModelDeleteText` 第 4 参数传入已保存设置，正在作为判停 / 命令词 / 识别 / 合成使用时先说明）、删除固件（只删 MOSS 里的文件，已刷设备不受影响；有推送在用时后端拒绝删除）。
   - 不加确认：移除白名单实体（只改本地草稿，点保存才生效）、拒绝 / 撤销家居审批请求、删除自建角色（草稿，未保存可丢弃）。

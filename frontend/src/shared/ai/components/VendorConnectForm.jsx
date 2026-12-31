@@ -202,7 +202,7 @@ export function VendorConnectForm({
         <VendorMark vendorId={selectedVendorId} size="lg" />
         <div className="m-ai-connect-title">
           <strong>接入 {isCustomHttps ? "自定义 HTTPS 兼容地址" : (vendor?.name || selectedVendorId)}</strong>
-          <span>填一次密钥，语音中心、画板和加工反馈都能直接选</span>
+          <span>填一次密钥，小智、画板和加工反馈都能直接选</span>
         </div>
         <Button
           variant="ghost"

@@ -254,7 +254,7 @@ export function KeyManagerProviderCard({
                 </Button>
               ) : (
                 <span className="m-ai-note m-ai-km-more-note" data-km-no-probe="true">
-                  无免费账号检查，请在语音中心测试模型
+                  无免费账号检查，请在小智测试模型
                 </span>
               )}
             </div>

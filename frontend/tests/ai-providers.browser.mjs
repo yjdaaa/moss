@@ -1742,7 +1742,7 @@ try {
   await doubaoCard.waitFor({ state: "visible" });
   assert.doesNotMatch((await doubaoCard.textContent()) || "", /123456/, "豆包旧 APPID:Token 绝不得在界面回显数字 APPID");
   assert.equal(await doubaoCard.locator("button", { hasText: "检查账号" }).count(), 0, "doubao_ws 不得渲染死掉的检查账号按钮");
-  assert.match((await doubaoCard.locator("[data-km-no-probe]").textContent()) || "", /无免费账号检查，请在语音中心测试模型/);
+  assert.match((await doubaoCard.locator("[data-km-no-probe]").textContent()) || "", /无免费账号检查，请在小智测试模型/);
   await doubaoCard.locator('[data-km-more="true"] > summary').click(); assert.equal(await doubaoCard.locator("button", { hasText: "载入预设" }).isVisible(), true);
 
   // Edge 朗读：免密钥不显示密钥输入框，保存后免密且禁用 HTTP 测试
@@ -1759,7 +1759,7 @@ try {
   assert.equal(edgeCreated.key_requirement, "optional");
   assert.equal(edgeCreated.api_key, null);
   assert.equal(await edgeCard.locator("button", { hasText: "检查账号" }).count(), 0, "edge_tts 不得渲染死掉的检查账号按钮");
-  assert.match((await edgeCard.locator("[data-km-no-probe]").textContent()) || "", /无免费账号检查，请在语音中心测试模型/);
+  assert.match((await edgeCard.locator("[data-km-no-probe]").textContent()) || "", /无免费账号检查，请在小智测试模型/);
 
   // GPT-SoVITS 自建克隆：默认地址 http://127.0.0.1:9880，保存后禁用 HTTP 测试
   await settings.locator('[data-km-add-btn="true"]').click();
@@ -1771,7 +1771,7 @@ try {
   const sovitsCard = drawer.locator('[data-km-provider-id="p_6"]');
   await sovitsCard.waitFor({ state: "visible" });
   assert.equal(await sovitsCard.locator("button", { hasText: "检查账号" }).count(), 0, "gpt_sovits 不得渲染死掉的检查账号按钮");
-  assert.match((await sovitsCard.locator("[data-km-no-probe]").textContent()) || "", /无免费账号检查，请在语音中心测试模型/);
+  assert.match((await sovitsCard.locator("[data-km-no-probe]").textContent()) || "", /无免费账号检查，请在小智测试模型/);
 
   // Deepgram / Fish Audio / ElevenLabs / AssemblyAI：只填密钥即可保存，地址自动带出，密钥必填
   for (const [vendorId, label, baseUrl] of [

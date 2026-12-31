@@ -36,7 +36,7 @@ test("完整过程记录：打开前的确认说明写清录音、看图照片�
     assert.match(PROCESS_TRACE_CONFIRM, new RegExp(phrase));
   }
   assert.doesNotMatch(PROCESS_TRACE_CONFIRM, /降噪|语义判停/);
-  assert.match(PROCESS_TRACE_CONFIRM, /保留多久在语音中心“对话记录与排障”里选（默认永久）/);
+  assert.match(PROCESS_TRACE_CONFIRM, /保留多久在“小智 → 记忆和隐私”里选（默认永久）/);
   assert.match(PROCESS_TRACE_CONFIRM, /旧记录留在原处，需自行清理/);
 });
 
