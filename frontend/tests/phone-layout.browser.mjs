@@ -323,7 +323,14 @@ const sendOverlayScene = (vp) => scene(`发送进度 ${vp}`, {
   },
 }, async ({ page, st, open }) => {
   await open("/");
-  await page.locator("#approval-site-check").check();
+  const siteCheck = page.locator("#approval-site-check");
+  await siteCheck.waitFor({ state: "visible" });
+  const checkBoxRect = await siteCheck.locator("xpath=ancestor::label[1]").boundingBox();
+  assert.ok(
+    checkBoxRect && checkBoxRect.y >= 0 && checkBoxRect.y + checkBoxRect.height <= PHONES[vp].height,
+    `${vp} 审批卡必选安全勾选框须首眼完整可见`,
+  );
+  await siteCheck.check();
   await page.locator("#approval-approve").click();
   await page.locator("#send-overlay").waitFor();
   await page.waitForTimeout(400);

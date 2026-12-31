@@ -123,9 +123,14 @@ try {
   assert.match(text, /小智生成了雕刻预览/);
   assert.match(text, /文字“生日快乐”/);
   assert.match(text, /椴木 · 3 mm/);
-  assert.match(text, /功率 420\/1000（42%）/);
+  assert.match(text, /功率 42%/);
+  assert.doesNotMatch(text, /420\/1000（42%）/);
   assert.match(text, /60 × 20 mm/);
   assert.match(text, /约 3 分钟/);
+  assert.equal((await page.locator("#ai-preview-frame").innerText()).trim(), "走边框");
+  await page.locator("#ai-preview-more-details-toggle").click();
+  assert.match(await page.locator("#ai-preview-more-details").innerText(), /420\/1000/);
+  await page.locator("#ai-preview-more-details-toggle").click();
   assert.equal(await page.locator("#ai-preview-target").innerText(), "192.0.2.10:23");
   await page.locator("#ai-preview-strict-hint").filter({ hasText: "也可以直接对小智说「确认开刻」" }).waitFor();
   assert.doesNotMatch(text, /wf-desktop|wf-legacy/);

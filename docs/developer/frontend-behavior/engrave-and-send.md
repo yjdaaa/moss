@@ -31,7 +31,7 @@
   - 创作会话生成预览后读取 G-code 走 `api/client.js::fetchPreviewText`，非 2xx 时报错“刀路读取失败”而不把错误页当 G-code；日志里的物理 SHA-256 只显示后端返回的真实值，拿不到时写“摘要不可用”，不再伪造摘要或声称门禁已通过（发送时后端仍按物理文件重算）。
   - 顶栏状态（240 ms / 3 s）与内置语音状态（对话中 140 ms）轮询经 `pollGuard.js::createPollRunner` 保证同时最多一个请求、切换间隔或卸载后丢弃旧响应。
   - 审批、创作会话与标定轮询同时最多一个请求，每次 5 秒超时，结束后间隔 1 秒再查；取消后迟到结果不写入新任务。
-  - 失败保留任务记录，界面隐藏旧百分比并显示“状态未知、机器可能仍在运行”，继续重试，不伪造 failed。
+  - 失败保留任务记录，界面隐藏旧百分比并显示“状态未知、机器可能仍在运行”，状态未知时不渲染进度条（避免误导为正常推进），继续重试，不伪造 failed。
 - 首页和做作品弹层均经 `useEngraveSend` 调用 `action:"resume"`，只允许按已验证的断点续刻。
 
 ## 6. 其他必须保留的行为
@@ -127,7 +127,7 @@
   - ③ 拍照读卡下拉显示“材料 · 厚度 · 时间 · 机器名”，保存到另一台机器前收到 409 `card_machine_mismatch` 时弹确认，确认后带 `confirm_other_machine:true` 重发；读卡照片经 `/api/upload/raw?purpose=card` 上传（不进语音“最近上传图片”，HEIC 直接提示存成 JPG）。
   - ④ 材料管理弹窗打开时带上线距，选“只改这台机器”时预填这台机器当前生效值，改过厚度再选该项会提示而不静默丢弃。
 - **创作弹层大窗口、照片“原图 / 刻出来”拖线对比与外部拖入文件接口（2026-12-27，`features/make/{MakeSheet,MakePreviewStage,PhotoCompareOverlay}.jsx`、`useOriginalPhoto.js`、`makeSheetHooks.js`、`slabLayout.js`、`ui/overlays.css`，单元测试 `tests/makeHelpers.test.mjs`，浏览器测试 `tests/make-photo-compare.browser.mjs`）**：
-  - ① **大窗口尺寸**：通过创作弹层专属类 `.m-sheet-make`（不改动共用的 `--m-w-sheet` 与 `.m-sheet-lg`）在电脑端放宽为左右 36 px、上 `max(74px, --estop-safe-top)`、下 22 px（绝不盖住顶栏急停），左预览铺满剩余宽、右设置 412 px 并收紧行距，1440×900 下写字（描边/填实）、刻照片与打开文件的常用设置一屏看全免滚动，更矮窗口（如 960×640）右栏内部滚动、底栏「先走一圈边框 / 开始雕刻」始终可见；手机端保持原有单列底部抽屉不放大。
+  - ① **大窗口尺寸**：通过创作弹层专属类 `.m-sheet-make`（不改动共用的 `--m-w-sheet` 与 `.m-sheet-lg`）在电脑端放宽为左右 36 px、上 `max(74px, --estop-safe-top)`、下 22 px（绝不盖住顶栏急停），左预览铺满剩余宽、右设置 412 px 并收紧行距，1440×900 下写字（描边/填实）、刻照片与打开文件的常用设置一屏看全免滚动，更矮窗口（如 960×640）右栏内部滚动、底栏「走边框 / 开始雕刻」始终可见；手机端保持原有单列底部抽屉不放大。
   - ② **照片拖线对比**：仅在「刻张照片」且取到原图时出现；原图优先用本地 `uploadedImageThumb`，历史作品回填无本地缩略图时经 `apiFetch` 读 `/preview?path=`（依次尝试上传原图与 `artifacts.source_image_file`），取不到或解码失败时退回仅展示刻后预览，不留空白或破图。原图与 MOSS 真实刻后预览叠在同一 `.m-make-art-box`（线稿模式按完整照片框对齐并换算刻痕子区域裁切），`clip-path` 直接挂在图片节点上保留材质 `mix-blend-mode: multiply`；左上提供「左右对比 / 原图 / 刻出来」三档切换并为竖图预留顶部净空；首次载入及换新照片时由 94% 滑入 50%（系统减少动态效果时直接 50%），改精细程度、黑白反、照片/线稿、材料或宽度后刻后侧实时更新而分界保持不变；拖动时阻止默认 `mousedown` 抢焦点使拖完后左右方向键立即可调，滑块具备 `aria-label` 与 `aria-valuetext`，靠边（`< 14%` / `> 86%`）隐藏对应侧标签；手机端图面保持 `touch-action: pan-y` 以便上下滚页，分界线与圆钮热区设 `touch-action: none` 避免拖线时页面跟着滚。手机竖放为单列；横放（`is-phone-landscape`）左预览、右设置各自滚动，底栏压成一行。
   - ③ **`incomingFile` 约定接口**：`MakeSheet` 接受可选属性 `incomingFile`（`null` 或 `{ seq, file, mode: "image" | "file" }`），外层常驻组件持有已消费 `seq` 集合，弹层打开且出现未处理 `seq` 时转发给既有 `handleFileChange(file, mode)`，同一 `seq` 在重渲染或弹层关闭重开后绝不重复处理，且仅载入文件不自动开刻或走边框。
 
@@ -139,8 +139,8 @@
 - **只在桌面端工作**：没有桌面会话（浏览器、Android、手机连接电脑的远程模式）时不轮询、不显示，顶栏也不显示“审批”按钮。
 - 每 4 秒请求 `GET /v1/approvals?status=pending`；出现新的请求时自动弹出（批准后的发送覆盖层显示期间不打断）。多个请求按创建时间先后处理，卡片顶部提示“还有 N 个请求等待处理”。
 - 卡片内容：
-  - 刀路预览（`features/run/RequestDetails.jsx` 中的 `.m-request-picture`，点阵预览底、无黑边；加工任务按 `artifacts.path_preview_file` → `preview_file` → `image_file` 优先级读取；无 `preview_file` 且为光栅位图——画板 `artifacts.mode === "raster"`，或非画板 `artifacts.raster` / `artifacts.engraving_mode === "raster"`——时用 `data-invert="true"` 反色显示，矢量与 `outline` 发光线条不反色）、白话风险提示、内容、材料与厚度、功率（带标尺与细条刻度）/ 速度 / 遍数、尺寸与预计时长、目标设备、倒计时条（按服务端时间计算）与现场安全勾选留在首眼；风险级别（`R3` 等）、来源、校验摘要（`sha256` 前后各 4 位）收进可展开核对的「详细」折叠区；
-  - 顶部请求摘要 `summary` 与“刻什么”相同时只显示一次。缺失的材料、尺寸或参数标为未知。
+  - 刀路预览（`features/run/RequestDetails.jsx` 中的 `.m-request-picture`，有预览图时切深色点阵画布底保证透明青色刀路与白底彩图清晰可读，无图时维持浅灰点阵底；加工任务按 `artifacts.path_preview_file` → `preview_file` → `image_file` 优先级读取；无 `preview_file` 且为光栅位图——画板 `artifacts.mode === "raster"`，或非画板 `artifacts.raster` / `artifacts.engraving_mode === "raster"`——时用 `data-invert="true"` 反色显示，矢量与 `outline` 发光线条不反色）、白话风险提示、内容、材料与厚度、功率百分比（带标尺与细条刻度）/ 速度 / 遍数、尺寸与预计时长、目标设备、倒计时条（按服务端时间计算）留在正文，必选现场安全勾选固定在底栏操作按钮上方（窄屏首眼完整可见、仍须用户亲自勾选）；原始功率标度（如 `450/1000`）、补充请求说明、风险级别（`R3` 等）、来源、校验摘要（`sha256` 前后各 4 位）收进可展开核对的「详细」折叠区；
+  - 已有“刻什么”时顶部不重复渲染请求摘要气泡，补充说明收进「详细」折叠区。缺失的材料、尺寸或参数标为未知。
   - 审批卡与 `AiPreviewCenter` 自动弹出时若用户当前焦点在模态外的输入框 / 文本域中则不抢初始焦点；批准或同意开刻转入 `SendOverlay`（以及从 `SendOverlay` 上层弹窗收起退回）时，`SendOverlay` 在同一渲染提交内直接挂载并由 `useModalFocusTrap` 在布局阶段同步聚焦 `#send-overlay` 容器本身（`tabIndex=-1`），不退回背后页面也不落到收起或取消按钮。
 - 交互：必须勾选“我在机器旁，材料已放好、原点已确认，排风已开启”才能点“同意并开刻”。换卡或按急停后必须重新勾选；批准时提交卡片上的 `digest`。`approval_mismatch` / `approval_expired` 等失败在卡内显示原因，按钮收起为“关闭”，不发送任何指令。倒计时归零自动关闭；“拒绝”立即生效；“稍后处理”只关闭卡片，请求仍在等待，可从顶栏“审批”重新打开。
 - 批准后：加工任务与标定矩阵进入 `SendOverlay`（`STAGE_MAP` 四步状态区分已完成 / 当前 / 待执行 / 失败，桌面审批使用简明状态标题，AI 任务保留「AI 任务」前缀），全程显示“取消后续发送”（标定矩阵为“停止”）与“急停 0x18”，并注明 0x18 不代替控制器硬件急停；设备动作与走边框执行后弹出结果提示。
@@ -150,8 +150,8 @@
   - 组件 `app/AiPreviewCenter.jsx` 挂在 `AppShell` 的 `ApprovalCenter` 之后，只在桌面端工作；纯逻辑 `aiPreviewState.js`（单元测试 `tests/aiPreviewState.test.mjs`，浏览器测试 `tests/ai-preview.browser.mjs`）。
   - 每 3 秒请求 `POST /api/workflow {action:"recent"}` 与 `GET /v1/approvals?status=pending`；`origin` 为 `voice` / `mcp_bridge` / `gateway`、状态 `preview_ready`、生成于打开 MOSS 前 2 分钟之后、没被关掉且不在待审批列表里的任务自动弹出（最新的在前，多条时提示剩余数量）。
   - 卡片沿用审批卡样式：刀路预览、内容、材料、功率（带标尺）/ 速度 / 遍数、尺寸与时长、目标设备（读全站统一连接配置，未配置时就地提供 `#ai-preview-alert-open-conn`「配置设备连接」打开 `DeviceConnectionModal` 并禁用开刻，绝不猜设备；已配置时旁附 `#ai-preview-open-conn`「修改连接」）、自动缩放 / 抖动说明与严格模式提示。
-  - 卡片醒目显示 `origin_note`（如“开刻前把激光头移到木牌中心”）与刻法；“先走边框”（`aiPreviewState.framingRequest`）确认后以 `relative_to_head:true` 沿预览返回的 `frame_mm` 不出光地绕一圈再回到起点，没有范围或设备目标时禁用。
-  - 必须勾选现场确认才能点“同意开刻”（`POST /api/workflow {action:"confirm_send", workflow_id, confirmed:true, 连接字段}`），成功后进入 `SendOverlay`（标“AI 任务”，取消后续发送 / 急停 0x18，顶栏急停同样交给它）；“取消这个任务”走 workflow `cancel`；“稍后再看”只隐藏到下一个新预览出现。
+  - 卡片醒目显示 `origin_note`（如“开刻前把激光头移到木牌中心”）与刻法；“走边框”（`aiPreviewState.framingRequest`，确认框标题保留「先走一圈边框？」）确认后以 `relative_to_head:true` 沿预览返回的 `frame_mm` 不出光地绕一圈再回到起点，没有范围或设备目标时禁用。
+  - 必选现场确认勾选框固定在底栏按钮上方，勾选后才能点“同意开刻”（`POST /api/workflow {action:"confirm_send", workflow_id, confirmed:true, 连接字段}`），成功后进入 `SendOverlay`（标“AI 任务”，取消后续发送 / 急停 0x18，顶栏急停同样交给它）；“取消任务”并入底栏左侧走 workflow `cancel`；原始功率与任务编号收进「详细」折叠区；“稍后再看”只隐藏到下一个新预览出现。
   - 严格模式关闭时 AI 口头确认发送后，已弹出的任务检测到 `preparing` / `running` / `sending` 自动切到发送进度；严格模式开启时 AI 口头确认生成审批，该任务改由审批卡处理，本窗口不重复弹出、也不再跟踪其进度。
 - 家居控制请求（`kind=home_control`，2026-10-14）：
   - 全局审批卡照常弹出并显示内容与倒计时，但不提供现场确认勾选与“批准并开始”，改为“去家居审批”与“拒绝”（优先调 `voice_home_approval_cancel` 同步清理协调器内存 `pending`）；“去家居审批”经 `requestVoiceGoto({ group: "home-approvals" })` 跳到 `/device/voice/home` 的“等我同意的”分组，由 `approvedInPrivateWindow` 判定，须在桌面家居审批卡核对参数后逐次批准。

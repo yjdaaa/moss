@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { Button, Check, IconButton, LinkButton, Sheet } from "../ui/index.js";
+import { Button, Check, Disclosure, IconButton, LinkButton, Sheet } from "../ui/index.js";
 import { RequestDetails } from "../features/run/RequestDetails.jsx";
 import { DEFAULT_READ_TIMEOUT_MS, fetchPreviewBlobUrl, getJson, postJson } from "../api/client.js";
 import { hasDesktopSession } from "../shared/api/authSession.js";
@@ -558,7 +558,7 @@ export function AiPreviewCenter({
     }
     const ok = await showConfirm(
       `目标设备：${liveConn.label}\n激光头会从当前位置出发，${framingShapeText(request)}绕一圈再回到原处，不出光。请确认机器周围没有障碍。`,
-      { title: "先走边框", confirmText: "开始走边框", cancelText: "取消" },
+      { title: "先走一圈边框？", confirmText: "开始走边框", cancelText: "取消" },
     );
     if (!ok || shownIdRef.current !== targetWorkflowId || busyRef.current || actionFlowRef.current) return;
     const latestConn = connectionView(savedConnectionForm());
@@ -674,24 +674,38 @@ export function AiPreviewCenter({
   return (
     <>
       {visible && (
-        <Sheet open id="ai-preview-card" layer="preview" size="md" className="m-request" preserveInputFocus
+        <Sheet open id="ai-preview-card" layer="preview" size="md" className="m-request m-request-action" preserveInputFocus
           title={<span id="ai-preview-title">{aiOriginLabel(shown.origin)}生成了雕刻预览</span>}
           onClose={later} canClose={!busy}
           headerLeft={<LinkButton id="ai-preview-later" onClick={later} disabled={busy}>稍后再看</LinkButton>}
           headerRight={<IconButton shape="square" size="sm" id="ai-preview-close" label="稍后再看" disabled={busy} onClick={later}><X /></IconButton>}
           footer={<>
-            <Button id="ai-preview-frame" onClick={handleFraming} disabled={busy || !canFrame || externalBusy}
-              title={externalBusy ? externalReason : !connection.ready ? "请先配置目标设备连接"
-                : !canFrame ? "当前预览没有可走的边框范围" : undefined}>先走边框</Button>
-            <Button variant="pri" id="ai-preview-start" onClick={handleStart}
-              disabled={externalBusy || !canStartAiPreview({
-                checked, busy, targetReady: connection.ready, targetChanged, requireRepeatAck, repeatAck,
-              })}
-              title={externalBusy ? externalReason : targetChanged ? "连接目标已切换，请取消后重新生成预览"
-                : !connection.ready ? "请先配置目标设备连接" : !checked ? "请先勾选上方现场安全确认"
-                  : requireRepeatAck && !repeatAck ? `请先勾选“${REPEAT_MATERIAL_CHECK_LABEL}”` : undefined}>
-              {busy ? "正在处理…" : externalBusy ? "激光机运行中" : "同意开刻"}
-            </Button>
+            <div className="m-request-footer-checks">
+              <Check id="ai-preview-site-check" checked={checked} disabled={busy || targetChanged} label={SITE_CHECK_TEXT}
+                onChange={(nextChecked) => {
+                  checkedDryRunRef.current = nextChecked ? isDryRunEnabled(dryRunStatusRef.current) : null;
+                  setChecked(nextChecked);
+                }} />
+              {requireRepeatAck && (
+                <Check id="ai-preview-repeat-check" checked={repeatAck} disabled={busy || targetChanged}
+                  onChange={setRepeatAck} label={`上次无法确认是否已开始。${REPEAT_MATERIAL_CHECK_LABEL}`} />
+              )}
+            </div>
+            <div className="m-request-footer-actions">
+              <Button variant="sec" id="ai-preview-discard" onClick={handleDiscard} disabled={busy}>取消任务</Button>
+              <Button id="ai-preview-frame" onClick={handleFraming} disabled={busy || !canFrame || externalBusy}
+                title={externalBusy ? externalReason : !connection.ready ? "请先配置目标设备连接"
+                  : !canFrame ? "当前预览没有可走的边框范围" : undefined}>走边框</Button>
+              <Button variant="pri" id="ai-preview-start" onClick={handleStart}
+                disabled={externalBusy || !canStartAiPreview({
+                  checked, busy, targetReady: connection.ready, targetChanged, requireRepeatAck, repeatAck,
+                })}
+                title={externalBusy ? externalReason : targetChanged ? "连接目标已切换，请取消后重新生成预览"
+                  : !connection.ready ? "请先配置目标设备连接" : !checked ? "请先勾选上方现场安全确认"
+                    : requireRepeatAck && !repeatAck ? `请先勾选“${REPEAT_MATERIAL_CHECK_LABEL}”` : undefined}>
+                {busy ? "正在处理…" : externalBusy ? "激光机运行中" : "同意开刻"}
+              </Button>
+            </div>
           </>}>
           {dryRunNotice && <div className="m-run-dry" id="ai-preview-dry-run-notice" role="status">{dryRunNotice}</div>}
           {pending.length > 1 && <p>还有 {pending.length - 1} 个 AI 预览等待处理</p>}
@@ -720,18 +734,30 @@ export function AiPreviewCenter({
               连接目标已切换，当前预览可能使用了旧设备的实测参数，请取消任务后重新生成预览（或切回原设备）。
             </div>
           )}
-          <Check id="ai-preview-site-check" checked={checked} disabled={busy || targetChanged} label={SITE_CHECK_TEXT}
-            onChange={(nextChecked) => {
-              checkedDryRunRef.current = nextChecked ? isDryRunEnabled(dryRunStatusRef.current) : null;
-              setChecked(nextChecked);
-            }} />
-          {requireRepeatAck && (
-            <Check id="ai-preview-repeat-check" checked={repeatAck} disabled={busy || targetChanged}
-              onChange={setRepeatAck} label={`上次无法确认是否已开始。${REPEAT_MATERIAL_CHECK_LABEL}`} />
-          )}
           {externalBusy && !failure && <div className="m-run-warning" role="status" id="ai-preview-external-busy">{externalReason}</div>}
           {failure && <div className="m-run-warning" role="alert" id="ai-preview-error">{failure}</div>}
-          <Button variant="ghost" id="ai-preview-discard" onClick={handleDiscard} disabled={busy}>取消这个任务</Button>
+          {((details?.powerRaw && !details?.layers?.length) || shown.workflow_id) && (
+            <div className="m-request-more">
+              <Disclosure title="详细" id="ai-preview-more-details" summary={details?.powerRaw && !details?.layers?.length ? `原始功率 ${details.powerRaw}` : aiOriginLabel(shown.origin)} keepMounted>
+                <dl className="m-request-more-kv">
+                  {details?.powerRaw && !details?.layers?.length && (
+                    <>
+                      <dt>原始功率</dt>
+                      <dd className="m-mono">{details.powerRaw}</dd>
+                    </>
+                  )}
+                  <dt>来源</dt>
+                  <dd>{aiOriginLabel(shown.origin)}</dd>
+                  {shown.workflow_id && (
+                    <>
+                      <dt>任务编号</dt>
+                      <dd className="m-mono">{shown.workflow_id}</dd>
+                    </>
+                  )}
+                </dl>
+              </Disclosure>
+            </div>
+          )}
         </Sheet>
       )}
       <SendOverlay run={run} taskId={job?.id} target={job?.target} dryRunStatus={dryRunStatus}

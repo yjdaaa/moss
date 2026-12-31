@@ -260,7 +260,8 @@ export function workflowDetails(record) {
   return {
     content,
     material: material ? (thickness !== null ? `${material} · ${thickness} mm` : String(material)) : null,
-    power: power !== null ? `${power}/${scale}（${Math.round(powerPercent)}%）` : null,
+    power: power !== null ? `${Math.round(powerPercent)}%` : null,
+    powerRaw: power !== null ? `${power}/${scale}` : null,
     powerPercent,
     feed: feed !== null ? `${feed} mm/min` : null,
     passes: passes !== null ? `${passes} 遍` : null,

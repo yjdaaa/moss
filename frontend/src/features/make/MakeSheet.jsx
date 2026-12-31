@@ -470,7 +470,7 @@ function MakeSheetContent({
             data-testid="make-framing-btn"
             onClick={() => void runFraming()}
           >
-            {isPhone ? "走边框" : "先走一圈边框"}
+            走边框
           </Button>
         ) : null}
         {renderPrimaryButton()}
