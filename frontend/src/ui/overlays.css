@@ -359,7 +359,7 @@ html.is-phone .m-ui .m-dlg-close.mat-modal-close {
 }
 
 .m-dlg-list .m-row-t {
-  flex: 0 0 auto;
+  flex: 1 0 auto;
   font-size: var(--m-fs-14);
   font-weight: 400;
   color: var(--m-muted);
