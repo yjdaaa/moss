@@ -139,7 +139,7 @@
   - 弹层一律用 `src/ui` 控件，每个先只露出最常用的几样。
   - ① 「怎么刻」（`DrawCraftPanel.jsx`）：刻法与“这次自定义功率和速度”直接可见，分层、图片怎么转、更多设置收进可展开行；填充、切割与走刀细项 `shared/engrave/components/FillFields.jsx` 与创作弹层共用。
   - ② 「预览与任务」（`DrawSendCard.jsx`）：有任务时进度最前，其后依次是效果图、起点与走边框、移动激光头（`DrawJog.jsx`）、对准两个标记点（`shared/engrave/components/DrawRegistration.jsx`，逻辑在 `useRegistration.js`，与开刻弹层「更多设置」共用），默认收起的原始刀路与导出放最后；材料、大小、功率与设备连接不重复。
-  - ③ 开刻确认（`SendConfirmDialog.jsx`）的清单、提醒与措辞取自 `engrave/makeConfirmPrompt.js::buildMakeConfirmDialogOptions`，另加逐层参数、对位说明与 SD 卡开关；按钮为“确认开刻 / 确认空跑 / 存到 SD 卡里刻”，默认焦点、回车不发、重复刻勾选与急停收起不变。
+  - ③ 开刻确认（`SendConfirmDialog.jsx`）通过共享 `ui/DialogFrame.jsx` 与开刻弹层 `AppDialog` 共用同一 `.m-dlg.m-raised` 确认框视觉壳、警告图标、右上角唯一关闭钮和字段顺序（刻什么、材料、大小、时间、功率和速度、激光头位置带 `OriginBadge`、目标设备，均取自 `engrave/makeConfirmPrompt.js::buildMakeConfirmDialogOptions`），画板另保留逐层参数（`#job-summary-layers`）、对位说明、SD 卡开关与重复发送防呆作为附加区；按钮为“确认开刻 / 确认空跑 / 存到 SD 卡里刻”，默认焦点、回车不发、重复刻勾选、发送前复核与急停收起不变。
   - ④ 画布提示（`useDrawStatus.js`）按字数停留几秒后消失；没同步、预览失败、状态未知，以及发送被拒、加工没完成等 `{ sticky: true }` 的提示一直留着。导入时有内容没能导入会弹窗说明。
   - ⑤ 尺寸最多一位小数，时间按整秒或“约 1 分 20 秒”。
 - **导入图形的框含线条粗细**（2026-12-26）：`svgImport.js::strokeMargins` / `dxfImport.js` 在 `moss_vector.size` 四周留出描边宽度，轮廓随之错开；画布与转图片导出不再裁掉最外侧线条的一半，按线条刻的刀路与成品尺寸不变。`content_mm` 记不含留边的图形尺寸，供“缩到 80 mm 宽”换算。旧画布里已导入的图形保持原样，需重新导入。

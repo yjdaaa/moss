@@ -282,14 +282,6 @@ html[data-theme="dark"] .m-draw-stage canvas.static { filter: drop-shadow(0 0 1p
 
 /* AI 生图弹层样式位于 aiGenerateModal.css */
 
-/* 开刻确认：和写字、照片的确认框同一套清单样式，多出逐层参数和 SD 卡一行 */
-.m-draw-confirm { display: grid; gap: 12px; }
-.m-draw-confirm #draw-confirm-origin .m-row-v { display: inline-flex; align-items: center; gap: 6px; }
-.m-draw-confirm .m-row-v { white-space: normal; text-align: right; overflow-wrap: anywhere; flex: 0 1 auto; }
-.m-draw-confirm #draw-confirm-items .m-row-t { flex: 1 0 auto; }
-.m-draw-confirm #job-summary-layers .m-row-t { color: var(--m-ink); }
-.m-draw-confirm #job-summary-layers .is-cut .m-row-t { color: var(--m-red-ink); }
-.m-draw-confirm .m-warn-body { white-space: pre-line; }
 :where(html.is-phone, html.is-tablet) .m-draw { padding: 4px 12px 10px; gap: 10px; }
 :where(html.is-phone, html.is-tablet) :is(.m-draw-float .m-iconbtn, .m-draw-selection > :is(button, select), .m-draw-zoom > button:not(.m-iconbtn), .m-draw :is(.m-btn, .m-draw-chip, .m-draw-size), .m-draw-tip button, .m-draw-status button) { min-width: 44px; min-height: 44px; }
 :where(html.is-phone, html.is-tablet) .m-draw-tools { top: 10px; gap: 0; }

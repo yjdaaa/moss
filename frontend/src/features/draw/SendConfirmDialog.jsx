@@ -1,5 +1,5 @@
 import React, { useRef, useState } from "react";
-import { Button, Check, Row, Sheet, Switch, Warn } from "../../ui/index.js";
+import { Button, Check, DialogFrame, Row, Switch, Warn } from "../../ui/index.js";
 import { readUnifiedConnection, resolveSoftLimitSendWarning } from "../../shared/device/deviceConnection.js";
 import { DRAW_LAYER_SPECS, layerModeReadonlyLabel } from "./drawLayers.js";
 import { buildMakeConfirmDialogOptions } from "../../engrave/makeConfirmPrompt.js";
@@ -13,8 +13,9 @@ import { OriginBadge } from "../../ui/OriginBadge.jsx";
 const layerName = (row) => DRAW_LAYER_SPECS.find(({ kind }) => kind === row.kind)?.label || row.label;
 
 /**
- * 画板开刻确认：清单、提醒和措辞与写字、照片同一份（`buildMakeConfirmDialogOptions`），
- * 另加画板才有的逐层参数、对位说明、最近厚度提醒和 SD 卡选项。默认停在“取消”，回车不会开刻，按急停自动收起。
+ * 画板开刻确认：与开刻弹层共用 `.m-dlg.m-raised` 确认框视觉壳（`DialogFrame`）和同一字段顺序
+ *（刻什么、材料、大小、时间、功率和速度、激光头位置、目标设备），另保留画板多图层清单、SD 卡开关与
+ * 重复发送防呆作为附加区。默认聚焦“取消”，回车绝不开刻，按急停自动收起。
  */
 export function SendConfirmDialog({
   workflow = null,
@@ -50,8 +51,8 @@ export function SendConfirmDialog({
   const origin = drawOriginKind(workflow, fallbackOrigin);
 
   const options = buildMakeConfirmDialogOptions({
-    // 逐层清单由下面自己列（带吹气和刻法），这里不重复传
-    workflow: { ...workflow, artifacts: { ...artifacts, origin, layers: null } },
+    // 逐层清单由下面附加区单独列（带吹气和刻法），这里不重复传
+    workflow: { source_type: "draw", ...workflow, artifacts: { ...artifacts, origin, layers: null } },
     material: summary?.material || material,
     thickness: summary?.thickness_mm ?? thickness,
     surfaceOnly: thickness === "surface",
@@ -70,49 +71,102 @@ export function SendConfirmDialog({
     offlineSd,
   });
   const dryRun = Boolean(dryRunStatus?.enabled);
-  // 分层时没有一个统一的功率和速度，改看逐层清单
+  // 分层时没有一个统一的功率和速度，改看下方逐层清单
   const items = layers.length ? options.items.filter((item) => item.label !== "功率和速度") : options.items;
 
   useEstopAbandon(onCancel);
   return (
-    <Sheet open layer="send" size="sm" title={options.title} className="m-draw-sheet"
-      id="draw-confirm" initialFocusRef={cancelBtnRef} onClose={onCancel} canClose={!busy}
-      headerLeft={null}
+    <DialogFrame
+      id="draw-confirm"
+      layer="send"
+      tone={options.tone}
+      title={options.title}
+      canClose={!busy}
+      initialFocusRef={cancelBtnRef}
+      onClose={onCancel}
       onKeyDown={(e) => {
         if (e.key === "Enter" && e.target !== cancelBtnRef.current) {
           e.preventDefault();
           e.stopPropagation();
         }
       }}
-      footer={<>
-        <Button ref={cancelBtnRef} id="draw-confirm-cancel" onClick={onCancel} disabled={busy}>{options.cancelText}</Button>
-        <Button id="send-confirm-submit-btn" variant={options.danger ? "danger" : "pri"} onClick={() => onConfirm(offlineSd)}
-          disabled={busy || !target || !sendAllowed || !canConfirm}>
-          {busy ? "正在发送…" : offlineSd && !dryRun ? "存到 SD 卡里刻" : options.confirmText}
-        </Button>
-      </>}>
-      <div className="m-draw-confirm">
-        <p className="m-dlg-msg">{options.message}</p>
-        <div className="m-dlg-list" id="draw-confirm-items">
-          {items.map((item) => item.label === "激光头位置"
-            ? <Row key={item.label} id="draw-confirm-origin" title={item.label} value={<><OriginBadge origin={origin} /> {item.value}</>} />
-            : <Row key={item.label} title={item.label} value={item.value} />)}
-        </div>
-        {layers.length > 0 && <div className="m-dlg-list" id="job-summary-layers" aria-label="每一层怎么刻">
-          {layers.map((row) => <Row key={row.index} data-layer-kind={row.kind} className={row.isCut ? "is-cut" : ""}
-            title={`${row.index}. ${layerName(row)}${row.isCut ? "（会切穿）" : ""}`}
-            subtitle={`${layerModeReadonlyLabel(row.kind, { engraveVectorStyle: row.craftLabel === "矢量填充" ? "fill" : "outline" })} · 功率 ${row.powerText} · ${row.feedText} · ${row.passesText} · 吹气 ${row.airText}`} />)}
-        </div>}
-        <Warn id="draw-confirm-warning">
-          {[workflow?.registration ? drawOriginNote(workflow) : "", options.warning.text].filter(Boolean).join("\n")}
-        </Warn>
-        {sdAvailable ? <div className="m-dlg-list"><Row title="存到机器的 SD 卡里刻" subtitle="要先插好卡。电脑可以关，但停了不能接着刻" trailing={
-          <Switch id="draw-confirm-sd" label="存到机器的 SD 卡里刻" checked={offlineSd} disabled={busy} onChange={setOfflineSd} />
-        } /></div> : null}
-        {requireMovedAck ? <Check id="draw-confirm-moved" checked={Boolean(movedAcknowledged)} disabled={busy}
-          onChange={(on) => onMovedAckChange?.(on)}
-          label={startUncertain ? "上次可能已经刻过。我已经换了料，或挪了位置" : options.requireCheck} /> : null}
+      footer={
+        <>
+          <Button ref={cancelBtnRef} variant="sec" id="draw-confirm-cancel" onClick={onCancel} disabled={busy}>
+            {options.cancelText}
+          </Button>
+          <Button
+            id="send-confirm-submit-btn"
+            variant={options.danger ? "danger" : "pri"}
+            onClick={() => onConfirm(offlineSd)}
+            disabled={busy || !target || !sendAllowed || !canConfirm}
+          >
+            {busy ? "正在发送…" : offlineSd && !dryRun ? "存到 SD 卡里刻" : options.confirmText}
+          </Button>
+        </>
+      }
+    >
+      <p className="m-dlg-msg">{options.message}</p>
+      <div className="m-dlg-list" id="draw-confirm-items">
+        {items.map((item) =>
+          item.label === "激光头位置" ? (
+            <div key={item.label} id="draw-confirm-origin" className="m-row">
+              <span className="m-row-t">{item.label}</span>
+              <span className="m-row-v m-num m-dlg-origin-val">
+                <OriginBadge origin={origin} />
+                {item.value}
+              </span>
+            </div>
+          ) : (
+            <div key={item.label} className="m-row">
+              <span className="m-row-t">{item.label}</span>
+              <span className={`m-row-v ${item.mono ? "m-mono" : "m-num"}`}>{item.value}</span>
+            </div>
+          ),
+        )}
       </div>
-    </Sheet>
+      {layers.length > 0 ? (
+        <div className="m-dlg-list m-dlg-layers" id="job-summary-layers" aria-label="每一层怎么刻">
+          {layers.map((row) => (
+            <Row
+              key={row.index}
+              data-layer-kind={row.kind}
+              className={row.isCut ? "is-cut" : ""}
+              title={`${row.index}. ${layerName(row)}${row.isCut ? "（会切穿）" : ""}`}
+              subtitle={`${layerModeReadonlyLabel(row.kind, { engraveVectorStyle: row.craftLabel === "矢量填充" ? "fill" : "outline" })} · 功率 ${row.powerText} · ${row.feedText} · ${row.passesText} · 吹气 ${row.airText}`}
+            />
+          ))}
+        </div>
+      ) : null}
+      <Warn id="draw-confirm-warning">
+        {[workflow?.registration ? drawOriginNote(workflow) : "", options.warning.text].filter(Boolean).join("\n")}
+      </Warn>
+      {sdAvailable ? (
+        <div className="m-dlg-list">
+          <Row
+            title="存到机器的 SD 卡里刻"
+            subtitle="要先插好卡。电脑可以关，但停了不能接着刻"
+            trailing={
+              <Switch
+                id="draw-confirm-sd"
+                label="存到机器的 SD 卡里刻"
+                checked={offlineSd}
+                disabled={busy}
+                onChange={setOfflineSd}
+              />
+            }
+          />
+        </div>
+      ) : null}
+      {requireMovedAck ? (
+        <Check
+          id="draw-confirm-moved"
+          checked={Boolean(movedAcknowledged)}
+          disabled={busy}
+          onChange={(on) => onMovedAckChange?.(on)}
+          label={startUncertain ? "上次可能已经刻过。我已经换了料，或挪了位置" : options.requireCheck}
+        />
+      ) : null}
+    </DialogFrame>
   );
 }

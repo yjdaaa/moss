@@ -359,15 +359,39 @@ html.is-phone .m-ui .m-dlg-close.mat-modal-close {
 }
 
 .m-dlg-list .m-row-t {
+  flex: 0 0 auto;
   font-size: var(--m-fs-14);
   font-weight: 400;
   color: var(--m-muted);
 }
 
 .m-dlg-list .m-row-v {
+  flex: 0 1 auto;
   font-size: var(--m-fs-14);
   font-weight: 500;
   color: var(--m-ink);
+  white-space: normal;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.m-dlg-origin-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.m-dlg-layers .m-row-t {
+  flex: 1 1 auto;
+  color: var(--m-ink);
+}
+
+.m-dlg-layers .is-cut .m-row-t {
+  color: var(--m-red-ink);
+}
+
+.m-dlg-body .m-warn-body {
+  white-space: pre-line;
 }
 
 .m-dlg-foot {

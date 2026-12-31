@@ -191,7 +191,10 @@ function AppDialogPortal({ dialog }) {
               {dialog.items.map((item, idx) => (
                 <div key={idx} className="m-row">
                   <span className="m-row-t">{item.label}</span>
-                  <span className={`m-row-v ${item.mono ? "m-mono" : "m-num"}`}>{item.value}</span>
+                  <span className={`m-row-v ${item.mono ? "m-mono" : "m-num"}${item.origin ? " m-dlg-origin-val" : ""}`}>
+                    {item.origin ? <OriginBadge origin={item.origin} /> : null}
+                    {item.value}
+                  </span>
                 </div>
               ))}
             </div>

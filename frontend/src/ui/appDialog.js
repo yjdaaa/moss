@@ -72,6 +72,7 @@ function normalizeItems(items) {
         label: String(entry.label ?? ""),
         value: String(entry.value ?? ""),
         mono: Boolean(entry.mono),
+        ...(entry.origin ? { origin: String(entry.origin) } : {}),
       });
     }
   }

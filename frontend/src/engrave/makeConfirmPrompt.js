@@ -56,6 +56,45 @@ export function photoCenterOverscanNote(workflow, { forFraming = false } = {}) {
     : "正式刻时左右各会多滑行一段过扫描距离（不出光，走边框不含这段），请确认左右留够空余。";
 }
 
+function stripUploadPrefix(rawPath) {
+  const base = String(rawPath || "").split(/[\\/]/).pop() || "";
+  return base.replace(/^\d+_[0-9a-f]{6,16}_/i, "").trim();
+}
+
+function resolveContentDisplay(workflow) {
+  if (!workflow || typeof workflow !== "object") return "雕刻任务";
+  const src = String(workflow.source_type || "").toLowerCase();
+  const input = workflow.input || {};
+  const displayName = typeof workflow.display_name === "string" ? workflow.display_name.trim() : "";
+  if (src === "text") {
+    const raw = typeof input.text === "string" ? input.text : displayName;
+    const firstLine = raw.split(/\r?\n/).map((line) => line.trim()).find(Boolean) || "";
+    if (firstLine) {
+      const chars = Array.from(firstLine);
+      const text = chars.length > 20 ? `${chars.slice(0, 20).join("")}…` : firstLine;
+      return `文字“${text}”`;
+    }
+    return "文字";
+  }
+  if (src === "image") {
+    const name =
+      (typeof workflow.artifacts?.uploaded_image?.display_name === "string" && workflow.artifacts.uploaded_image.display_name.trim())
+      || displayName
+      || stripUploadPrefix(input.image_file || input.image_path || workflow.artifacts?.source_image_file);
+    return name ? `照片“${name}”` : "照片";
+  }
+  if (src === "gcode") {
+    const name =
+      displayName
+      || stripUploadPrefix(input.gcode_file || input.gcode_path || workflow.artifacts?.gcode_file);
+    return name ? `G 码“${name}”` : "G 码文件";
+  }
+  if (src === "draw") {
+    return displayName || "画板图案";
+  }
+  return displayName || "雕刻任务";
+}
+
 function resolveOriginDisplay(workflow) {
   if (workflow?.registration) return "第 2 个标记点（两点对位）";
   if (workflow?.source_type === "gcode") return "按文件里的起点（X0 Y0）";
@@ -93,9 +132,9 @@ function resolveSizeDisplay(workflow, dimensions) {
 const formatSentence = (s) => (/[。！？]$/.test(s) ? s : `${s}。`);
 
 /**
- * 构造新版创作弹层（MakeSheet）的开刻确认框参数，直接喂给 `appDialog.js::showConfirm`。
- * 包含：材料、大小、预计时间、功率和速度（含外框切割双工序 / G 码按文件内参数 / 多图层逐层清单）、
- * 激光头位置、目标设备，以及全部现有风险提醒（空跑、软限位、超速、气泵、倍率非 100%、SHA 尚未冻结、
+ * 构造统一开刻确认框参数（开刻弹层 `AppDialog` 与画板 `SendConfirmDialog` 共用）：
+ * 统一字段顺序：刻什么、材料、大小、时间、功率和速度、激光头位置、目标设备；
+ * 另附多图层清单 / SD 卡提示及全部风险提醒（空跑、软限位、超速、气泵、倍率非 100%、SHA 尚未冻结、
  * 照片正中间过扫描滑行提示）；重复刻同一份强制要求勾选“我已经换了料，或挪了位置”。
  */
 export function buildMakeConfirmDialogOptions({
@@ -126,13 +165,15 @@ export function buildMakeConfirmDialogOptions({
     .replace(/^功率 /, "");
   const paramsDisplay = actualLine || (isGcode ? "按文件内参数" : "未知");
   const durationText = formatEstimatedDuration(timeEstimate || workflow?.artifacts?.time_estimate) || "未知";
+  const originKind = resolveOriginKind(workflow);
 
   const items = [
+    { label: "刻什么", value: resolveContentDisplay(workflow) },
     { label: "材料", value: resolveMaterialDisplay(workflow, material, thickness, surfaceOnly) },
     { label: "大小", value: resolveSizeDisplay(workflow, dimensions) },
-    { label: "预计时间", value: durationText },
+    { label: "时间", value: durationText },
     { label: "功率和速度", value: paramsDisplay },
-    { label: "激光头位置", value: resolveOriginDisplay(workflow) },
+    { label: "激光头位置", value: resolveOriginDisplay(workflow), ...(originKind ? { origin: originKind } : {}) },
     { label: "目标设备", value: targetLabel || "当前连接设备", mono: true },
   ];
 
