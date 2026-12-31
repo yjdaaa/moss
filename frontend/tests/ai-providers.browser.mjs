@@ -1553,8 +1553,10 @@ try {
 
   // ── 6) 抽屉点击在用槽位胶囊（画板生图）自动关闭抽屉并打开 AI 生图对应配置区 ──
   await openAccounts(page);
-  await drawer.waitFor({ state: "visible" });
-  await drawer.locator("[data-km-provider-id]").filter({ hasText: "画板生图" }).first().locator(".m-ai-km-card-top").click();
+  const imageProvider = drawer.locator("[data-km-provider-id]").filter({ hasText: "画板生图" }).first();
+  assert.match(await imageProvider.locator(".m-ai-km-card-sub").innerText(), /画板生图/);
+  await imageProvider.locator(".m-ai-km-card-top").click();
+  assert.equal(await imageProvider.locator(".m-ai-km-card-sub").count(), 0, "展开后只用功能按钮展示用途");
   await drawer.locator('[data-km-slot-pill="clickable"]', { hasText: "画板生图" }).click();
   await drawer.waitFor({ state: "detached" });
   await page.locator('#draw-ai-inline-config [data-slot-configurator="draw_image"]').waitFor({ state: "visible" });
@@ -1724,7 +1726,6 @@ try {
 
   // ── 7f) 3 个语音协议回归（doubao_ws 禁 HTTP 测连、edge_tts 隐藏密钥框、gpt_sovits prompt_text 保存与切回百炼零外溢） ──
   await openAccounts(page);
-  await drawer.waitFor({ state: "visible" });
 
   // 豆包语音：单框密钥占位、隐藏数字 APPID、抽屉卡片不渲染死掉的检查按钮并标注载入预设
   await settings.locator('[data-km-add-btn="true"]').click();

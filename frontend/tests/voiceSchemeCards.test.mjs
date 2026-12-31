@@ -316,6 +316,12 @@ test("n199 / n231 三档耗时优先级：真机实测（取最近窗口中位�
   const { SchemeCardsSection } = await ssrLoadModule(
     "/src/features/voice/builtin/SchemeCardsSection.jsx",
   );
+    const registry = await ssrLoadModule("/src/shared/ai/aiRegistryStore.js");
+    const renderSummary = (status) => renderToStaticMarkup(React.createElement(SchemeCardsSection, { builtin: { status } }))
+      .match(/data-voice-group-summary="true">([^<]+)</)?.[1];
+    assert.equal(renderSummary(activeStatus), "读取中…", "等服务商账本读完再匹配");
+    await registry.applyAiRegistryMutationResult({ registry_revision: 1 }, { sync: false });
+    assert.equal(renderSummary(null), "读取中…", "状态未读到时不能显示自定义");
     const html = renderToStaticMarkup(
       React.createElement(SchemeCardsSection, {
         builtin: {
@@ -327,6 +333,12 @@ test("n199 / n231 三档耗时优先级：真机实测（取最近窗口中位�
         },
       }),
     );
+    assert.match(html, /data-voice-group-summary="true">安静环境 · 超轻判停</);
+    assert.equal(renderSummary(unreadyStatus), "自定义");
+    assert.equal(renderSummary({
+      ...activeStatus,
+      registry_bindings: { voice_llm: { binding_mode: "registry_ref", valid: true, protocol: "local_gateway" } },
+    }), "全在本机", "整套和本机组合同时匹配时显示整套名称");
     assert.match(html, /id="voice-scheme-quick-strips"/);
     assert.match(html, /还缺：云端大模型密钥/);
     assert.match(html, /id="voice-scheme-card-moss_recommended"/);

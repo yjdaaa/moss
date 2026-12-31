@@ -444,6 +444,7 @@ export function useVoiceSchemes({ builtin, onApplied, downloadModel }) {
     quickBatch,
     quickBusyId,
     registryPending,
+    registryReady: Boolean(snapshot),
     quickGuide,
     setQuickGuide,
     quickFeedback,

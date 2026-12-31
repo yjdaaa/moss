@@ -252,13 +252,11 @@ export function LocalModelsGroup({ builtin, renderFlow }) {
   ) : null;
   return <>
     {renderFlow ? renderFlow(addons) : addons}
-    <VoiceGroup id="schemes" title="换一整套方案" persistFold={false}>
-      <SchemeCardsSection
-        builtin={builtin}
-        onApplied={m.syncDraftAfterSchemeApply}
-        downloadModel={(id) => m.modelAct(id, "下载模型", () => voiceApi.localDownload(id))}
-      />
-    </VoiceGroup>
+    <SchemeCardsSection
+      builtin={builtin}
+      onApplied={m.syncDraftAfterSchemeApply}
+      downloadModel={(id) => m.modelAct(id, "下载模型", () => voiceApi.localDownload(id))}
+    />
     <VoiceGroup id="local-models" title="本机模型" summary={groupSummary} dirty={m.groupDirty}>
       <div className="m-vm-stack" id="voice-local-default">
         {!m.local.helper_found ? (

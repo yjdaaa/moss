@@ -1,4 +1,5 @@
 import React from "react";
+import { VoiceGroup } from "../../../ui/VoiceLayout.jsx";
 import { ChevronRight, Download, KeyRound } from "lucide-react";
 import { Button, LinkButton, Warn } from "../../../ui/index.js";
 import { openKeyManagerDrawer } from "../../../shared/ai/aiRegistryStore.js";
@@ -19,11 +20,16 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
   const schemes = useVoiceSchemes({ builtin, onApplied, downloadModel });
   const activeLocalScheme = schemes.localSchemeViews.find((v) => v.active) || null;
 
-  return (
+  const quickViews = QUICK_HYBRID_PRESETS.map((preset) => ({ preset, info: schemes.evaluateQuickPreset(preset) }));
+  const activePreset = quickViews.find(({ info }) => info.active)?.preset;
+  const summary = !status || schemes.registryPending
+    ? "读取中…"
+    : schemes.registryReady ? activePreset?.title ?? activeLocalScheme?.title ?? "自定义" : "";
+
+  const cards = (
     <div className="m-vm-scheme-section" id="voice-scheme-cards">
       <div className="m-vm-scheme-grid" id="voice-scheme-quick-strips">
-        {QUICK_HYBRID_PRESETS.map((preset) => {
-          const info = schemes.evaluateQuickPreset(preset);
+        {quickViews.map(({ preset, info }) => {
           const Icon = preset.Icon;
           const isDownloading = schemes.quickBatch?.id === preset.id;
           const isBusy = schemes.quickBusyId === preset.id;
@@ -204,4 +210,5 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
       </details>
     </div>
   );
+  return <VoiceGroup id="schemes" title="换一整套方案" summary={summary} persistFold={false}>{cards}</VoiceGroup>;
 }

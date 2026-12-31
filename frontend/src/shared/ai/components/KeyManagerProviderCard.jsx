@@ -143,7 +143,9 @@ export function KeyManagerProviderCard({
         <VendorMark vendorId={vid} size="lg" />
         <span className="m-ai-km-card-meta">
           <strong>{provider.name}</strong>
-          <small className="m-ai-km-card-sub">{inUse ? usedSlots.map((u) => u.label).join("、") : "还没用在任何功能上"}</small>
+          {(!expanded || !inUse) && (
+            <small className="m-ai-km-card-sub">{inUse ? usedSlots.map((u) => u.label).join("、") : "还没用在任何功能上"}</small>
+          )}
         </span>
         {(!provider.enabled || needsKey) && <span className="m-ai-km-problem">{!provider.enabled ? "已停用" : "缺少密钥"}</span>}
         <ChevronRight size={16} aria-hidden="true" />

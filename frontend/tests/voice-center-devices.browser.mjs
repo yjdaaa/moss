@@ -709,6 +709,8 @@ try {
   await page.clock.fastForward(30_100);
   await page.locator("#voice-chat-log-stats").getByText(/共 3 条 · 占 .+ · 最早 20\d\d-\d\d-\d\d/).waitFor();
   assert.equal(await page.locator("#voice-chat-log-retention").inputValue(), "0", "保留时长默认永久");
+  assert.ok(await page.locator('#voice-history-settings').evaluate((el) => parseFloat(getComputedStyle(el).marginTop) > 0), "分组标题与上一组留有间距");
+  assert.match(await page.locator("#voice-chat-log-stats").innerText(), /最早 20\d\d-\d\d-\d\d。其中文字约 .+，过程记录与录音 .+（2 天）。$/);
   assert.deepEqual(await page.locator("#voice-chat-log-retention option").allInnerTexts(), ["永久", "1 年", "90 天", "30 天"]);
   await historyList();
   await page.locator("#voice-live-debug").getByText("很久以前的一句").waitFor();

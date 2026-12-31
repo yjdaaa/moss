@@ -12,7 +12,7 @@ export function HistorySettings({ builtin, go, exportFilter }) {
   const [filter, setFilter] = React.useState(exportFilter || "");
   const busy = log.saving || log.exporting || !builtin.status || Boolean(builtin.status.error || builtin.busy);
   const empty = (log.stats?.count ?? log.items.length) === 0;
-  return <section id="voice-history-settings">
+  return <section id="voice-history-settings" className="m-group">
     <Group label="对话记录" note="文字与录音只存在这台电脑上。关闭保存不会删除已有记录。">
       <Row title="保存对话记录" trailing={<Switch id="voice-debug-trace-switch" label="保存对话记录" checked={log.enabled}
         disabled={busy} onChange={log.toggleDebug} />} />
@@ -23,8 +23,7 @@ export function HistorySettings({ builtin, go, exportFilter }) {
         onChange={(e) => void log.changeRetention(e.target.value)}>
         {CHAT_LOG_RETENTION_OPTIONS.map(({ days, label }) => <option key={days} value={days}>{label}</option>)}
       </select>} />
-      <Row title="查看对话记录" subtitle={log.stats && <span id="voice-chat-log-stats">{chatLogStatsText(log.stats)}
-        {log.stats.count > 0 && `（${chatLogStatsDetail(log.stats)}）`}</span>} chevron onClick={() => go("chat")} />
+      <Row title="查看对话记录" subtitle={log.stats && <span id="voice-chat-log-stats">{chatLogStatsText(log.stats)}{log.stats.count > 0 && `。${chatLogStatsDetail(log.stats)}`}</span>} chevron onClick={() => go("chat")} />
       <Disclosure title="导出和清空">
         {filter && <Row title="仅导出当前搜索结果" subtitle={filter} trailing={<button type="button" onClick={() => setFilter("")}>取消筛选</button>} />}
         <Row id="voice-chat-log-export-json" title="导出 JSON" disabled={busy || empty} onClick={() => log.exportHistory("json", { filter })} />

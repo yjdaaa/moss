@@ -280,12 +280,13 @@ html.is-phone .m-vm-select {
 }
 
 .m-vm-flow-list .m-vgroup { border-radius: 0; box-shadow: none; }
+#voice-group-schemes .m-vgroup-sum,
 .m-vm-flow-list .m-vgroup-sum { display: block; white-space: normal; overflow-wrap: anywhere; }
 .m-vm-flow-list .m-vgroup-title { max-width: 42%; text-wrap: balance; }
-html.is-phone .m-voice-models-inner {
+html.is-phone .m-voice-models {
   padding-bottom: var(--m-h-row);
 }
-html.is-phone .m-voice-models-inner .m-vgroup-h {
+html.is-phone .m-voice-models .m-vgroup-h {
   scroll-margin-bottom: calc(2 * var(--m-h-row));
 }
 .m-vm-flow-list > div + div { border-top: 1px solid var(--m-line); }

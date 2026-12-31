@@ -266,7 +266,7 @@ export function SettingsHome({
     if (section === "out") exportRef.current?.scrollIntoView({ block: "center" });
   }, [section, embedded]);
   const exportPanel = (showExport || section === "out") && (
-    <section ref={exportRef} aria-label="导出到哪里" data-testid="settings-export-location">
+    <section ref={exportRef} className="m-group" aria-label="导出到哪里" data-testid="settings-export-location">
       <h2 className="m-glabel">导出到哪里</h2>
       {showExport ? <ExportSettingsSection /> : <p>保存位置由浏览器或系统决定。</p>}
     </section>

@@ -201,22 +201,20 @@ export function MorePage({ go }) {
   </Group>;
 }
 
-export function ModelPage({ section, onNavigate, embedded = false }) {
+export function ModelPage({ section, onNavigate }) {
   const { mode } = useVoiceRuntime();
   const builtin = useVoiceBuiltin();
   const data = builtin.status;
   return <div className="m-voice-models">
-    <div className={embedded ? "m-voice-models-inner is-embedded" : "m-voice-models-inner"}>
-      {mode === "official" ? <JevSettingsSection frame="voice" builtin={builtin} /> :
-        <div className="m-voice-stack" id="voice-builtin-models-panel">
-          {!data || data.error ? <p className="m-vm-muted">{data?.error || "正在读取内置服务状态…"}</p> : <>
-            <LocalModelsGroup builtin={builtin} renderFlow={(addons) =>
-              <BuiltinModelGroups builtin={builtin} section={section} onNavigate={onNavigate} addons={addons} />
-            } />
-            <ManagedCloneGroup builtin={builtin} />
-            <ExperienceGroup builtin={builtin} />
-          </>}
-        </div>}
-    </div>
+    {mode === "official" ? <JevSettingsSection frame="voice" builtin={builtin} /> :
+      <div className="m-voice-stack" id="voice-builtin-models-panel">
+        {!data || data.error ? <p className="m-vm-muted">{data?.error || "正在读取内置服务状态…"}</p> : <>
+          <LocalModelsGroup builtin={builtin} renderFlow={(addons) =>
+            <BuiltinModelGroups builtin={builtin} section={section} onNavigate={onNavigate} addons={addons} />
+          } />
+          <ManagedCloneGroup builtin={builtin} />
+          <ExperienceGroup builtin={builtin} />
+        </>}
+      </div>}
   </div>;
 }
