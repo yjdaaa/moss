@@ -95,7 +95,7 @@ export function regressionSummaryView(status) {
 
   let statusText = "暂无用例";
   let fixHint =
-    "平时和小智说话发现不对，在「语音中心 → 记录与诊断 › 对话记录与排障」点“这轮有问题”即自动收入回归集。";
+    "平时和小智说话发现不对，在「小智 → 对话记录」点“这轮有问题”即自动收入回归集。";
   if (totalCases > 0 && checkedCount > 0) {
     statusText = `共 ${totalCases} 条 · 最近通过 ${passedCount} / ${checkedCount}`;
     fixHint =
@@ -257,7 +257,7 @@ export function sanitizeUserIssueNote(raw) {
   return Array.from(redacted).slice(0, 240).join("").trim();
 }
 
-/** 4 种对话/过程记录音源标签（供对话记录与排障、过程记录及离线识别测评统一展示）。 */
+/** 4 种对话/过程记录音源标签（供对话记录、过程记录及离线识别测评统一展示）。 */
 export const VOICE_INPUT_SOURCE_LABELS = {
   live_mic: { text: "小智实时说话", tone: "ok" },
   e2e_playback: { text: "整体测试外放录音", tone: "warn" },
@@ -586,7 +586,7 @@ export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}
       ? view.regression.checkedCount > 0
         ? `回归集 ${view.regression.totalCases} 条（最近通过 ${view.regression.passedCount} / ${view.regression.checkedCount}，未测 ${view.regression.untestedCount} 条）`
         : `回归集 ${view.regression.totalCases} 条（尚未回放）`
-      : "回归集暂无用例（需用户在「对话记录与排障」对有录音的问题轮次点“这轮有问题”）";
+      : "回归集暂无用例（需用户在「对话记录」对有录音的问题轮次点“这轮有问题”）";
   const localModelsArg = resolveLocalAsrBenchModelsArg(status);
   const wakePromptText = view.wakeWordRecorded
     ? "唤醒词已录"
@@ -637,7 +637,7 @@ export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}
       "遵守仓库 `AGENTS.md` 与 `docs/developer/safety.md`（含 §4.6 / §4.7 联调与录音隐私边界）。",
       "",
       "## 目标",
-      "读取我在「对话记录与排障」标记的真实对话问题与回归集，按问题类型诊断根因、做最小对症修改，并用回归集回放验证修复效果。",
+      "读取我在「对话记录」标记的真实对话问题与回归集，按问题类型诊断根因、做最小对症修改，并用回归集回放验证修复效果。",
       "",
       ...issueNoteLines,
       "## 前提与范围",
@@ -720,7 +720,7 @@ export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}
       typeof options?.labeledCount === "number" && Number.isFinite(options.labeledCount)
         ? Math.max(0, Math.floor(options.labeledCount))
         : null;
-    const noneHint = "可先跑整体测试或在「记录与诊断 › 对话记录与排障」确认真值。";
+    const noneHint = "可先跑整体测试或在「小智 → 对话记录」确认真值。";
     const corpusLine =
       totalLabeled !== null
         ? totalLabeled > 0

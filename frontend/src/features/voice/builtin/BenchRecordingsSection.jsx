@@ -41,7 +41,7 @@ export function BenchRecordingsSection({ builtin, active = true }) {
           tone={regView.warn ? "warn" : regView.totalCases > 0 ? "ok" : "neutral"}
           className="m-vb-pill-sm"
           id="voice-bench-regression-pill"
-          title="在「对话记录与排障」标为“这轮有问题”的轮次自动进入本机回归集"
+          title="在「对话记录」标为“这轮有问题”的轮次自动进入本机回归集"
         >
           回归集：{regView.statusText}
         </Pill>
