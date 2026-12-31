@@ -489,7 +489,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(drawerTabsHtml, /role="radiogroup" aria-label="查看记录"/);
     assert.match(drawerTabsHtml, /role="radio" aria-checked="true"[^>]*><span>终端/);
     assert.doesNotMatch(consoleSrc, /borderRadius:\s*"50%"|var\(--laser-green/, "网关状态点与文字颜色已迁入样式表");
-    assert.match(homeSrc, /tool === "draw" \? onNavigate\("\/draw"\) : onOpenMake/);
+    assert.match(homeSrc, /if \(tool === "draw"\) \{\s*onNavigate\("\/draw"\);/);
+    assert.match(homeSrc, /onOpenMake\(tool, null\)/);
     });
 
     // 6. 2026-11-26 校准矩阵网格响应式按钮、按钮基类补齐与后台隐藏标签轮询门禁
