@@ -1,3 +1,4 @@
+import { voicePageRenderer } from "./_voicePageSsr.mjs";
 import { makeRenderer } from "./_makeRender.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -919,26 +920,11 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     // 10. 2026-11-29 跨页排版修复：材料库三按钮换行防截断、内置语音地址双行拆分、吸顶遮挡间距、孪生指标标题全宽与窄窗徽章防竖排
     await t.test("回归 10–13：跨页排版、可见性上下文、F4/F7 护栏", async () => {
     const twinPeripheralsHtml = getTwinPeripheralsHtml();
-    const { BuiltinServicePanel } = await server.ssrLoadModule("/src/features/voice/builtin/BuiltinServicePanel.jsx");
+    const { OtaPage } = await server.ssrLoadModule("/src/features/voice/DiagnosticPages.jsx");
     const { voiceBindingSummary } = await server.ssrLoadModule("/src/voiceState/sections.js");
-    const svcOtaHtml = renderToStaticMarkup(
-      React.createElement(BuiltinServicePanel, {
-        builtin: {
-          status: {
-            running: true,
-            mode: "chat",
-            ws_port: 8000,
-            http_port: 8003,
-            ota_url: "http://moss.local:8003/xiaozhi/ota/",
-            ota_ip_url: "http://192.168.1.20:8003/xiaozhi/ota/",
-            sessions: [],
-          },
-          busy: false,
-          act: () => {},
-        },
-      }),
-    );
-    assert.match(svcOtaHtml, /data-ota-list="true"[\s\S]*?data-ota-row="primary"[\s\S]*?id="voice-builtin-ota"[\s\S]*?id="voice-builtin-usb-provision"[\s\S]*?data-ota-row="fallback"[\s\S]*?id="voice-builtin-ota-ip"/, "内置服务固定 OTA 地址与备用局域网 IP 拆分为上下独立行");
+    const renderPage = await voicePageRenderer(server);
+    const svcOtaHtml = renderPage(OtaPage, { ota_url: "primary.example", ota_ip_url: "fallback.example" });
+    assert.match(svcOtaHtml, /primary.example[\s\S]*?voice-builtin-ota-copy[\s\S]*?备用地址[\s\S]*?fallback.example[\s\S]*?voice-builtin-ota-ip-copy/, "主地址和备用地址独立展示与复制");
 
     assert.equal(voiceBindingSummary({ binding_mode: "registry_ref", protocol: "dashscope", model_id: "qwen3-tts-flash", valid: true }), "qwen3-tts-flash");
 

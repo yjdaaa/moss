@@ -1,10 +1,10 @@
 import React from "react";
 import { RefreshCw, RotateCcw, Send, Upload } from "lucide-react";
 import { Button, CardBlock, Disclosure, Field, Group, Range, Row, Switch, Warn } from "../../ui/index.js";
-import { useWakeWord } from "./VoiceWakeWordCard.jsx";
-import { useScreenPackPush, useScreenStyle } from "./builtin/BuiltinScreenPreview.jsx";
+import { useWakeWord } from "./useWakeWord.js";
+import { useScreenPackPush, useScreenStyle } from "./builtin/useScreenStyle.js";
 import { FIRMWARE_OFFERED_TEXT, offerFirmwareToDevice } from "./builtin/devicePush.js";
-import { useFirmware } from "./VoiceFirmwareCard.jsx";
+import { useFirmware } from "./useFirmware.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import {
   applyWakeText, builtinDeviceView, firmwareDeliveryView, GOGGLE_BOT_POSES, normalizeWakeCommand,

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Check, RefreshCw, RotateCcw, Send, VolumeX } from "lucide-react";
 import { Button, CardBlock, Disclosure, Field, Group, Range, Row, Segmented, Switch, Warn } from "../../ui/index.js";
-import { useVoiceDevice } from "./builtin/BuiltinDevicesPanel.jsx";
+import { useVoiceDevice } from "./builtin/useVoiceDevice.js";
 import { XiaozhiUsbProvisionCard } from "./builtin/XiaozhiUsbProvisionCard.jsx";
 import {
   builtinDeviceControlsView, builtinDeviceInfoView, builtinDeviceLivePhaseView, builtinDeviceView,

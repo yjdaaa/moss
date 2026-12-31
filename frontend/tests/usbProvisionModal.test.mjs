@@ -1,3 +1,4 @@
+import { voicePageRenderer } from "./_voicePageSsr.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
@@ -226,13 +227,13 @@ test("渲染无弹窗暗色双标签小智配网卡片、服务页入口且设�
   };
   const server = await getViteSsrServer();
   try {
-    const [{ XiaozhiUsbProvisionCard }, { UsbStepWifi }, { UsbStepWrite }, { BuiltinServicePanel }, { BuiltinDevicesPanel }] =
+    const [{ XiaozhiUsbProvisionCard }, { UsbStepWifi }, { UsbStepWrite }, { HelpPage }, { DevicesPage }] =
       await Promise.all([
         server.ssrLoadModule("/src/features/voice/builtin/XiaozhiUsbProvisionCard.jsx"),
         server.ssrLoadModule("/src/features/voice/builtin/UsbStepWifi.jsx"),
         server.ssrLoadModule("/src/features/voice/builtin/UsbStepWrite.jsx"),
-        server.ssrLoadModule("/src/features/voice/builtin/BuiltinServicePanel.jsx"),
-        server.ssrLoadModule("/src/features/voice/builtin/BuiltinDevicesPanel.jsx"),
+        server.ssrLoadModule("/src/features/voice/DiagnosticPages.jsx"),
+        server.ssrLoadModule("/src/features/voice/HardwarePages.jsx"),
       ]);
 
     const cardHtml = renderToStaticMarkup(
@@ -290,15 +291,12 @@ test("渲染无弹窗暗色双标签小智配网卡片、服务页入口且设�
       devices: [],
       sessions: [],
     };
-    const svcHtml = renderToStaticMarkup(
-      React.createElement(BuiltinServicePanel, { builtin: { status, busy: "", act: () => {} } }),
-    );
-    assert.match(svcHtml, /id="voice-builtin-usb-provision"[^>]*>.*USB 一键配网写地址/);
+    const renderPage = await voicePageRenderer(server);
+    const svcHtml = renderPage(HelpPage, status);
+    assert.match(svcHtml, /id="voice-builtin-usb-provision"[^>]*>.*用 USB 配网/);
     assert.doesNotMatch(svcHtml, /modal-backdrop|role="dialog"/);
-
-    const devHtml = renderToStaticMarkup(
-      React.createElement(BuiltinDevicesPanel, { builtin: { status, busy: "", act: () => {} } }),
-    );
+    const devHtml = renderPage(DevicesPage, status);
+    assert.match(devHtml, /连接新的小智/);
     assert.doesNotMatch(devHtml, /voice-devices-usb-provision|USB 一键配网写地址|modal-backdrop|role="dialog"/);
   } finally {
     globalThis.window = prevWindow;

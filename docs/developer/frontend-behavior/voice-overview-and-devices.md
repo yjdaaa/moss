@@ -50,16 +50,16 @@
   - 显示 `self.screen.get_info` 上报的屏幕分辨率胶囊如 `320×240 彩屏` / `128×64 OLED`，提供音量滑块与一键静音 `0%`、屏幕亮度滑块（滑块拖动过程仅更新草稿数值，松手 `onPointerUp` 或点击「应用」时才向设备发送请求，数值未变时「应用」置灰，且按 `device_id` 独立维护在途状态 `askingMap` 互不锁死其他设备；n198 / n205 起快捷控制、刷新信息与重启自入队起按统一截止时间等待设备回包确认后才落盘偏好并提示成功，下发前复核未取消与授权，推屏与副屏试看按返回的 `delivery` 区分「设备已确认」（`confirmed`）、「已发送，固件无回执」（`sent`）与「正在对话，已暂存」（`queued`），若设备已断电或掉线则在超时后立即断开死连接、前端自动调用 `builtin.refresh()` 切回离线态并回滚未生效滑块草稿；编辑设备名支持 `Enter` 保存与 `Escape` 取消）、深浅色主题切换、立创实战派等支持 `self.set_press_to_talk` 设备的「单击唤醒 / 长按说话（抗噪）」一键切换，以及自适应「投送雕刻预览 / 投送预览参数卡」按钮——彩屏按 `(width/2, height/2)` 推送 1:1 点对点加粗刀路 PNG + 底部参数栏并在确认窗口内 4s 无声续期；
   - n70 起生成预览时不再自动推屏，开始雕刻（任务进入发送）后才自动推“刀路 + 进度条”卡（`make_engrave_progress_png`，每 4 秒刷新），严格模式待电脑批准、加工结束 / 急停、本地音乐播放也有对应画面——刷了全屏画风的小智按全屏场景显示，没刷的推半屏卡；普通单色 OLED 官方固件显示滚动文字卡；偏好保存在 `builtin_device_prefs` 并在设备重连时自动同步恢复）；
   - 设备标签“副屏预览”组（n69 前在服务标签设备表下方）提供 `#voice-goggle-bot-card` 面板：`screen_card_style` 在「硬核太空舱（`moss_hud`）」与「可爱像素小机器人（`goggle_bot`，n226 起升级为 `12 帧 × 90ms` 丝滑像素动画，`<75%` 矮屏自动回退 `4 帧 × 300ms`）」间不断连热切换；
-  - 已连接设备列表（`BuiltinDevicesPanel`）同时按 `builtinDeviceLivePhaseView` 为在线设备展示实时阶段胶囊（区分 MQTT `常连在线 · 待唤醒`、`在线 · 待命` 与 `在听你说 / 思考中 / 正在调用工具 / 正在回答`）；
+  - 已连接设备列表（`HardwarePages.jsx`）同时按 `builtinDeviceLivePhaseView` 为在线设备展示实时阶段（区分 MQTT `常连在线 · 待唤醒`、`在线 · 待命` 与 `在听你说 / 思考中 / 正在调用工具 / 正在回答`）；
   - n70 起展示全屏画风 12 个场景（`GOGGLE_BOT_POSES`：待命 / 聆听 / 思考 / 说话 / 开心 / 难过 / 惊讶 / 雕刻 / 待批准 / 听歌 / 完工 / 急停，取自状态的 `screen_style_gifs`，160×120 缩小完整场景预览；刷入设备资源包的默认画风动图自 n188 起仅保留避开上下各 ≥18% 安全区的中间动画段，上下静止条带由整屏 `moss_backdrop.raw` 承载，非默认画风仍打包整屏动图以支持在线免重刷切换）；
   - `#voice-bot-pack-tip` 说明在线彩屏小智是否已刷全屏画风（会话视图 `screen_pack`；唤醒词卡 `screenPackDeviceView` 按 `installed` / `style_outdated`“一键重刷全屏画风” / `assets_outdated`“一键更新画风字库” / `font_outdated`“一键补齐中文字库” / `none` 区分状态，n84），没刷时提示到同组下方“全屏画风”刷入（n213 起不再跳去唤醒词卡），小智官方三层字库（内置 `basic` 890 字 + 资源包 `common` 6,845 字 + 服务端 `xiaozhi_noto_v1_full` 48,662 字动态补字）中第三层由内置服务启动时自动补齐，n111 起界面不再显示其状态（n83 曾有 `#voice-screen-full-font-tip` 与 `#voice-local-group-font`）；
   - 小飞机 `push_bot_pose` 对已刷画风的小智直接切全屏场景、没刷的推中央半屏试看卡；服务事件放在“记录与诊断”标签（见上；“最近一次启动失败”只在服务标签的内置服务组显示，事件记录里不再重复）。
-  - **设备标签的推送与屏幕设置收拢（2026-12-04 n213 ④⑤，本条之前的描述中“唤醒词卡里的设备列表 / 一键刷入 / 同时刷入全屏画风”以此为准）**：
-  - ① 每台已允许设备的行有「推送…」（`DevicePushPanel`，`#voice-device-push-toggle-<id>` / `#voice-device-push-panel-<id>`）：展开时现读一次唤醒词与固件状态（只读），提供“推送‘X’”“恢复‘你好小智’”“一键刷入 / 重刷全屏画风”和每个已导入固件的“推送固件 x.y.z”；
+  - **设备详情中的推送与屏幕设置**
+  - ① 设备详情分别进入唤醒词、屏幕画风、更新固件子页，携带对应设备标识。设备列表和详情页不挂载后台推送面板。
   - 每个按钮都先弹这一台自己的确认框（共用 `features/voice/builtin/devicePush.js` 的 `pushWakeWordToDevice` / `offerFirmwareToDevice`，固件确认框默认焦点在取消），不批量静默推送（safety.md §4 逐台确认不变）；设备不在线 / 固件不支持在线更新资源包时置灰并说明原因。
-  - ② 唤醒词卡（`VoiceWakeWordCard`）只管唤醒词：点选预设，一个「推送到小智」先保存（有改动时）再对每台在线可推送设备排队，**每台各弹一次确认，取消只跳过这一台，接口出错就停在这一台**，结束汇总“已发送给…/N 台没确认，已跳过”；「恢复‘你好小智’」同样逐台确认；显示文字 / 拼音 / 灵敏度阈值收进“高级：自定义文字、拼音与灵敏度”（默认收起，已保存的是预设与官方词之外的自定义词时自动展开）；卡内不再列设备清单，只有一句“将逐台确认推送到 N 台：…”与不能推送的原因。
-  - ③ 固件卡（`VoiceFirmwareCard`）只留导入、删除固件和推送记录（含取消推送），说明“推送在已连接设备每台的「推送…」里”（官方链路无设备表，提示先切到内置服务链路）。
-  - ④ 副屏预览组（`BuiltinScreenPreview`）收齐小智屏幕的设置（雕刻同步自 n253 起固定开启，没有开关）：画风、`#voice-screen-pack-with-wake`「推送唤醒词时同时刷入全屏画风」（只存本机 `localStorage` 键 `moss_voice_wake_with_screen`，默认开，唤醒词「推送到小智」与行内推送读它）、每台彩屏小智的状态与一键刷入（`[data-quick-pack]`，沿用上次唤醒词，分组展开且标签可见时每 5 秒读一次唤醒词状态）、自动保持全屏画风；
+  - ② 唤醒词页（`useWakeWord`）只管唤醒词：点选预设，一个「推送到小智」先保存（有改动时）再对每台在线可推送设备排队，**每台各弹一次确认，取消只跳过这一台，接口出错就停在这一台**，结束汇总“已发送给…/N 台没确认，已跳过”；「恢复‘你好小智’」同样逐台确认；显示文字 / 拼音 / 灵敏度阈值收进“高级：自定义文字、拼音与灵敏度”（默认收起，已保存的是预设与官方词之外的自定义词时自动展开）；卡内不再列设备清单，只有一句“将逐台确认推送到 N 台：…”与不能推送的原因。
+  - ③ 固件页（`useFirmware`）支持导入、删除、查看和取消推送。选定设备后的推送经 `offerFirmwareToDevice` 逐次确认。
+  - ④ 屏幕画风页（`useScreenStyle`、`useScreenPackPush`）收齐小智屏幕的设置（雕刻同步自 n253 起固定开启，没有开关）：画风、`#voice-screen-pack-with-wake`「推送唤醒词时同时刷入全屏画风」（只存本机 `localStorage` 键 `moss_voice_wake_with_screen`，默认开，唤醒词「推送到小智」与行内推送读它）、每台彩屏小智的状态与一键刷入（`[data-quick-pack]`，沿用上次唤醒词，分组展开且标签可见时每 5 秒读一次唤醒词状态）、自动保持全屏画风；
   - 已连设备全是单色屏 / 无屏时只有一行说明 `#voice-screen-mono-note`。每 4 秒刷新。
   - 纯逻辑 `builtinDeviceView`、`allowDeviceConfirmText` 在 `voiceState.js`。
   - 服务标签的“内置服务端口”组可改两个端口（`builtin_ws_port`、`builtin_http_port`，不能相同）。
@@ -95,9 +95,9 @@
   - `wait_cue_style` 归入 `EXPERIENCE_KEYS`。
   - 「逐项检查」的 `pipelineTestPlan` 对本地 `qwen3_tts_0_6b` 校验 `local.speech_env.ready`，大模型结论自带分段耗时时 `pipelineTestOutcome` 不再追加总耗时。
   - 浏览器测试 `tests/voice-center.browser.mjs` 第 6 步。
-- 设备推送面板与对话体验折叠的补充（2026-12-05）：
-  - ①「已连接设备」每台的推送面板（`features/voice/builtin/DevicePushPanel.jsx`）可见期间每 5 秒重读一次唤醒词与固件状态（`useVoiceSurfaceVisible` 为假即切走标签或收起分组时停止，页面隐藏、正在推送时跳过，卸载即停），设备上线或读完能力（`tools_loading` 结束）后状态自己更新；每个按钮仍先弹这一台自己的确认框再调后端。
-  - ②「唤醒词」卡有未保存的修改时，经 `devicePush.js::setWakeDraftPending` 广播“草稿待保存”，设备行的「推送“…”」禁用并提示“先保存唤醒词再推送”（它推的是上次保存的词，与卡里显示的不一致）；「恢复“你好小智”」与全屏画风不受影响。
+- 设备页轮询和对话体验折叠：
+  - ① 唤醒词、固件、屏幕画风子页可见时才轮询，切走、隐藏窗口或有请求未完成时不追加轮询。
+  - ② 唤醒词页通过 `useVoiceDirty` 保护未保存的草稿，推送前先保存并重读设备状态。
   - ③ 对话体验的「识别准确度」`#voice-experience-accuracy` 嵌在“更多设置”里，热词 / 同音纠偏 / 读音纠正自己的校验出错（`voiceState/experience.js::experienceAccuracyError`）时两层折叠都自动展开。
   - 浏览器测试 `tests/voice-center-devices.browser.mjs`、`tests/voice-center.browser.mjs`、`tests/voice-home.browser.mjs`，单元测试 `tests/homeSettingsRules.test.mjs`、`tests/devicePush.test.mjs`。
 

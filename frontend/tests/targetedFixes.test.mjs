@@ -1718,8 +1718,8 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   for (const rel of [
     "features/voice/useVoiceSettings.js",
     "features/voice/useApprovalHistory.js",
-    "features/voice/VoiceFirmwareCard.jsx",
-    "features/voice/VoiceWakeWordCard.jsx",
+    "features/voice/useFirmware.js",
+    "features/voice/useWakeWord.js",
     "features/voice/VoiceAgentCard.jsx",
     "features/voice/VoiceHomeApprovalCard.jsx",
   ]) {

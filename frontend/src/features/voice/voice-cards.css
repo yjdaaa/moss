@@ -362,34 +362,6 @@
   font-size: var(--m-fs-12);
 }
 
-/* 唤醒词预设网格 */
-.m-vc-presets {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 8px;
-}
-
-.m-vc-preset {
-  display: grid;
-  gap: 3px;
-  padding: 10px 12px;
-  border-radius: var(--m-r-card);
-  background: var(--m-surface);
-  box-shadow: var(--m-card-sh);
-  text-align: left;
-  color: var(--m-ink);
-}
-
-.m-vc-preset[aria-pressed="true"] {
-  background: var(--m-sel);
-  box-shadow: inset 0 0 0 1.5px var(--m-acc);
-}
-
-.m-vc-preset small {
-  color: var(--m-muted);
-  font-size: var(--m-fs-12);
-}
-
 .m-vc-cred-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;

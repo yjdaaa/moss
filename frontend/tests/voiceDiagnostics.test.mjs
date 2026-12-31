@@ -1,3 +1,4 @@
+import { voicePageRenderer } from "./_voicePageSsr.mjs";
 // n68（2026-11-07）记录与诊断：大白话映射、错误文字兜底、结果标签、事件筛选与覆盖提示。全部用合成数据。
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -228,7 +229,7 @@ test("n159 语音链路测速统一：大白话一位小数文案、服务摘要
   assert.equal(summaryView.medianMs, 1240);
   assert.equal(summaryView.p90Ms, 1620);
 
-  // SSR 渲染核验：仅在 BuiltinServicePanel 折叠摘要显示最近轮次一般水平，对话记录与计时列表显示一位小数，全界面不含“中位/P90/首帧/VAD”
+  // SSR 渲染核验：仅在 HelpPage显示最近轮次一般水平，对话记录与计时列表显示一位小数，全界面不含“中位/P90/首帧/VAD”
   const [server, React, { renderToStaticMarkup }] = await Promise.all([
     getViteSsrServer(),
     import("react"),
@@ -241,9 +242,9 @@ test("n159 语音链路测速统一：大白话一位小数文案、服务摘要
     removeEventListener() {},
   };
   try {
-    const [{ LiveDebugTraces }, { BuiltinServicePanel }, { BuiltinModelGroups }] = await Promise.all([
+    const [{ LiveDebugTraces }, { HelpPage }, { BuiltinModelGroups }] = await Promise.all([
       server.ssrLoadModule("/src/features/voice/builtin/LiveDebugTraces.jsx"),
-      server.ssrLoadModule("/src/features/voice/builtin/BuiltinServicePanel.jsx"),
+      server.ssrLoadModule("/src/features/voice/DiagnosticPages.jsx"),
       server.ssrLoadModule("/src/features/voice/builtin/BuiltinModelGroups.jsx"),
     ]);
     const status = {
@@ -322,15 +323,11 @@ test("n159 语音链路测速统一：大白话一位小数文案、服务摘要
     assert.doesNotMatch(tracesHtml, /说完到出声 0\.0 秒/, "未出声轮次绝不显示 0.0 秒");
     assert.doesNotMatch(tracesHtml, /小智开口约|最近 6 轮/, "对话记录分组摘要不重复显示最近轮次汇总");
 
-    const serviceHtml = renderToStaticMarkup(
-      React.createElement(BuiltinServicePanel, { builtin: { status, busy: false, act() {} } }),
-    );
-    assert.match(
-      serviceHtml,
-      /data-voice-group-summary="true">运行中 · 对话模式 · 0 台在线 · <span title="最近 6 轮的一般水平：从你说完到小智开始出声">小智开口约 1\.2 秒<\/span>/,
-      "最近轮次汇总只在服务面板折叠摘要行显示",
-    );
-    assert.doesNotMatch(serviceHtml, /voice-service-latency-summary/, "不保留重复胶囊");
+    const renderPage = await voicePageRenderer(server);
+    const serviceHtml = renderPage(HelpPage, status);
+    assert.match(serviceHtml, /小智开口约 1\.2 秒/);
+    assert.match(serviceHtml, /最近 6 轮的一般水平：从你说完到小智开始出声/);
+    assert.equal(serviceHtml.split("小智开口约").length, 2, "最近轮次汇总仅出现一次");
 
     const modelsHtml = renderToStaticMarkup(
       React.createElement(BuiltinModelGroups, {

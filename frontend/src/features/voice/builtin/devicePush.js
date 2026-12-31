@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { showConfirm } from "../../../ui/appDialog.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
 
-// 设备推送（唤醒词、全屏画风、固件）的共用逻辑（2026-12-04 n213 ④：推送入口收拢到“已连接设备”每台的操作里）。
+// 设备推送（唤醒词、全屏画风、固件）的共用逻辑。
 // 每台推送前仍弹出这一台自己的确认框（技术书 NV17 / safety.md §4：逐台确认，不批量静默推送）；
-// 唤醒词卡的“推送到小智”只是把设备一台一台排队，每台各问一次。
+// 唤醒词页的“推送到小智”只是把设备一台一台排队，每台各问一次。
 
 const WITH_SCREEN_KEY = "moss_voice_wake_with_screen";
 const WITH_SCREEN_EVENT = "moss:voice-wake-with-screen";
@@ -41,37 +41,13 @@ export function useWakeWithScreen() {
   return [on, set];
 }
 
-// 唤醒词卡有未保存的修改时，每台设备行里的“推送自定义唤醒词”推的是上次保存的词，与卡里显示的不一致，
-// 所以由卡广播“草稿待保存”，设备行据此禁用并提示先保存。只在本窗口内存里，不落盘。
-const WAKE_DRAFT_EVENT = "moss:voice-wake-draft-pending";
-let wakeDraftPending = false;
-
-export function isWakeDraftPending() {
-  return wakeDraftPending;
+export function shouldPollDevicePush({ surfaceVisible, hidden, busy, inFlight }) {
+  return Boolean(surfaceVisible && !hidden && !busy && !inFlight);
 }
 
-export function setWakeDraftPending(on) {
-  const next = Boolean(on);
-  if (next === wakeDraftPending) return;
-  wakeDraftPending = next;
-  globalThis.dispatchEvent?.(new CustomEvent(WAKE_DRAFT_EVENT));
-}
-
-export function useWakeDraftPending() {
-  const [on, setOn] = useState(() => wakeDraftPending);
-  useEffect(() => {
-    const sync = () => setOn(wakeDraftPending);
-    globalThis.addEventListener?.(WAKE_DRAFT_EVENT, sync);
-    sync();
-    return () => globalThis.removeEventListener?.(WAKE_DRAFT_EVENT, sync);
-  }, []);
-  return on;
-}
-
-export const WAKE_DRAFT_PENDING_HINT = "先保存唤醒词再推送：卡里有没保存的修改，这里只会推上次保存的词。";
-
-/** 读取唤醒词状态（含在线可推送的设备）；`enabled` 为 false 时不查询、不轮询。 */
-export function useWakewordStatus(enabled, intervalMs = 5000) {
+export function useWakewordStatus(enabled, busy) {
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const mountedRef = useRef(true);
@@ -106,14 +82,16 @@ export function useWakewordStatus(enabled, intervalMs = 5000) {
     if (!enabled) return undefined;
     void refresh(false);
     const timer = setInterval(() => {
-      if (!document.hidden) void refresh(true);
-    }, intervalMs);
+      if (shouldPollDevicePush({ surfaceVisible: enabled, hidden: document.hidden, busy: busyRef.current, inFlight: inFlightRef.current })) {
+        void refresh(true);
+      }
+    }, 5000);
     return () => {
       pollSeqRef.current += 1;
       inFlightRef.current = false;
       clearInterval(timer);
     };
-  }, [enabled, intervalMs, refresh]);
+  }, [enabled, refresh]);
   return { data, error, refresh, setData };
 }
 

@@ -2,8 +2,8 @@ import React, { useState } from "react";
 import { Button, CardBlock, Chip, Disclosure, Group, Row, Switch, Warn } from "../../ui/index.js";
 import { useRecordFilters } from "../../shared/voice/useRecordFilters.js";
 import { kindLabel, sourceLabel } from "../../shared/job/approvalState.js";
-import { serviceActions } from "./builtin/BuiltinServicePanel.jsx";
-import { useDiagnosticsExport } from "./builtin/BuiltinEvents.jsx";
+import { serviceActions } from "./builtin/serviceActions.js";
+import { useDiagnosticsExport } from "./builtin/useDiagnosticsExport.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import {
   VOICE_EVENT_SOURCES, approvalHistoryStatus, approvalListSummary, approvalOutcomeReason, builtinModeView,

@@ -4,7 +4,7 @@ import { useBuiltinStatus } from "./builtin/useBuiltinStatus.js";
 import { useVoiceSettings } from "./useVoiceSettings.js";
 
 const Settings = createContext(null);
-const Store = createContext(createStore({ polling: false }));
+export const VoiceBuiltinStore = createContext(createStore({ polling: false }));
 const identity = (value) => value;
 
 function createStore(initial) {
@@ -25,7 +25,7 @@ function createStore(initial) {
 
 // 高频更新只通知订阅者。选择器返回原字段或基本类型，不在 getSnapshot 中创建对象。
 export function useVoiceBuiltin(select = identity) {
-  const store = useContext(Store);
+  const store = useContext(VoiceBuiltinStore);
   const snapshot = () => select(store.read());
   return useSyncExternalStore(store.subscribe, snapshot, snapshot);
 }
@@ -38,7 +38,7 @@ function BuiltinProvider({ active, children }) {
   const builtin = useBuiltinStatus({ pollEnabled: active, initialRefresh: false });
   const [store] = useState(() => createStore(builtin));
   useLayoutEffect(() => store.publish(builtin), [store, builtin]);
-  return <Store.Provider value={store}>{children}</Store.Provider>;
+  return <VoiceBuiltinStore.Provider value={store}>{children}</VoiceBuiltinStore.Provider>;
 }
 
 export function VoiceRuntimeProvider({ enabled, path, navigate, children }) {

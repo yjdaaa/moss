@@ -1,16 +1,11 @@
-import React, { useEffect, useState } from "react";
-import { FolderOpen } from "lucide-react";
-import { Button, Field, Warn } from "../../ui/index.js";
+import { useEffect, useState } from "react";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { formDirty, savedNoteText } from "../../shared/voice/voiceState.js";
-import { SaveBar, VoiceGroup } from "../../ui/VoiceLayout.jsx";
-import { musicDirPlaceholder } from "../../shared/lib/platform.js";
-import "./voice-cards.css";
 
 const EMPTY = { enabled: false, directory: "" };
 const formOf = (settings) => (settings?.enabled ? { ...EMPTY, ...settings } : EMPTY);
 
-export function useMusic(immediate = false) {
+export function useMusic() {
   const [saved, setSaved] = useState(EMPTY);
   const [config, setConfig] = useState(EMPTY);
   const [warning, setWarning] = useState("");
@@ -45,8 +40,7 @@ export function useMusic(immediate = false) {
     try {
       const selected = await voiceApi.musicPickDirectory();
       if (selected?.directory) {
-        if (immediate) await save({ enabled: true, directory: selected.directory });
-        else changeDirectory(selected.directory);
+        await save({ enabled: true, directory: selected.directory });
       }
     } catch (e) {
       setResult({ ok: false, text: e?.message || "选择音乐目录失败" });
@@ -75,38 +69,4 @@ export function useMusic(immediate = false) {
   };
 
   return { saved, config, warning, picking, saving, loadError, result, loaded, busy, dirty, changeDirectory, pick, save };
-}
-
-export default function VoiceMusicCard() {
-  const { saved, config, warning, saving, loadError, result, loaded, busy, dirty, changeDirectory, pick, save } = useMusic();
-  const summary = loadError
-    ? "读取失败"
-    : !loaded
-      ? "读取中…"
-      : saved.enabled
-        ? (warning ? "目录不可用" : `已开启 · ${saved.directory}`)
-        : "未开启";
-  return (
-    <VoiceGroup id="music" title="本地音乐" label="本地音乐" summary={summary} tone={saved.enabled && !warning ? "ok" : undefined} dirty={dirty}>
-      <p className="m-vc-muted">选好目录并保存就能让小智放歌，清空目录即停用。只扫描你指定的本机目录，歌曲不上传给模型。歌名重复时先询问，不随机猜。</p>
-      {loadError && <Warn tone="error" role="alert">{loadError}</Warn>}
-      {warning && <Warn role="status">{warning}</Warn>}
-      <div className="m-vc-inline-form">
-        <Field
-          id="voice-music-dir"
-          label="音乐目录（本机文件夹的完整路径，保存时才验证并建立索引）"
-          inputClassName="m-mono"
-          value={config.directory}
-          disabled={!loaded || busy}
-          placeholder={musicDirPlaceholder()}
-          autoComplete="off"
-          onChange={changeDirectory}
-        />
-        <Button size="sm" variant="sec" disabled={!loaded || busy} icon={<FolderOpen size={14} />} onClick={pick}>
-          选择…
-        </Button>
-      </div>
-      <SaveBar id="voice-music-save" target="音乐设置" dirty={dirty} busy={busy} saving={saving} result={result} onSave={() => save()} />
-    </VoiceGroup>
-  );
 }

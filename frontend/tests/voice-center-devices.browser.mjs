@@ -1338,8 +1338,8 @@ try {
   const fwPollBeforeHiddenTab = calls.filter((c) => c.command === "voice_firmware_status").length;
   await page.clock.fastForward(5_600);
   await flushUi();
-  assert.equal(calls.filter((c) => c.command === "voice_wakeword_status").length, wakePollBeforeHiddenTab, "切到其他标签后 DevicePushPanel 不再轮询唤醒词状态");
-  assert.equal(calls.filter((c) => c.command === "voice_firmware_status").length, fwPollBeforeHiddenTab, "切到其他标签后 DevicePushPanel 不再轮询固件状态");
+  assert.equal(calls.filter((c) => c.command === "voice_wakeword_status").length, wakePollBeforeHiddenTab, "切到其他标签后 设备子页不再轮询唤醒词状态");
+  assert.equal(calls.filter((c) => c.command === "voice_firmware_status").length, fwPollBeforeHiddenTab, "切到其他标签后 设备子页不再轮询固件状态");
 
   await home();
   for (const width of [820, 375]) {

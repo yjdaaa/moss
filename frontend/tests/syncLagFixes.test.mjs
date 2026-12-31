@@ -866,7 +866,7 @@ test("D-3b: 严格模式切换广播事件，AiPreviewCenter 与 VoiceAgentCard�
   }
 });
 
-test("D-3c: VoiceWakeWordCard 重新显示时立即拉一次；VoiceSpeakerCard 下拉显示设备备注名", async () => {
+test("D-3c: useWakeWord 重新显示时立即拉一次；VoiceSpeakerCard 下拉显示设备备注名", async () => {
   const server = await createViteSsr();
   const prevWindow = globalThis.window;
   const prevDocument = globalThis.document;
@@ -911,14 +911,14 @@ test("D-3c: VoiceWakeWordCard 重新显示时立即拉一次；VoiceSpeakerCard 
 
   const cleanups = [];
   try {
-    const [{ default: VoiceWakeWordCard }, { default: VoiceSpeakerCard }] = await Promise.all([
-      server.ssrLoadModule("/src/features/voice/VoiceWakeWordCard.jsx"),
+    const [{ useWakeWord }, { default: VoiceSpeakerCard }] = await Promise.all([
+      server.ssrLoadModule("/src/features/voice/useWakeWord.js"),
       server.ssrLoadModule("/src/features/voice/VoiceSpeakerCard.jsx"),
     ]);
 
-    // 1. VoiceWakeWordCard 隐藏后重新显示 -> 立即拉一次（不依赖 5 秒定时器）
+    // 1. useWakeWord 隐藏后重新显示 -> 立即拉一次（不依赖 5 秒定时器）
     let surfaceVisible = true;
-    const wakeHost = createHookHost(VoiceWakeWordCard, { getSurfaceVisible: () => surfaceVisible });
+    const wakeHost = createHookHost(() => useWakeWord(), { getSurfaceVisible: () => surfaceVisible });
     cleanups.push(() => wakeHost.unmount());
     wakeHost.render({});
     await tick(30);
