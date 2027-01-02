@@ -366,7 +366,7 @@ html[data-theme="dark"]:not(.is-phone) .m-split-h2 {
 /* 窄电脑窗口（900 ~ 1120px）：左栏收窄到 232px，保持两栏且绝不横向溢出 */
 @media (max-width: 1120px) {
   .m-split {
-    padding: 14px 20px 44px;
+    padding: 14px 20px calc(44px + var(--m-voice-dock-safe-bottom, 0px));
   }
 
   .m-split-in {
@@ -410,7 +410,7 @@ html[data-theme="dark"]:not(.is-phone) .m-split-h2 {
 
 @media (max-width: 899px) {
   .m-split {
-    padding: var(--m-page-pt) var(--m-page-px) var(--m-page-pb);
+    padding: var(--m-page-pt) var(--m-page-px) calc(var(--m-page-pb) + var(--m-voice-dock-safe-bottom, 0px));
   }
 
   .m-split-in {

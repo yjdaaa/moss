@@ -616,7 +616,7 @@ html.is-tablet-portrait .m-pop::before {
 
 @media (max-width: 660px) {
   html.is-tablet-portrait .m-split {
-    padding: 8px 14px 32px;
+    padding: 8px 14px calc(32px + var(--m-voice-dock-safe-bottom, 0px));
   }
 
   html.is-tablet-portrait .m-scrim:not(.m-scrim-capsule) {

@@ -176,16 +176,17 @@ try {
   await browserContext.close();
 
   // ---------- G-01：390px 触屏手机配网第 2 步，小智浮条展开时滚到底仍须露出并点得到主按钮 ----------
-  {
+  for (const [width, height] of [[1440, 900], [1024, 768], [850, 700], [640, 800], [390, 844]]) {
+    const phone = width === 390;
     const ANDROID_UA =
       "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
     state.voice = { mode: "builtin", device_sessions: 1, phase: "idle", level: 0 };
     state.sessions = [{ session_id: "s1", device_id: "aa:bb:cc:11:22:33", state: "idle", active_tool: null }];
     state.jobs = [];
     const mobileCtx = await newContext({
-      viewport: { width: 390, height: 844 },
-      userAgent: ANDROID_UA,
-      isMobile: true,
+      viewport: { width, height },
+      ...(phone ? { userAgent: ANDROID_UA } : {}),
+      isMobile: phone,
       hasTouch: true,
     });
     await mobileCtx.exposeFunction("__fakeUsbInvoke", async (command, args) => {
@@ -276,11 +277,11 @@ try {
     assert.ok(btnBox && dockBox, "按钮与小智浮条均须可见");
     assert.ok(
       btnBox.y + btnBox.height <= dockBox.y + 1,
-      `滚到底时“下一步”底部 (${Math.round(btnBox.y + btnBox.height)}) 必须位于小智浮条顶部 (${Math.round(dockBox.y)}) 之上`,
+      `${width}×${height} 滚到底时“下一步”底部 (${Math.round(btnBox.y + btnBox.height)}) 必须位于小智浮条顶部 (${Math.round(dockBox.y)}) 之上`,
     );
     await mobilePage.locator("#xiaozhi-usb-next-write").click({ timeout: 5_000 });
     await mobilePage.locator("#xiaozhi-wifi-pass").waitFor({ state: "visible", timeout: 10_000 });
-    assert.deepEqual(mobileErrors, [], "390px 配网第 2 步避让验证期无异常");
+    assert.deepEqual(mobileErrors, [], `${width}×${height} 配网第 2 步避让验证期无异常`);
     await mobileCtx.close();
   }
 
