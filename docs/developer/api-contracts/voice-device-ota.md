@@ -13,7 +13,7 @@
   - **返回与错误**：成功返回 `200 OK` 纯文本 `"MOSS 内置语音服务：OTA 接口运行中"`；超出端口 64 并发上限时返回 `503`；无单独请求超时。
 - **`POST /xiaozhi/ota`**（与 `POST /xiaozhi/ota/` 同路由处理器）：
   - **用途**：小智设备开机报到与登记，按设备授权及 `Client-Id` 绑定状态返回 WebSocket 连接地址与签名 token、服务器时间与时区偏移，以及可选的常连 MQTT 配置和用户逐台确认过的固件推送地址。
-  - **调用方与鉴权**：面向同局域网或回环的小智设备免 Bearer 鉴权开放（固件开机时尚无 token），无窗口或 `Origin` 限制；服务端按 `Device-Id` + `Client-Id` 核对本地 `voice_devices` 表，仅当状态为 `allowed` **且** `Client-Id` 与绑定记录一致（`bound == true`）时才签发非空 `websocket.token`、记录绑定 OTA、下发 `mqtt` 与 `firmware`，未允许（`pending`）、已撤销（`revoked`）或同 `Device-Id` 但 `Client-Id` 不符的来访均返回空串 `token: ""` 且不写快照、不关闭宽限期、不下发 `mqtt` 与 `firmware`。
+  - **调用方与鉴权**：面向同局域网或回环的小智设备免 Bearer 鉴权开放（固件开机时尚无 token），携带任意 `Origin` 请求头均在登记前返回 403 JSON `origin_not_allowed`，WebSocket 握手也在占用名额前执行相同检查；服务端按 `Device-Id` + `Client-Id` 核对本地 `voice_devices` 表，仅当状态为 `allowed` **且** `Client-Id` 与绑定记录一致（`bound == true`）时才签发非空 `websocket.token`、记录绑定 OTA、下发 `mqtt` 与 `firmware`，未允许（`pending`）、已撤销（`revoked`）或同 `Device-Id` 但 `Client-Id` 不符的来访均返回空串 `token: ""` 且不写快照、不关闭宽限期、不下发 `mqtt` 与 `firmware`。
   - **登记上限**：最多保留 64 台待允许设备，新增时超限淘汰最久未出现的待允许设备。开启自动允许后，新设备先登记再转为已允许，已允许设备总数不受此上限约束，但登记时仍可能淘汰旧的待允许记录。
   - **免令牌直连**：每次允许后，首次已绑定的开机 OTA 签发 token 即关闭 7 天宽限期。正文为空或超过 8 KiB 时照常签发并更新 `info_at`，保留原 `info_json`（无旧值则仍为空）。`info_at` 记录上报时间，不能用来判断所存正文的新旧。
   - **参数**：

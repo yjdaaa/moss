@@ -3,7 +3,10 @@
 use super::*;
 
 pub fn router(shared: Arc<Shared>) -> Router {
-    Router::new().fallback(upgrade).with_state(shared)
+    Router::new()
+        .fallback(upgrade)
+        .layer(axum::middleware::from_fn(crate::ota::reject_origin))
+        .with_state(shared)
 }
 
 struct Identity {

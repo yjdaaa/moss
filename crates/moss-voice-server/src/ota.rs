@@ -8,7 +8,7 @@ use axum::Router;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::post;
 use moss_xiaozhi_proto::{FirmwareOffer, OtaInfo, OtaReply};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
@@ -16,10 +16,30 @@ use std::sync::Arc;
 use crate::{DeviceStatus, DeviceVisit, Shared, unix_now};
 
 pub fn router(shared: Arc<Shared>) -> Router {
+    let ota = post(ota_post)
+        .layer(axum::middleware::from_fn(reject_origin))
+        .get(ota_get);
     Router::new()
-        .route("/xiaozhi/ota/", get(ota_get).post(ota_post))
-        .route("/xiaozhi/ota", get(ota_get).post(ota_post))
+        .route("/xiaozhi/ota/", ota.clone())
+        .route("/xiaozhi/ota", ota)
         .with_state(shared)
+}
+
+pub(crate) async fn reject_origin(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if request.headers().contains_key(axum::http::header::ORIGIN) {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "error": "origin_not_allowed",
+                "message": "设备接入拒绝浏览器跨源访问"
+            })),
+        )
+            .into_response();
+    }
+    next.run(request).await
 }
 
 async fn ota_get() -> &'static str {
