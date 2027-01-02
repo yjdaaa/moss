@@ -457,7 +457,7 @@ function VoiceDeviceAllowModalDialog({
   };
 
   const handleAllow = async () => {
-    if (!queue.current || busy || allowFeedback) return;
+    if (!queue.current || queue.current.identity_conflict || busy || allowFeedback) return;
     const targetDevice = queue.current;
     const targetId = targetDevice.device_id;
     const nextId = nextPendingDeviceIdAfterAction(pendingList, targetId);
@@ -591,7 +591,7 @@ function VoiceDeviceAllowModalDialog({
             className="m-btn m-btn-pri"
             id="voice-device-allow-confirm"
             onClick={handleAllow}
-            disabled={busy || Boolean(allowFeedback)}
+            disabled={busy || Boolean(allowFeedback) || Boolean(activeDevice.identity_conflict)}
             aria-busy={busyAction === "allow" || undefined}
           >
             {allowFeedback ? (
@@ -680,7 +680,7 @@ function VoiceDeviceAllowModalDialog({
             id="voice-device-allow-verify-tip"
           >
             <AlertTriangle size={15} aria-hidden="true" />
-            <span>{ANTI_SPOOF_PROMPT_TEXT}</span>
+            <span>{builtinDeviceView(activeDevice).conflictHint || ANTI_SPOOF_PROMPT_TEXT}</span>
           </div>
         )}
 

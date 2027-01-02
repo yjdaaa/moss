@@ -22,7 +22,7 @@ export function DevicesPage({ go }) {
     const phase = builtinDeviceLivePhaseView(session);
     const last = device.last_seen ? new Date(device.last_seen * 1000).toLocaleString() : "";
     return <Row key={device.device_id} title={view.title} chevron
-      subtitle={[device.firmware_version && "固件 " + device.firmware_version, bench?.text, !session && last && "上次连接 " + last].filter(Boolean).join(" · ")}
+      subtitle={view.conflictHint || [device.firmware_version && "固件 " + device.firmware_version, bench?.text, !session && last && "上次连接 " + last].filter(Boolean).join(" · ")}
       value={session ? phase?.text || "在线" : view.status === "allowed" ? "离线" : view.text}
       onClick={() => go("hw/one", device.device_id)} />;
   };
@@ -153,7 +153,7 @@ export function DevicePage({ deviceId: id, go }) {
     </Group>
     <Group>
       {view.canAllow && <Row className="m-voice-action-row" leading={<Check size={16} className="m-voice-action-ic" aria-hidden="true" />}
-        title={device.status === "revoked" ? "重新允许" : "允许接入"} disabled={busy} onClick={() => state.allow(device)} />}
+        title={device.status === "revoked" ? "重新允许" : "允许接入"} subtitle={view.conflictHint} disabled={busy || Boolean(view.conflictHint)} onClick={() => state.allow(device)} />}
       {view.canRevoke && <Row title="撤销允许" danger disabled={busy} onClick={() => state.revoke(device)} />}
       {view.canRemove && <Row title="移除设备" danger disabled={busy} onClick={() => state.remove(device)} />}
     </Group>

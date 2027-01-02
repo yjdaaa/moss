@@ -175,7 +175,14 @@ impl crate::ApiService {
             });
         }
         db.set_voice_device_status(device, status, now)
-            .map_err(|_| "保存设备授权失败".into())
+            .map_err(|error| match error {
+                laser_runtime::SchemaError::InvalidRecord(code)
+                    if code == laser_runtime::RuntimeDb::VOICE_DEVICE_IDENTITY_CONFLICT =>
+                {
+                    code
+                }
+                _ => "保存设备授权失败".into(),
+            })
     }
 }
 

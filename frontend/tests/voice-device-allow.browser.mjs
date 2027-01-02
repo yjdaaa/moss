@@ -270,6 +270,15 @@ try {
     "关闭弹窗后焦点须还原到打开前的触发按钮",
   );
 
+  await page.reload();
+  await page.evaluate(() => {
+    window.__TEST_STATUS__.devices.forEach((device) => { device.identity_conflict = true; });
+  });
+  await trigger.click();
+  await page.locator("#voice-device-allow-modal").waitFor();
+  assert.match(await page.locator("#voice-device-allow-verify-tip").textContent(), /同一编号有两台设备在争用，请移除后重连，或用 USB 配网绑定/);
+  assert.equal(await page.locator("#voice-device-allow-confirm").isDisabled(), true);
+
   assert.deepEqual(errors, []);
   console.log("PASS voice-device-allow browser UI: anti-spoof, queue isolation, focus guard, 360px wrap, 1.5s status");
 } finally {

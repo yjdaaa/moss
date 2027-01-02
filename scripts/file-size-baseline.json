@@ -226,7 +226,7 @@
     },
     "crates/laser-runtime/src/db/voice.rs": {
       "kind": "prod",
-      "max_lines": 913
+      "max_lines": 810
     },
     "crates/laser-runtime/src/process_trace.rs": {
       "kind": "prod",

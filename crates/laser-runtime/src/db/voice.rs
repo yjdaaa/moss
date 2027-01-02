@@ -102,6 +102,7 @@ fn like_pattern(text: &str) -> String {
     out
 }
 
+mod registration;
 mod snapshot;
 
 /// `RuntimeDb::delete_voice_device` 的执行结果（n134）。
@@ -112,7 +113,7 @@ pub enum DeleteVoiceDeviceOutcome {
     Revoked,
 }
 
-const VOICE_DEVICE_COLUMNS: &str = "device_id, client_id, status, name, model, firmware_version, last_ip, first_seen, last_seen, decided_at, info_json, info_at, hello_json, hello_at, status_json, status_at, listen_json, listen_at, status_revision";
+const VOICE_DEVICE_COLUMNS: &str = "device_id, client_id, status, name, model, firmware_version, last_ip, first_seen, last_seen, decided_at, info_json, info_at, hello_json, hello_at, status_json, status_at, listen_json, listen_at, status_revision, identity_conflict";
 
 fn voice_device_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VoiceDeviceRecord> {
     Ok(VoiceDeviceRecord {
@@ -135,6 +136,7 @@ fn voice_device_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VoiceDevic
         listen_json: row.get(16)?,
         listen_at: row.get(17)?,
         status_revision: row.get(18)?,
+        identity_conflict: row.get(19)?,
     })
 }
 
@@ -629,81 +631,6 @@ impl RuntimeDb {
             .map_err(Into::into)
     }
 
-    /// 记录一次设备来访（OTA 或 WebSocket）。新设备登记为待允许（未认证待允许最多 64 条，超限淘汰最旧）；
-    /// **`client_id` 与已登记的不同**时原样返回已有记录、不做任何修改：不替换绑定、不把已允许设备降级
-    /// （防止伪造 MAC 把在线合法设备踢下线），由 OTA 按 `bound` 拒绝签发 token / MQTT。
-    pub fn voice_device_seen(
-        &self,
-        device_id: &str,
-        client_id: &str,
-        model: &str,
-        firmware_version: &str,
-        last_ip: &str,
-        now: f64,
-    ) -> Result<VoiceDeviceRecord, SchemaError> {
-        let tx = self.connection.unchecked_transaction()?;
-        let existing = tx
-            .query_row(
-                &format!("SELECT {VOICE_DEVICE_COLUMNS} FROM voice_devices WHERE device_id=?1"),
-                [device_id],
-                voice_device_from_row,
-            )
-            .optional()?;
-        match existing {
-            None => {
-                // 未认证局域网设备最多保留 64 条 pending 记录，超限淘汰最旧 pending，防止无限膨胀拖慢主库锁。
-                const MAX_PENDING_VOICE_DEVICES: i64 = 64;
-                tx.execute(
-                    "DELETE FROM voice_devices
-                     WHERE status = ?1
-                       AND device_id NOT IN (
-                           SELECT device_id FROM voice_devices
-                           WHERE status = ?1
-                           ORDER BY last_seen DESC, rowid DESC
-                           LIMIT ?2
-                       )",
-                    params![VOICE_DEVICE_PENDING, MAX_PENDING_VOICE_DEVICES - 1],
-                )?;
-                tx.execute(
-                    "INSERT INTO voice_devices(device_id, client_id, status, model, firmware_version, last_ip, first_seen, last_seen, status_revision)
-                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 1)",
-                    params![device_id, client_id, VOICE_DEVICE_PENDING, model, firmware_version, last_ip, now],
-                )?;
-            }
-            // 同名 Device-Id 的未认证来访不能替换已绑定的 Client-Id，
-            // 更不能把已允许设备降级并撤销其正在执行的合法会话。
-            Some(record) if record.client_id != client_id => {
-                tx.commit()?;
-                return Ok(record);
-            }
-            Some(record) => {
-                let keep =
-                    |new: &str, old: String| if new.is_empty() { old } else { new.to_owned() };
-                tx.execute(
-                    "UPDATE voice_devices SET client_id=?2, status=?3, model=?4, firmware_version=?5, last_ip=?6, last_seen=?7
-                     WHERE device_id=?1",
-                    params![
-                        device_id,
-                        client_id,
-                        record.status,
-                        keep(model, record.model),
-                        keep(firmware_version, record.firmware_version),
-                        keep(last_ip, record.last_ip),
-                        now
-                    ],
-                )?;
-            }
-        }
-        tx.execute("UPDATE approvals SET status='expired', updated_at=?2 WHERE source='voice' AND session_id=?1 AND status IN ('pending','approved') AND EXISTS (SELECT 1 FROM voice_devices WHERE device_id=?1 AND status<>'allowed')", params![device_id, now])?;
-        let record = tx.query_row(
-            &format!("SELECT {VOICE_DEVICE_COLUMNS} FROM voice_devices WHERE device_id=?1"),
-            [device_id],
-            voice_device_from_row,
-        )?;
-        tx.commit()?;
-        Ok(record)
-    }
-
     /// 物理 USB 配网后按芯片 MAC 重绑 `client_id` 并设为已允许，同时保留原本已知的板型（仅在空 `model` 时填芯片名）。
     /// 若设备在库中已为 `revoked`，且未勾 `unrevoke` 或库中 `status_revision` 与起始绑定修订 `expected_revision` 不一致，
     /// 事务内拒绝覆盖最新撤销状态，作废残留审批并返回 `Ok(None)`。
@@ -776,7 +703,7 @@ impl RuntimeDb {
                     record.status_revision
                 };
                 tx.execute(
-                    "UPDATE voice_devices SET client_id=?2, status=?3, model=?4, last_seen=?5, decided_at=?6, status_revision=?7
+                    "UPDATE voice_devices SET client_id=?2, status=?3, model=?4, last_seen=?5, decided_at=?6, status_revision=?7, identity_conflict=0
                      WHERE device_id=?1",
                     params![
                         device_id,
@@ -824,36 +751,6 @@ impl RuntimeDb {
         ))?;
         let rows = statement.query_map([], voice_device_from_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
-    }
-
-    /// 桌面端允许或撤销设备；返回是否找到该设备。
-    pub fn set_voice_device_status(
-        &self,
-        device_id: &str,
-        status: &str,
-        now: f64,
-    ) -> Result<bool, SchemaError> {
-        if ![
-            VOICE_DEVICE_PENDING,
-            VOICE_DEVICE_ALLOWED,
-            VOICE_DEVICE_REVOKED,
-        ]
-        .contains(&status)
-        {
-            return Err(SchemaError::InvalidRecord(format!(
-                "未知的设备状态: {status}"
-            )));
-        }
-        let tx = self.connection.unchecked_transaction()?;
-        let found = tx.execute(
-            "UPDATE voice_devices SET status=?2, decided_at=?3, status_revision=status_revision+1 WHERE device_id=?1",
-            params![device_id, status, now],
-        )? > 0;
-        if found && status != VOICE_DEVICE_ALLOWED {
-            tx.execute("UPDATE approvals SET status='expired', updated_at=?2 WHERE source='voice' AND session_id=?1 AND status IN ('pending','approved')", params![device_id, now])?;
-        }
-        tx.commit()?;
-        Ok(found)
     }
 
     /// 修改设备显示名（最长 32 字）。

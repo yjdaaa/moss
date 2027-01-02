@@ -253,6 +253,7 @@ Python 版把内置 `DEFAULT_MATERIAL_PARAMS`（椴木 3mm、亚克力 3mm、皮
 | --- | --- | --- |
 | device_id | TEXT PK | 设备 MAC（固件请求头 `Device-Id`） |
 | client_id | TEXT | 设备 UUID（`Client-Id`）。与已登记值不同的来访不改记录：不替换已绑定的 `Client-Id`，也不把已允许设备降级（2026-11-20 起，防止伪造 MAC 把在线的合法设备踢下线）；OTA 只在已允许且 `Client-Id` 与绑定一致（`bound`）时签发 token 与 MQTT 配置 |
+| identity_conflict | INTEGER NOT NULL DEFAULT 0 | v31 按列存在性迁移，旧记录为 0。待允许时遇到不同的非空 Client-Id 置 1，拒绝普通允许，仅移除或 USB 成功绑定解除。 |
 | status | TEXT | `pending` 待允许 / `allowed` 已允许 / `revoked` 已撤销 |
 | name | TEXT | 用户起的名字（最长 32 字），默认空 |
 | model / firmware_version | TEXT | OTA 上报的型号（`board.type`）与固件版本；空值不覆盖已有记录 |

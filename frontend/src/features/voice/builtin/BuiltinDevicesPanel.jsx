@@ -133,6 +133,7 @@ export function BuiltinDevicesPanel({ builtin }) {
             )}
           </div>
 
+          {view.conflictHint && <p role="alert">{view.conflictHint}</p>}
           <div className="m-vb-row">
             {benchBadge && (
               <Button
@@ -146,7 +147,7 @@ export function BuiltinDevicesPanel({ builtin }) {
               </Button>
             )}
             {view.canAllow && (
-              <Button variant="pri" size="sm" disabled={Boolean(busy)} icon={<ShieldCheck size={14} />} onClick={() => allow(device)}>
+              <Button variant="pri" size="sm" disabled={Boolean(busy) || Boolean(view.conflictHint)} icon={<ShieldCheck size={14} />} onClick={() => allow(device)}>
                 {allowLabel}
               </Button>
             )}

@@ -287,6 +287,7 @@ export function builtinDeviceView(device) {
     ...base,
     status,
     title: (device?.name || "").trim() || device?.device_id || "未知设备",
+    conflictHint: device?.identity_conflict ? "同一编号有两台设备在争用，请移除后重连，或用 USB 配网绑定" : "",
     canAllow: status !== "allowed",
     canRevoke: status !== "revoked",
     canRemove: status === "allowed" || status === "pending",

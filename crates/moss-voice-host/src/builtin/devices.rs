@@ -630,7 +630,17 @@ impl BuiltinVoice {
                         .set_voice_device_status(device_id, status, now())
                 })
             })
-            .map_err(internal)?;
+            .map_err(|error| {
+                if error == laser_runtime::RuntimeDb::VOICE_DEVICE_IDENTITY_CONFLICT {
+                    CenterError::new(
+                        laser_runtime::RuntimeDb::VOICE_DEVICE_IDENTITY_CONFLICT,
+                        409,
+                        "同一编号有两台设备在争用，请移除后重连，或用 USB 配网绑定",
+                    )
+                } else {
+                    internal(error)
+                }
+            })?;
         self.context.device_changed(device_id);
         if status != laser_runtime::VOICE_DEVICE_ALLOWED
             && let Ok(guard) = self.server.lock()

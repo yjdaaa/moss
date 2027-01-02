@@ -4,6 +4,7 @@
 
 ## 9. 设备里的小智页面 `/device/voice`
 
+- 同一设备编号出现身份冲突时，列表、详情和接入弹窗显示移除重连或 USB 配网提示，禁用允许按钮。
 - 页面 `pages/VoicePage.jsx`；纯逻辑在 `voiceState.js`（2026-11-15 起只做汇总导出，实现按领域拆在 `voiceState/*.js`，导出名不变；单元测试 `tests/voiceState.test.mjs`）；命令封装在 `voiceApi.js`；
   - 整页浏览器测试分为 `tests/voice-center.browser.mjs`（链路、模型、方案）与 `tests/voice-center-devices.browser.mjs`（权限、诊断、设备与布局）。两组各自使用独立上下文（Vite 回环 + 有状态假 Tauri 桥：切换运行方式确认、顶栏各状态各标签单行、分组只提交本组字段、未保存标记跨标签保留、先测试后保存、窄屏无横向溢出；`--baseline` 重新生成 `tests/visual-baseline/voice-*.png`）。
 - **仅桌面端开放**。有 Tauri `invoke`、有效桌面会话且不处于手机远程模式时，从「设备 → 小智」进入。旧地址 `/voice` 转到 `/device/voice`，不支持的客户端回到首页。
