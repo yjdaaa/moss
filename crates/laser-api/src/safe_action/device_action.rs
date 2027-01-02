@@ -536,11 +536,14 @@ impl Drop for SafeActionJobCleanup {
                 && (self.cancel.is_cancelled()
                     || self.dispatched.load(std::sync::atomic::Ordering::Acquire))
             {
-                // 底层连接先于任务句柄放开：急停等任务句柄放开后就会重开串口
+                // 底层连接先于任务句柄放开：急停等任务句柄放开后就会重开串口。库在句柄放开后再写。
                 drop(recyclable);
                 let run = new_run(self.db.as_ref(), &job, &spec, false);
                 let entry = UncertainJob::for_run(&job, Some(spec), false, false, run);
-                handoff(&self.active_jobs, &self.uncertain_jobs, &self.alerts, entry);
+                let write =
+                    stage_handoff(&self.active_jobs, &self.uncertain_jobs, &self.alerts, entry);
+                drop(job);
+                write.sync();
                 return;
             }
             let mut jobs = self

@@ -44,12 +44,13 @@ impl<'a> Scope<'a> {
         scopes
     }
     fn pairs(&self, a: &ManualAirOffAlert) -> bool {
-        self.id == a.job_id
-            && self.air.iter().any(|(_, item)| std::ptr::eq(*item, a))
-            && self.job.is_none_or(|j| match (&j.run, &a.run) {
-                (Some(x), Some(y)) => std::sync::Arc::ptr_eq(x, y),
-                _ => true,
-            })
+        if self.id != a.job_id {
+            return false;
+        }
+        let same_machine = self
+            .job
+            .is_some_and(|j| laser_device::targets_match_canonical(&j.target, &a.target));
+        same_machine || self.air.iter().any(|(_, item)| std::ptr::eq(*item, a))
     }
     fn recovered(&self) -> bool {
         self.job

@@ -258,9 +258,21 @@ fn unsaved_start_never_reaches_the_device() {
                     0,
                     "{label}：没存下就一行都不能写出"
                 );
-                assert!(
+                let unlock_sent = rig
+                    .written
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|line| line.trim().eq_ignore_ascii_case("$X"));
+                assert_eq!(
                     rig.service.uncertain_jobs.lock().unwrap().is_empty(),
-                    "{label}：没启动过，不该留下待确认停机"
+                    !unlock_sent,
+                    "{label}：{}",
+                    if unlock_sent {
+                        "已经写出 $X，失败也要留下待确认停机"
+                    } else {
+                        "没写出动作字节，不该留下待确认停机"
+                    }
                 );
                 assert_eq!(
                     store.inner.get(entry.kind(), "rec-1").unwrap(),

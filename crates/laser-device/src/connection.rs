@@ -1559,7 +1559,7 @@ impl<T: DeviceTransport> DeviceConnection<T> {
             return Err("控制器正在执行 SD 脱机作业，固件会静默丢弃顺序指令；只允许急停/暂停/继续等实时命令".into());
         }
         validate_gcode_line(line)?;
-        self.transport.write_line(line)
+        self.transport.write_line(job::note_unlock(self, line))
     }
 
     /// 发送一行并等待 `ok`/`error`。失联判定保持 500ms：若 500ms 内既无 ack 也无任何响应，

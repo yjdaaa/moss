@@ -10,6 +10,8 @@ pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
 
 #[derive(Clone, Debug)]
 pub struct UnresolvedStop {
+    /// 读出来的行才有。坏编号靠它删除，不能按合成的 `run_id` 再插一行。
+    pub rowid: Option<i64>,
     pub run_id: String,
     pub job_id: String,
     pub mode: String,
@@ -43,10 +45,23 @@ impl RuntimeDb {
     }
 
     /// 获得写连接后再取两位最新值，迟到 EOF 可以重建仅气泵行。
+    /// 从库里读出的行按 `rowid` 改、按 `rowid` 删，避免坏编号被当成新行插回去。
     pub fn sync_stop(&self, r: &UnresolvedStop, stop: bool, air: bool) -> Result<(), SchemaError> {
         if !stop && !air {
-            self.connection
-                .execute("DELETE FROM unresolved_stops WHERE run_id=?1", [&r.run_id])?;
+            if let Some(rowid) = r.rowid {
+                self.connection
+                    .execute("DELETE FROM unresolved_stops WHERE rowid=?1", [rowid])?;
+            } else {
+                self.connection
+                    .execute("DELETE FROM unresolved_stops WHERE run_id=?1", [&r.run_id])?;
+            }
+            return Ok(());
+        }
+        if let Some(rowid) = r.rowid {
+            self.connection.execute(
+                "UPDATE unresolved_stops SET stop_pending=?1, air_pending=?2 WHERE rowid=?3",
+                params![stop, air, rowid],
+            )?;
             return Ok(());
         }
         self.write_stop(r,stop,air,"ON CONFLICT(run_id) DO UPDATE SET stop_pending=excluded.stop_pending,air_pending=excluded.air_pending")
@@ -64,28 +79,60 @@ impl RuntimeDb {
     }
 
     pub fn unresolved_stops(&self) -> Result<Vec<UnresolvedStop>, SchemaError> {
-        let mut stmt=self.connection.prepare("SELECT run_id,job_id,mode,target,connection,stop_pending,air_pending,started_at FROM unresolved_stops ORDER BY started_at,run_id")?;
-        let rows = stmt.query_map([], |r| {
-            let run_id: String = r.get(0)?;
-            let id: String = r.get(1).unwrap_or_default();
-            let air = !matches!(r.get::<_, i64>(6), Ok(0));
-            Ok(UnresolvedStop {
-                job_id: if id.trim().is_empty() {
-                    format!("unknown-{run_id}")
-                } else {
-                    id.trim().into()
-                },
-                run_id,
-                mode: r.get(2).unwrap_or_default(),
-                target: r.get(3).unwrap_or_default(),
-                connection: r.get(4).unwrap_or_default(),
-                stop_pending: !matches!(r.get::<_, i64>(5), Ok(0)) || !air,
-                air_pending: air,
-                started_at: r.get(7).unwrap_or_default(),
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        match read_unresolved_stops(&self.connection) {
+            Ok(rows) => Ok(rows),
+            Err(error) => {
+                crate::app_log::error("laser", format!("读取未确认停机记录失败：{error:?}"));
+                Err(error)
+            }
+        }
     }
+}
+
+fn read_unresolved_stops(
+    connection: &rusqlite::Connection,
+) -> Result<Vec<UnresolvedStop>, SchemaError> {
+    let mut stmt = connection.prepare(
+        "SELECT rowid, run_id, job_id, mode, target, connection, stop_pending, air_pending, started_at \
+         FROM unresolved_stops ORDER BY started_at, rowid",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut out = Vec::new();
+    loop {
+        let row = match rows.next() {
+            Ok(Some(row)) => row,
+            Ok(None) => break,
+            Err(error) => {
+                crate::app_log::error("laser", format!("读取未确认停机记录失败：{error}"));
+                break;
+            }
+        };
+        let Ok(rowid) = row.get::<_, i64>(0) else {
+            crate::app_log::error("laser", "读取未确认停机记录失败：这一行没有 rowid");
+            continue;
+        };
+        let run_id = row
+            .get::<_, String>(1)
+            .unwrap_or_else(|_| format!("row-{rowid}"));
+        let id: String = row.get(2).unwrap_or_default();
+        let air = !matches!(row.get::<_, i64>(7), Ok(0));
+        out.push(UnresolvedStop {
+            rowid: Some(rowid),
+            run_id: run_id.clone(),
+            job_id: if id.trim().is_empty() {
+                format!("unknown-{run_id}")
+            } else {
+                id.trim().into()
+            },
+            mode: row.get(3).unwrap_or_default(),
+            target: row.get(4).unwrap_or_default(),
+            connection: row.get(5).unwrap_or_default(),
+            stop_pending: !matches!(row.get::<_, i64>(6), Ok(0)) || !air,
+            air_pending: air,
+            started_at: row.get(8).unwrap_or_default(),
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -199,6 +246,7 @@ mod tests {
         let mut times = Vec::new();
         for n in 0..51 {
             let row = UnresolvedStop {
+                rowid: None,
                 run_id: n.to_string(),
                 job_id: "wf".into(),
                 target: "test".into(),
@@ -218,5 +266,37 @@ mod tests {
         times.sort();
         println!("FULL n=51 median={:?} max={:?}", times[25], times[50]);
         assert_eq!(db.unresolved_stops().unwrap().len(), 51);
+    }
+
+    #[test]
+    fn bad_run_id_row_is_kept_and_deleted_by_rowid() {
+        let db = RuntimeDb::open_memory().unwrap();
+        db.connection
+            .execute_batch(
+                "INSERT INTO unresolved_stops(run_id,job_id,mode,target,connection,stop_pending,air_pending,started_at)
+                 VALUES ('good','job-good','network','192.0.2.1:23','192.0.2.1:23',1,0,1),
+                        (x'FF','job-bad','network','192.0.2.2:23','192.0.2.2:23',1,0,2);",
+            )
+            .unwrap();
+        let rows = db.unresolved_stops().unwrap();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let bad = rows.iter().find(|r| r.job_id == "job-bad").unwrap();
+        db.sync_stop(bad, false, false).unwrap();
+        let left = db.unresolved_stops().unwrap();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0].job_id, "job-good");
+        let blobs: i64 = db
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM unresolved_stops WHERE typeof(run_id)='blob'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(blobs, 0);
+        db.connection
+            .execute_batch("DROP TABLE unresolved_stops")
+            .unwrap();
+        assert!(db.unresolved_stops().is_err());
     }
 }

@@ -243,7 +243,7 @@ impl ApiService {
                     false,
                     preflight_cleanup.run.clone(),
                 );
-                handoff(
+                let write = stage_handoff(
                     &self.active_jobs,
                     &self.uncertain_jobs,
                     &self.manual_air_off_alerts,
@@ -251,6 +251,8 @@ impl ApiService {
                 );
                 drop(job);
                 drop(transport);
+                drop(recyclable_raw);
+                write.sync();
                 match result {
                     Err(e) => {
                         let fallback_note = match fallback_res {

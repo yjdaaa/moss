@@ -53,17 +53,28 @@ impl ApiService {
         .is_err()
     }
 
-    /// 记下这次急停针对哪台设备：显式目标与任务所在设备各记一次；两者都没有才算没说明目标，
-    /// 作废所有设备还没启动的请求——只带任务编号的急停不得牵连另一台机器。
+    /// 记下这次急停针对哪台设备。指明了机器就只记那一台；没指明就记这个编号涉及的每一台。
+    /// 一台都没找到才作废所有设备还没启动的请求。
     fn record_estop(&self, explicit_target: Option<&str>, job_id: Option<&str>) {
-        let job = job_id.and_then(|id| self.estop_job_device(id));
-        for target in explicit_target
-            .into_iter()
-            .chain(job.iter().flatten().map(String::as_str))
-        {
-            crate::jobs::bump_target_estop_epoch(&self.target_estop_epochs, target);
+        let mut keys = Vec::new();
+        if let Some(target) = explicit_target {
+            keys.push(laser_device::canonicalize_target_key(target));
         }
-        if explicit_target.is_none() && job.is_none() {
+        let mut matched = false;
+        if let Some(id) = job_id {
+            let (targets, hit) = self.estop_job_targets(id, explicit_target);
+            matched = hit;
+            for target in targets {
+                let key = laser_device::canonicalize_target_key(&target);
+                if !keys.iter().any(|existing| existing == &key) {
+                    keys.push(key);
+                }
+            }
+        }
+        for key in &keys {
+            crate::jobs::bump_target_estop_epoch(&self.target_estop_epochs, key);
+        }
+        if explicit_target.is_none() && keys.is_empty() && !matched {
             crate::jobs::bump_untargeted_estop_epoch(&self.target_estop_epochs);
         }
     }
@@ -73,52 +84,83 @@ impl ApiService {
             .and_then(|state| state.spec)
     }
 
-    /// 按编号找任务所在的设备；`Some(None)` 是启动中、还没绑定设备的任务，取消它的启动令牌即可。
-    /// 任务只会按“启动预约 → 运行中 → 待确认停止”往后走，按这个顺序逐张表查不会漏；每张表只短暂持锁。
-    fn estop_job_device(&self, id: &str) -> Option<Option<String>> {
+    /// 按编号找这个任务涉及的机器，并取消还在启动的那一侧。
+    /// 指明了机器就只动那一台；没指明就动全部。还没绑定设备的启动，只有没指明机器时才取消。
+    fn estop_job_targets(&self, id: &str, explicit: Option<&str>) -> (Vec<String>, bool) {
+        let hits = |target: Option<&str>| match explicit {
+            Some(want) => target.is_some_and(|t| laser_device::targets_match_canonical(t, want)),
+            None => true,
+        };
+        let mut targets = Vec::new();
+        let mut matched = false;
         {
             let launching = self
                 .launching_workflows
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let mut matched_launching = false;
             for rec in launching.launches.values() {
-                if rec.record_id.as_deref() == Some(id)
-                    && matches!(
+                if rec.record_id.as_deref() != Some(id)
+                    || !matches!(
                         rec.phase,
                         crate::jobs::LaunchPhase::Materializing
                             | crate::jobs::LaunchPhase::Connecting
                     )
                 {
+                    continue;
+                }
+                let bound = rec.target.as_deref().filter(|t| !t.trim().is_empty());
+                let cancel = match explicit {
+                    Some(_) => hits(bound),
+                    None => true,
+                };
+                if cancel {
                     rec.cancel.cancel();
-                    matched_launching = true;
+                    matched = true;
+                    if let Some(target) = bound {
+                        targets.push(target.to_owned());
+                    }
                 }
             }
             if let Some(token) = launching.active.get(id) {
-                token.cancel();
-                return Some(launching.active_targets.get(id).cloned());
-            }
-            if matched_launching {
-                return Some(None);
+                let bound = launching
+                    .active_targets
+                    .get(id)
+                    .filter(|t| !t.trim().is_empty());
+                let cancel = match explicit {
+                    Some(_) => hits(bound.map(String::as_str)),
+                    None => true,
+                };
+                if cancel {
+                    token.cancel();
+                    matched = true;
+                    if let Some(target) = bound {
+                        targets.push(target.clone());
+                    }
+                }
             }
         }
         let running = self
             .active_jobs
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .values()
-            .find(|job| job.workflow_id == id)
-            .map(|job| job.target.clone());
-        running
-            .or_else(|| {
-                self.uncertain_jobs
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .values()
-                    .find(|job| job.workflow_id == id)
-                    .map(|job| job.target.clone())
-            })
-            .map(Some)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for job in running.values().filter(|job| job.workflow_id == id) {
+            if hits(Some(&job.target)) {
+                matched = true;
+                targets.push(job.target.clone());
+            }
+        }
+        drop(running);
+        let pending = self
+            .uncertain_jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for job in pending.values().filter(|job| job.workflow_id == id) {
+            if hits(Some(&job.target)) {
+                matched = true;
+                targets.push(job.target.clone());
+            }
+        }
+        (targets, matched)
     }
 
     /// 处理安全动作请求：优先复用当前正在运行的任务信道（边刻边调/急停），
@@ -502,26 +544,40 @@ impl ApiService {
                 let matches = |wf: &str, target: &str| {
                     wf == id && explicit_spec.is_none_or(|s| s.matches_target(target))
                 };
-                let mut pending = uncertain
+                let active: Vec<_> = jobs
                     .values()
-                    .filter(|j| matches(&j.workflow_id, &j.target));
-                let first = pending.next();
-                let active = jobs
+                    .filter(|j| matches(&j.workflow_id, &j.target))
+                    .cloned()
+                    .collect();
+                let pending: Vec<_> = uncertain
                     .values()
-                    .find(|j| matches(&j.workflow_id, &j.target))
-                    .cloned();
-                if explicit_spec.is_none()
-                    && first.is_some()
-                    && (active.is_some() || pending.next().is_some())
+                    .filter(|j| matches(&j.workflow_id, &j.target))
+                    .cloned()
+                    .collect();
+                let mut machines = std::collections::BTreeSet::new();
+                for job in active
+                    .iter()
+                    .map(|j| j.target.as_str())
+                    .chain(pending.iter().map(|j| j.target.as_str()))
                 {
+                    machines.insert(laser_device::canonicalize_target_key(job));
+                }
+                if explicit_spec.is_none() && machines.len() > 1 {
                     return Err(laser_contracts::ToolCallResult::err(
                         "同一任务涉及多台设备，请指定机器或使用全局急停",
                     ));
                 }
-                if let Some(job) = active {
+                if let Some(job) = active.into_iter().next() {
                     Some(StopTarget::Running(job))
-                } else if let Some(u) = first.cloned() {
-                    Some(StopTarget::Uncertain(u))
+                } else if let Some(job) = pending.into_iter().max_by_key(|job| {
+                    let live = job
+                        .transport
+                        .lock()
+                        .map(|slot| slot.is_some())
+                        .unwrap_or(false);
+                    (live, job.spec.is_some())
+                }) {
+                    Some(StopTarget::Uncertain(job))
                 } else {
                     if jobs.values().any(|j| j.workflow_id == id)
                         || uncertain.values().any(|j| j.workflow_id == id)

@@ -423,7 +423,9 @@ impl ApiService {
                 .spawn(move || run_send_worker(device, worker_params))
         };
         if let Err(e) = spawn_worker() {
-            if let Some(run) = &preflight_guard.run {
+            if preflight_guard.action_dispatched() {
+                preflight_guard.keep_uncertain();
+            } else if let Some(run) = &preflight_guard.run {
                 run.complete();
             }
             if let Ok(mut jobs) = self.active_jobs.lock() {

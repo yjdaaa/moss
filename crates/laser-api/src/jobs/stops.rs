@@ -196,6 +196,7 @@ pub(crate) fn new_run(
     Some(StopRun::new(
         db.clone(),
         UnresolvedStop {
+            rowid: None,
             run_id: hex::encode(nonce),
             job_id: job.workflow_id.clone(),
             target: spec.canonical_target_key(),
@@ -218,12 +219,48 @@ pub(crate) fn clear_idle(old: &[Arc<UncertainJob>]) {
     }
 }
 
-pub(crate) fn handoff(
+pub(crate) struct PendingStopWrite {
+    job: Arc<UncertainJob>,
+    old: Vec<Arc<UncertainJob>>,
+}
+
+impl PendingStopWrite {
+    /// 新记录没写上时保留同机旧停机位。调用方必须先放开串口句柄再写。
+    pub(crate) fn sync(self) {
+        let wrote = self.job.run.as_ref().is_none_or(|run| run.sync());
+        if wrote {
+            clear_idle(&self.old);
+        }
+    }
+
+    /// 外层还握着任务句柄时用。线程起不来就在当前线程写，不能把这一行丢掉。
+    pub(crate) fn sync_off_thread(self) {
+        let slot = Arc::new(Mutex::new(Some(self)));
+        let worker = Arc::clone(&slot);
+        if std::thread::Builder::new()
+            .name("laser-stop-write".into())
+            .spawn(move || {
+                if let Some(write) = worker.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    write.sync();
+                }
+            })
+            .is_err()
+        {
+            laser_runtime::app_log::warn("laser", "无法启动停机记录写入线程，改为当前线程写入");
+            if let Some(write) = slot.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                write.sync();
+            }
+        }
+    }
+}
+
+/// 只改内存。库写入由返回值在句柄放开之后做。
+pub(crate) fn stage_handoff(
     active: &ActiveJobs,
     pending: &UncertainJobs,
     alerts: &ManualAirOffAlerts,
     job: Arc<UncertainJob>,
-) {
+) -> PendingStopWrite {
     let mut old = Vec::new();
     {
         let mut jobs = active.lock().unwrap_or_else(|p| p.into_inner());
@@ -245,11 +282,17 @@ pub(crate) fn handoff(
         }
         pending.insert(job.entry_key(), job.clone());
     }
-    // 新记录没写上时保留同机旧停机位。内存里这次已经取代旧记录。
-    let wrote = job.run.as_ref().is_none_or(|run| run.sync());
-    if wrote {
-        clear_idle(&old);
-    }
+    PendingStopWrite { job, old }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn handoff(
+    active: &ActiveJobs,
+    pending: &UncertainJobs,
+    alerts: &ManualAirOffAlerts,
+    job: Arc<UncertainJob>,
+) {
+    stage_handoff(active, pending, alerts, job).sync();
 }
 
 impl UncertainJob {
@@ -342,25 +385,45 @@ impl StopGuard {
         Ok(())
     }
 }
+impl StopGuard {
+    pub(crate) fn action_dispatched(&self) -> bool {
+        self.job
+            .progress
+            .action_dispatched
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// `$X` 或取消之后：补发 0x18，转待确认，保留这一行。库写到线程里，外层还握着任务句柄。
+    pub(crate) fn keep_uncertain(&mut self) {
+        self.armed = false;
+        if let Ok(laser_device::PostResetBannerOutcome::Eof) =
+            send_emergency_stop_and_await_reset(self.job.transport.as_ref())
+        {
+            self.job.progress.connection_lost.store(true, SeqCst);
+        }
+        let entry = UncertainJob::for_run(
+            &self.job,
+            Some(self.spec.clone()),
+            false,
+            false,
+            self.run.clone(),
+        );
+        stage_handoff(&self.active, &self.pending, &self.alerts, entry).sync_off_thread();
+    }
+}
 impl Drop for StopGuard {
     fn drop(&mut self) {
         if !self.armed {
             return;
         }
-        if self.job.cancel.is_cancelled() {
-            if let Ok(laser_device::PostResetBannerOutcome::Eof) =
-                send_emergency_stop_and_await_reset(self.job.transport.as_ref())
-            {
-                self.job.progress.connection_lost.store(true, SeqCst);
-            }
-            let entry = UncertainJob::for_run(
-                &self.job,
-                Some(self.spec.clone()),
-                false,
-                false,
-                self.run.clone(),
-            );
-            handoff(&self.active, &self.pending, &self.alerts, entry);
+        if self.job.cancel.is_cancelled()
+            || self
+                .job
+                .progress
+                .action_dispatched
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.keep_uncertain();
         } else {
             self.active
                 .lock()

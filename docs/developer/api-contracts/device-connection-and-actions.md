@@ -80,7 +80,7 @@
 - MCP `laser_safe_action_tool` 在有宿主时转发到本路由。
 - 严格模式下，除 `status`、`emergency_stop`、`soft_reset`、`laser_off`、倍率复位与降低外的动作按 R3 处理（授权规则同 §3.6，判定函数 `laser_contracts::safe_action_requires_approval`）。
 
-2026-10-10：HTTP 停止/查询请求可另带 `job_id`，仅限 `emergency_stop`、`soft_reset`、`status`，按登记任务使用其连接；编号未知或与显式目标不一致时失败，不改用其他设备。无编号时优先匹配显式连接目标；多个活动任务且无目标时拒绝随意选择。无活动任务且无编号时仍可通过明确的连接配置发送停止，不能依赖任务列表存在。`dry_run=true` 不写入活动任务的实时字节。成功只证明请求发送，不保证设备物理停止。
+2026-10-10：HTTP 停止/查询请求可另带 `job_id`，仅限 `emergency_stop`、`soft_reset`、`status`，按登记任务使用其连接；编号未知或与显式目标不一致时失败，不改用其他设备。同一编号只在涉及多台不同机器、且没指明机器时才报歧义；只有一台时优先运行中任务，否则待确认（先有活句柄，再有连接参数）。无编号时优先匹配显式连接目标；多个活动任务且无目标时拒绝随意选择。无活动任务且无编号时仍可通过明确的连接配置发送停止，不能依赖任务列表存在。`dry_run=true` 不写入活动任务的实时字节。成功只证明请求发送，不保证设备物理停止。
 
 - 2026-11-18（技术书 r52）：走边框途中的 `pause` / `resume` / `stop_framing`，可带 `job_id`，不带时取唯一的活动作业（多个时拒绝）；只作用于走边框作业 `framing-…`，正式加工返回 `detail="framing_control_not_supported"`，没有活动作业返回 `detail="no_active_framing"`。
 - `pause` 在原任务通道写进给保持 `!` 并把 `paused` 记进停止目标；`resume` 写 `~`，必须 `confirmed=true`（否则 `detail="confirmation_required"`），严格模式下按 R3；`stop_framing` 先写 `!` 再取消作业，作业线程等停稳后发 0x18，激光头停在半路，与急停一样转为待确认停止。
@@ -98,10 +98,10 @@
 - ② `absolute_move`（含工作台“回工作原点”）改为下发 `M5` / `G90` / `G1 X<x> Y<y> S0 F<feed>`（此前 `G0 ... F` 在 GRBL 中会忽略进给速度 `F`），保证按设定速度关光移回。
 
 - 2026-12-26（技术书 r147 ⑤，用户拍板）：不带地址也不带 `job_id` 的 `emergency_stop` 停下**所有相关设备**，不再因“存在多个设备任务”拒绝；范围与顺序见 [`safety.md`](../safety.md) §3 第 13 条。语音与 MCP 不指明机器的急停随同一规则实现。
-- 请求可带 `startup_candidate: {connection_mode, host, telnet_port, opened_ms_ago}`（串口为 `port`、`baudrate`）：界面启动时要自动连接的那台，仅当后端一台相关设备都没有、且这一页打开（`opened_ms_ago` 毫秒前，缺省按很早打开）之后用户没主动断开过时才去连；认不出来就当没带。
+- 请求可带 `startup_candidate: {connection_mode, host, telnet_port, opened_ms_ago}`（串口为 `port`、`baudrate`）：界面启动时要自动连接的那台。没有这次运行产生的、也没有现在连着的机器时才去连；列表里只有重启恢复的旧记录时，旧记录照停，候选另外拨，同一台不重复。候选认不出来仍停旧记录，列表完全是空的才当没带。这一页打开（`opened_ms_ago` 毫秒前，缺省按很早打开）之后用户主动断开过就不去连。
 - 响应多一个 `targets: [{target, sent, message}]`，没停住的排前面；`success` 仅在每台都写出时为 `true`（否则 400），`sent` 只表示 `0x18` 已写出，不等于停稳。一般 4 秒内返回，按候选地址去连时最多 10 秒。
 - 取代此前的 `startup_target` / `target` 字段。
-- 带 `job_id` 或明确地址的急停、软复位及其他动作不变：不带地址的 `soft_reset` 仍依次选唯一的任务、现在连着的那台、`.env` 默认设备，多台时拒绝。
+- 带明确地址的急停仍只停那一台。只带 `job_id` 时按上面的同机规则选一台。不带地址的 `soft_reset` 在多台不同机器时仍拒绝，并依次选唯一的任务、现在连着的那台、`.env` 默认设备。
 
 ### 3.13a 两点对位 `/api/registration/*`（2026-11-16，对齐 LightBurn Print and Cut，无摄像头）
 

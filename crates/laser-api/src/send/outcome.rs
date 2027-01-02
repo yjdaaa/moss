@@ -253,9 +253,8 @@ pub(super) fn finish_active_send_job(
             );
         }
     } else {
-        // 底层连接先于任务句柄放开：急停等任务句柄放开后就会重开串口
+        // 底层连接先于任务句柄放开：急停等任务句柄放开后就会重开串口。库在句柄放开后再写。
         drop(params.recyclable_raw_transport.take());
-        // cancelled/failed 都不能证明激光已物理停止；在同锁对内原子完成 active -> uncertain 迁移。
         let uncertain_entry = UncertainJob::for_run(
             &params.job,
             Some(params.spec),
@@ -263,13 +262,14 @@ pub(super) fn finish_active_send_job(
             fallback_estop_failed,
             params.run,
         );
-        handoff(
+        let write = stage_handoff(
             &params.active_jobs,
             &params.uncertain_jobs,
             &params.manual_air_off_alerts,
             uncertain_entry,
         );
         drop(params.job);
+        write.sync();
     }
 }
 

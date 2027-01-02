@@ -50,6 +50,17 @@ pub(crate) struct StartupCandidate {
     pub opened_at: Option<std::time::Instant>,
 }
 
+/// 这次进程里出现的，或现在连着的。重启恢复的旧记录不算。
+fn from_this_run(machine: &EstopMachine) -> bool {
+    match &machine.route {
+        EstopRoute::Running(_) | EstopRoute::Address(_) => true,
+        EstopRoute::Uncertain(job) => job
+            .run
+            .as_ref()
+            .is_none_or(|run| run.recovered_at().is_none()),
+    }
+}
+
 /// 用户在 `since` 之后主动断开过、还没重新连上。
 fn disconnected_since(
     disconnected_at: &std::sync::Mutex<Option<std::time::Instant>>,
@@ -238,7 +249,8 @@ impl ApiService {
         }
         let mut machines = self.machines_to_stop();
         let mut dialing = false;
-        if machines.is_empty() {
+        // 列表里只有重启恢复的旧记录时，用户正对着的那台仍要按启动候选去拨。
+        if !machines.iter().any(from_this_run) {
             let fallback = match candidate
                 .filter(|page| !disconnected_since(&self.user_disconnected_at, page.opened_at))
             {
@@ -255,15 +267,23 @@ impl ApiService {
                 ),
             };
             match fallback {
-                Ok(spec) => machines.push(EstopMachine {
-                    target: spec.canonical_target_key(),
-                    route: EstopRoute::Address(spec),
-                }),
-                Err(error) => {
+                Ok(spec) => {
+                    let target = spec.canonical_target_key();
+                    if machines.iter().any(|machine| machine.target == target) {
+                        dialing = false;
+                    } else {
+                        machines.push(EstopMachine {
+                            target,
+                            route: EstopRoute::Address(spec),
+                        });
+                    }
+                }
+                Err(error) if machines.is_empty() => {
                     return EstopReply::refused(laser_contracts::ToolCallResult::err(format!(
                         "没有正在刻或连着的设备，急停没有发出；无法确定设备: {error}"
                     )));
                 }
+                Err(_) => {}
             }
         }
 

@@ -507,6 +507,7 @@ struct SendHold {
     queue: Mutex<VecDeque<String>>,
     state: Mutex<SendHoldState>,
     cv: Condvar,
+    stops: std::sync::atomic::AtomicUsize,
 }
 struct SendHoldState {
     phase: u8,
@@ -528,6 +529,7 @@ impl SendHold {
                 fail_at: None,
             }),
             cv: Condvar::new(),
+            stops: std::sync::atomic::AtomicUsize::new(0),
         }
     }
     fn push(&self, line: &str) {
@@ -535,6 +537,7 @@ impl SendHold {
     }
     fn reset(&self) {
         self.queue.lock().unwrap().clear();
+        self.stops.store(0, Ordering::Relaxed);
         *self.state.lock().unwrap() = SendHoldState {
             phase: 0,
             seen: 0,
@@ -599,6 +602,9 @@ impl laser_device::DeviceTransport for SendProbe {
         Ok(())
     }
     fn write_realtime(&self, command: laser_device::RealtimeCommand) -> Result<(), String> {
+        if command == laser_device::RealtimeCommand::EmergencyStop {
+            self.0.stops.fetch_add(1, Ordering::Relaxed);
+        }
         if command == laser_device::RealtimeCommand::StatusQuery {
             self.0.push("<Idle|MPos:0.000,0.000,0.000|FS:0,0>");
         }
@@ -732,4 +738,378 @@ fn launch_send_row_exists_when_first_byte_including_resume_dollar_x_arrives() {
     worker.join().unwrap().unwrap();
     wait_idle(&s);
     assert!(db.lock().unwrap().unresolved_stops().unwrap().is_empty());
+}
+
+fn park(
+    s: &ApiService,
+    id: &str,
+    target: &str,
+    transport: Option<Arc<dyn laser_device::DeviceTransport>>,
+    spec: Option<laser_device::ConnectionSpec>,
+) {
+    let mut jobs = s.uncertain_jobs.lock().unwrap();
+    let n = jobs.len();
+    jobs.insert(
+        format!("u-{id}-{target}-{n}"),
+        Arc::new(UncertainJob {
+            run: None,
+            generation: Default::default(),
+            workflow_id: id.into(),
+            mode: "network",
+            target: target.into(),
+            spec,
+            cancel: Default::default(),
+            transport: std::sync::Mutex::new(transport),
+            discarded: Default::default(),
+            banner_wait_active: Default::default(),
+            last_banner_outcome: std::sync::Mutex::new(None),
+            uses_air_assist: false,
+            connection_lost: Default::default(),
+            result_unknown: true,
+            fallback_estop_failed: false,
+        }),
+    );
+}
+
+fn job_action(s: &ApiService, action: &str) -> serde_json::Value {
+    post(
+        s,
+        "/api/safe-action",
+        json!({"action": action, "confirmed": true, "job_id": "same"}),
+    )
+    .1
+}
+
+#[test]
+fn same_machine_resume_window_stop_reset_and_status_use_the_running_job() {
+    for action in ["status", "emergency_stop", "soft_reset"] {
+        let (s, _) = shop();
+        let wire = Arc::new(laser_device::FakeGrbl::new(["ok".into()]));
+        run_job_on(&s, "same", A, tcp(A), wire.clone());
+        park(&s, "same", A, None, Some(tcp(A)));
+        let body = job_action(&s, action);
+        let text = body.to_string();
+        assert!(
+            !text.contains("多台设备"),
+            "{action} 同机不该报歧义: {text}"
+        );
+        assert_eq!(body["success"], true, "{action} {text}");
+        if action == "status" {
+            assert_eq!(body["detail"], "active_job_streaming", "{text}");
+            assert_eq!(stops(&wire), 0);
+        } else {
+            assert_eq!(stops(&wire), 1, "{action} {text}");
+        }
+    }
+    let (s, _) = shop();
+    run_job_on(
+        &s,
+        "same",
+        A,
+        tcp(A),
+        Arc::new(laser_device::FakeGrbl::new(["ok".into()])),
+    );
+    park(&s, "same", B, None, Some(tcp(B)));
+    for action in ["status", "soft_reset"] {
+        let text = job_action(&s, action).to_string();
+        assert!(text.contains("多台设备"), "{action} {text}");
+    }
+}
+
+#[test]
+fn same_machine_uncertain_prefers_live_handle_then_spec() {
+    let (s, m) = shop();
+    let live = laser_device::FakeGrbl::new(["Grbl 1.1f ['$' for help]".into()]);
+    // 裸 FakeGrbl 读空会当成对方断开，急停会再重连一次。这里包成在线机器，才能看出选的是活句柄。
+    park(
+        &s,
+        "same",
+        A,
+        Some(Arc::new(OnlineGrbl(live.clone()))),
+        None,
+    );
+    park(&s, "same", A, None, Some(tcp(A)));
+    let body = job_action(&s, "emergency_stop");
+    assert_eq!(body["success"], true, "{body}");
+    assert_eq!(stops(&live), 1, "{body}");
+    assert!(m.dialed().is_empty(), "有活句柄时不该另开连接: {body}");
+
+    let (s, m) = shop();
+    park(&s, "same", A, None, None);
+    park(&s, "same", A, None, Some(tcp(A)));
+    let machine = m.power_on(A);
+    let body = job_action(&s, "emergency_stop");
+    assert_eq!(stops(&machine), 1, "{body}");
+}
+
+#[test]
+fn explicit_target_does_not_cancel_other_machine_same_id_launch() {
+    let (s, _) = shop();
+    let token = laser_device::CancellationToken::default();
+    {
+        let mut launching = s.launching_workflows.lock().unwrap();
+        launching.active.insert("same".into(), token.clone());
+        launching.active_targets.insert("same".into(), A.into());
+    }
+    run_job_on(
+        &s,
+        "same",
+        A,
+        tcp(A),
+        Arc::new(laser_device::FakeGrbl::new(["ok".into()])),
+    );
+    let before = crate::jobs::current_target_estop_epoch(&s.target_estop_epochs, A);
+    let (_, body) = post(
+        &s,
+        "/api/safe-action",
+        json!({"action":"emergency_stop","confirmed":true,"job_id":"same","connection_mode":"network","host":"192.0.2.2","telnet_port":23}),
+    );
+    assert!(!token.is_cancelled(), "指明乙机却取消了甲机启动: {body}");
+    assert_eq!(
+        crate::jobs::current_target_estop_epoch(&s.target_estop_epochs, A),
+        before,
+        "指明乙机却推进了甲机急停纪元: {body}"
+    );
+    let open = laser_device::CancellationToken::default();
+    {
+        let mut launching = s.launching_workflows.lock().unwrap();
+        launching.active.insert("same".into(), open.clone());
+        launching.active_targets.insert("same".into(), A.into());
+    }
+    let _ = job_action(&s, "emergency_stop");
+    assert!(open.is_cancelled(), "没指明机器时应取消该编号的启动");
+}
+
+#[test]
+fn serial_disconnect_estop_writes_0x18_while_stop_row_is_locked() {
+    let spec = laser_device::ConnectionSpec::Serial {
+        port: "MOSS-PLACEHOLDER".into(),
+        baud_rate: 230400,
+    };
+    let target = spec.canonical_target_key();
+    let (_dir, db) = disk();
+    let (s, m) = boot(&db);
+    let held = Arc::new(laser_device::FakeGrbl::new(["Grbl 1.1".into()]));
+    let job = run_job_on(&s, "wf", &target, spec.clone(), held);
+    job.progress.connection_lost.store(true, Ordering::Release);
+    let mut guard = StopGuard::register(&s, &job, &spec);
+    guard.begin(&s, &["G90".into()]).unwrap();
+    job.cancel.cancel();
+    guard.armed = true;
+    let machine = m.power_on(&target);
+    let lock = db.lock().unwrap();
+    let sent = std::thread::scope(|scope| {
+        let (started, ready) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            started.send(()).unwrap();
+            drop(guard);
+            drop(job);
+        });
+        ready.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        let estop = scope.spawn(|| press(&s));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut wrote = false;
+        while Instant::now() < deadline {
+            if stops(&machine) > 0 {
+                wrote = true;
+                break;
+            }
+            std::thread::yield_now();
+        }
+        drop(lock);
+        let _ = estop.join();
+        wrote
+    });
+    assert!(sent, "库锁住时急停仍应重连写出 0x18");
+}
+
+#[test]
+fn resume_dollar_x_failure_keeps_row_and_sends_0x18() {
+    let (dir, db) = disk();
+    let hold = Arc::new(SendHold::new(db.clone()));
+    let s = Arc::new(launch_service(&db, &hold));
+    let (file, sha) = launch_file(dir.path(), "wf-xfail");
+    put_workflow(&s, "wf-xfail");
+    let service = s.clone();
+    let file_for_thread = file.clone();
+    let body = send_body(1);
+    let worker = std::thread::spawn(move || {
+        service.launch_send_job(
+            "wf-xfail",
+            file_for_thread,
+            &sha,
+            body.as_object().unwrap(),
+            &laser_contracts::CallerContext::Desktop,
+        )
+    });
+    let (line, rows) = hold.wait_action();
+    assert_eq!(line, "$X");
+    assert_eq!(rows, 1);
+    hold.release(Some(1));
+    let err = worker.join().unwrap().unwrap_err();
+    assert!(hold.stops.load(Ordering::Relaxed) > 0, "{err:?}");
+    let left = db.lock().unwrap().unresolved_stops().unwrap();
+    assert_eq!(left.len(), 1, "{err:?}");
+    assert_eq!(left[0].job_id, "wf-xfail");
+    drop(s);
+    assert_eq!(alerts(&boot(&db).0)["jobs"][0]["job_id"], "wf-xfail");
+}
+
+#[test]
+fn resume_spawn_failure_after_dollar_x_keeps_row_and_sends_0x18() {
+    let (dir, db) = disk();
+    let hold = Arc::new(SendHold::new(db.clone()));
+    let s = Arc::new(launch_service(&db, &hold));
+    s.fail_next_send_spawn.store(true, Ordering::SeqCst);
+    let (file, sha) = launch_file(dir.path(), "wf-spawn");
+    put_workflow(&s, "wf-spawn");
+    let service = s.clone();
+    let file_for_thread = file;
+    let body = send_body(1);
+    let worker = std::thread::spawn(move || {
+        service.launch_send_job(
+            "wf-spawn",
+            file_for_thread,
+            &sha,
+            body.as_object().unwrap(),
+            &laser_contracts::CallerContext::Desktop,
+        )
+    });
+    let (line, _) = hold.wait_action();
+    assert_eq!(line, "$X");
+    hold.release(None);
+    let err = worker.join().unwrap().unwrap_err();
+    assert!(hold.stops.load(Ordering::Relaxed) > 0, "{err:?}");
+    assert_eq!(
+        db.lock().unwrap().unresolved_stops().unwrap().len(),
+        1,
+        "{err:?}"
+    );
+}
+
+#[test]
+fn resume_reject_before_action_byte_clears_the_row() {
+    let (dir, db) = disk();
+    // 握手第一行就失败，续雕 `$X` 还没写。
+    let s = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_transport_factory(Arc::new(|_| {
+        Ok(Box::new(DeadHandshake) as Box<dyn laser_device::DeviceTransport>)
+    }))
+    .with_runtime_db(db.clone());
+    let (file, sha) = launch_file(dir.path(), "wf-zero");
+    put_workflow(&s, "wf-zero");
+    let err = s
+        .launch_send_job(
+            "wf-zero",
+            file,
+            &sha,
+            send_body(1).as_object().unwrap(),
+            &laser_contracts::CallerContext::Desktop,
+        )
+        .unwrap_err();
+    assert!(
+        db.lock().unwrap().unresolved_stops().unwrap().is_empty(),
+        "{err:?}"
+    );
+}
+
+struct DeadHandshake;
+impl laser_device::DeviceTransport for DeadHandshake {
+    fn write_line(&self, _line: &str) -> Result<(), String> {
+        Err("设备断开".into())
+    }
+    fn write_realtime(&self, _command: laser_device::RealtimeCommand) -> Result<(), String> {
+        Err("设备断开".into())
+    }
+    fn read_line(&self) -> Result<Option<String>, String> {
+        Err("read timeout".into())
+    }
+}
+
+#[test]
+fn same_machine_rerun_is_one_confirm_scope() {
+    let (_dir, db) = disk();
+    let (s, _) = boot(&db);
+    failed(&s, A, true);
+    let (job, guard) = running(&s, "same", A, true);
+    job.progress.uses_air_assist.store(true, Ordering::Release);
+    job.progress.connection_lost.store(true, Ordering::Release);
+    let entry = UncertainJob::for_run(&job, Some(tcp(A)), false, false, guard.run.clone());
+    handoff(
+        &s.active_jobs,
+        &s.uncertain_jobs,
+        &s.manual_air_off_alerts,
+        entry,
+    );
+    drop(guard);
+    drop(job);
+    let view = alerts(&s);
+    assert_eq!(view["jobs"].as_array().unwrap().len(), 1, "{view}");
+    let token = view["jobs"][0]["confirm_token"].clone();
+    let airs = view["manual_air_off_alerts"].as_array().unwrap();
+    assert!(airs.len() >= 2, "{view}");
+    for air in airs {
+        assert_eq!(air["confirm_token"], token, "{view}");
+        assert_eq!(air["clears_stop"], true, "{view}");
+    }
+    assert_eq!(ack_without(&s, "same"), 200, "{view}");
+}
+
+#[test]
+fn bad_run_id_row_still_alerts_and_confirms_offline() {
+    let (_dir, db) = disk();
+    db.lock()
+        .unwrap()
+        .test_execute_batch(
+            "INSERT INTO unresolved_stops(run_id,job_id,mode,target,connection,stop_pending,air_pending,started_at)
+             VALUES ('good','job-good','network','192.0.2.1:23','192.0.2.1:23',1,0,1),
+                    (x'FF','job-bad','network','192.0.2.2:23','192.0.2.2:23',1,0,2);",
+        )
+        .unwrap();
+    let (s, _) = boot(&db);
+    let view = alerts(&s);
+    assert_eq!(view["jobs"].as_array().unwrap().len(), 2, "{view}");
+    let bad = view["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["job_id"] == "job-bad")
+        .unwrap();
+    assert_eq!(ack(&s, "job-bad", &bad["confirm_token"]), 200, "{view}");
+    let rows = db.lock().unwrap().unresolved_stops().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].job_id, "job-good");
+}
+
+#[test]
+fn recovered_only_estop_still_dials_the_startup_candidate() {
+    let (dir, db) = disk();
+    let (s, _) = boot(&db);
+    drop(running(&s, "old", A, false));
+    drop(s);
+    let (s, m) = boot(&db);
+    let a = m.power_on(A);
+    let b = m.power_on(B);
+    let (code, reply) = press_with_candidate(&s, B);
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!((stops(&a), stops(&b)), (1, 1), "{reply}");
+    let _ = dir;
+}
+
+#[test]
+fn recovered_estop_does_not_refuse_when_default_device_is_unknown() {
+    let (_dir, db) = disk();
+    let (s, _) = boot(&db);
+    drop(running(&s, "old", A, false));
+    drop(s);
+    let (s, m) = boot(&db);
+    let a = m.power_on(A);
+    let (code, reply) = press(&s);
+    assert_eq!(code, 200, "{reply}");
+    assert!(!reply.to_string().contains("无法确定设备"), "{reply}");
+    assert_eq!(stops(&a), 1, "{reply}");
 }

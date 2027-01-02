@@ -6,6 +6,16 @@ use std::time::{Duration, Instant};
 use super::{DeviceConnection, DeviceState};
 use crate::{DeviceTransport, RealtimeCommand};
 
+/// `$X` 进入 `send_line` 时置位。写失败也算已经下发，零动作字节的预检拒绝不会走到这里。
+pub fn note_unlock<'a, T: DeviceTransport>(conn: &DeviceConnection<T>, line: &'a str) -> &'a str {
+    if let Some(progress) = &conn.progress_sink
+        && line.trim().eq_ignore_ascii_case("$X")
+    {
+        progress.action_dispatched.store(true, Ordering::Release);
+    }
+    line
+}
+
 #[derive(Clone, Default)]
 pub struct CancellationToken(Arc<AtomicBool>);
 
@@ -45,6 +55,8 @@ pub struct JobProgress {
     pub uses_air_assist: AtomicBool,
     /// 发送或取消收尾期间是否发生连接断开 / 失步（软件无法确保气泵已关闭）。
     pub connection_lost: AtomicBool,
+    /// 续雕预检已经向设备写出 `$X`。之后任何失败退出都要补发 0x18 并保留停机提醒。
+    pub action_dispatched: AtomicBool,
 }
 
 impl JobProgress {
