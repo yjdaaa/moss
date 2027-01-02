@@ -86,7 +86,7 @@
     },
     "crates/laser-api/src/routes/system.rs": {
       "kind": "prod",
-      "max_lines": 1582
+      "max_lines": 1449
     },
     "crates/laser-api/src/routes/workflow.rs": {
       "kind": "prod",

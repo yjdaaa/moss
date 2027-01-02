@@ -1285,3 +1285,574 @@ fn request_already_received_keeps_its_arrival_time() {
     assert!(first <= second && second <= handling_first, "第二个记晚了");
     assert!(third <= handling_first, "第三个记晚了");
 }
+
+fn pending(s: &ApiService) {
+    let job = run_job_on(s, "a", A, tcp(A), Arc::new(laser_device::FakeGrbl::new([])));
+    s.active_jobs.lock().unwrap().remove("a");
+    s.uncertain_jobs.lock().unwrap().insert(
+        "a".into(),
+        crate::jobs::UncertainJob::from_active(&job, None),
+    );
+}
+
+fn air(s: &ApiService, id: &str, target: &str) {
+    s.manual_air_off_alerts.lock().unwrap().insert(
+        target.into(),
+        crate::jobs::ManualAirOffAlert {
+            generation: Default::default(),
+            job_id: id.into(),
+            target: target.into(),
+            hint: "关气泵".into(),
+            created_at: 1,
+        },
+    );
+}
+
+fn alerts(s: &ApiService) -> serde_json::Value {
+    s.dispatch_json(
+        "GET",
+        "/api/jobs/stop-targets",
+        &serde_json::Value::Null,
+        laser_contracts::CallerContext::Desktop,
+    )
+    .1["result"]
+        .clone()
+}
+
+fn ack(s: &ApiService, id: &str, token: &serde_json::Value) -> u16 {
+    let (status, body) = post(
+        s,
+        "/api/jobs/acknowledge-stop",
+        serde_json::json!({"job_id":id,"confirmed":true,"confirm_token":token}),
+    );
+    if status == 409 {
+        assert_eq!(body["detail"]["error_code"], "state_changed", "{body}");
+    }
+    status
+}
+
+#[test]
+fn confirm_changed_air_set_never_partially_acknowledges() {
+    for id in ["a", "other"] {
+        let (s, _) = shop();
+        pending(&s);
+        let first = alerts(&s);
+        let key = "network:192.0.2.1:23";
+        air(&s, id, key);
+        assert_eq!(ack(&s, "a", &first["jobs"][0]["confirm_token"]), 409);
+        let both = alerts(&s);
+        assert_eq!(both["jobs"][0]["clears_air"], true);
+        assert_eq!(both["manual_air_off_alerts"][0]["clears_stop"], id == "a");
+        air(&s, id, key);
+        assert_eq!(
+            ack(&s, "a", &both["jobs"][0]["confirm_token"]),
+            409,
+            "同秒同编号替换也要失效"
+        );
+        let replaced = alerts(&s);
+        s.manual_air_off_alerts.lock().unwrap().clear();
+        assert_eq!(ack(&s, "a", &replaced["jobs"][0]["confirm_token"]), 409);
+        assert_eq!(alerts(&s)["jobs"][0]["clears_air"], false);
+        air(&s, id, key);
+        assert_eq!(ack(&s, "a", &alerts(&s)["jobs"][0]["confirm_token"]), 200);
+        assert!(s.uncertain_jobs.lock().unwrap().is_empty());
+        assert!(s.manual_air_off_alerts.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn confirm_same_id_reentry_and_estop_invalidate_tokens() {
+    let (s, _) = shop();
+    pending(&s);
+    let token = alerts(&s)["jobs"][0]["confirm_token"].clone();
+    assert!(token.is_string());
+    pending(&s);
+    assert_eq!(ack(&s, "a", &token), 409);
+    let next = alerts(&s)["jobs"][0]["confirm_token"].clone();
+    crate::jobs::bump_target_estop_epoch(&s.target_estop_epochs, A);
+    assert_eq!(ack(&s, "a", &next), 409);
+    assert_eq!(ack(&s, "a", &serde_json::Value::Null), 409);
+    assert_eq!(s.uncertain_jobs.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn concurrent_confirmation_has_one_winner() {
+    let (s, _) = shop();
+    pending(&s);
+    air(&s, "b", B);
+    let token = alerts(&s)["jobs"][0]["confirm_token"].clone();
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let submit = || {
+            start.wait();
+            ack(&s, "a", &token)
+        };
+        let other = scope.spawn(submit);
+        let mut results = [submit(), other.join().unwrap()];
+        results.sort();
+        assert_eq!(results, [200, 409]);
+    });
+    let item = &alerts(&s)["manual_air_off_alerts"][0];
+    assert_eq!(item["job_id"], "b");
+    assert_eq!(ack(&s, "b", &item["confirm_token"]), 200);
+}
+
+pub(super) fn unlock_request(s: &ApiService) -> serde_json::Value {
+    let spec = tcp(A);
+    s.set_laser_connected_spec(&spec);
+    s.update_live_machine_status(
+        &crate::machine_profiles::connection_target_key(&spec),
+        "network",
+        laser_device::parse_status_report("<Alarm|MPos:0,0,0>").unwrap(),
+        false,
+    );
+    let info = s
+        .dispatch_json(
+            "GET",
+            "/api/system/info",
+            &serde_json::Value::Null,
+            laser_contracts::CallerContext::Desktop,
+        )
+        .1;
+    let token = &info["result"]["laser_live_status"]["unlock_token"];
+    assert!(token.is_string(), "{}", info["result"]["laser_live_status"]);
+    serde_json::json!({"action":"unlock","confirmed":true,"host":"192.0.2.1","connection_mode":"network","telnet_port":23,"unlock_token":token})
+}
+
+#[test]
+fn confirm_unlock_requires_fresh_alarm_without_fallback() {
+    for state in [
+        "Alarm", "Idle", "Run", "Hold:0", "Door:0", "EOF", "timeout", "legacy",
+    ] {
+        let machine = AlarmMachine::new(if state == "legacy" { "Idle" } else { state });
+        let wire = &machine.wire;
+        let s = ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_transport_factory(machine.factory());
+        let mut req = unlock_request(&s);
+        if state == "legacy" {
+            req.as_object_mut().unwrap().remove("unlock_token");
+        }
+        let (status, body) = post(&s, "/api/safe-action", req);
+        let allowed = matches!(state, "Alarm" | "legacy");
+        assert_eq!(status, if allowed { 200 } else { 409 }, "{state} {body}");
+        if !allowed {
+            assert_eq!(body["detail"]["error_code"], "state_changed", "{body}");
+        }
+        assert_eq!(
+            wire.lines().iter().filter(|l| *l == "$X").count(),
+            usize::from(allowed),
+            "{state}"
+        );
+        assert!(!wire.realtime().contains(&0x18));
+        if state != "legacy" {
+            assert_eq!(wire.realtime().first(), Some(&b'?'));
+        }
+        assert!(s.uncertain_jobs.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn confirm_restart_or_estop_rejects_old_unlock_before_open() {
+    let (s, shop1) = shop();
+    let request = unlock_request(&s);
+    let (next, shop2) = shop();
+    let _ = unlock_request(&next);
+    crate::jobs::bump_untargeted_estop_epoch(&s.target_estop_epochs);
+    for service in [&s, &next] {
+        let (status, body) = post(service, "/api/safe-action", request.clone());
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(body["detail"]["error_code"], "state_changed");
+    }
+    assert!(shop1.dialed().is_empty() && shop2.dialed().is_empty());
+}
+
+#[test]
+fn confirm_approval_rechecks_alarm_and_epoch() {
+    for (stopped, state) in [(false, "Idle"), (true, "Alarm"), (false, "Alarm")] {
+        let db = Arc::new(Mutex::new(laser_runtime::RuntimeDb::open_memory().unwrap()));
+        let machine = AlarmMachine::new(state);
+        let s = ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_transport_factory(machine.factory())
+        .with_strict_mode(true)
+        .with_runtime_db(db.clone())
+        .with_approval_service(Arc::new(approval::ApprovalService::new(db)));
+        let session = s.enable_desktop_session().unwrap();
+        let req = unlock_request(&s);
+        let (_, pending) = post_with_ctx(
+            &s,
+            "/api/safe-action",
+            &req,
+            laser_contracts::CallerContext::Lan {
+                pairing_id: "pair_test".into(),
+            },
+        );
+        let id = pending["result"]["approval_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{pending}"));
+        let record = s.approvals().unwrap().get(id).unwrap();
+        assert_eq!(record.request.unwrap()["unlock_token"], req["unlock_token"]);
+        assert!(machine.wire.lines().is_empty());
+        if stopped {
+            crate::jobs::bump_target_estop_epoch(&s.target_estop_epochs, A);
+        }
+        let (_, response) = desktop_request(
+            &s,
+            "POST",
+            &format!("/v1/approvals/{id}/approve"),
+            Some(&serde_json::json!({"digest":record.digest})),
+            Some(&session),
+        );
+        let sent = machine.wire.lines();
+        assert_eq!(sent.is_empty(), stopped, "{response}");
+        assert_eq!(
+            machine.unlocks(),
+            usize::from(!stopped && state == "Alarm"),
+            "{response}"
+        );
+        assert!(s.uncertain_jobs.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn confirm_estop_during_alarm_query_blocks_unlock() {
+    let (ready, waiting) = std::sync::mpsc::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let blocked = Mutex::new(blocked);
+    let mut machine = AlarmMachine::new("Alarm");
+    let wire = machine.wire.clone();
+    machine.after_query = Some(Arc::new(move || {
+        ready.send(()).unwrap();
+        blocked
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+    }));
+    let s = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_transport_factory(machine.factory());
+    let req = unlock_request(&s);
+    std::thread::scope(|scope| {
+        let unlock = scope.spawn(|| post(&s, "/api/safe-action", req));
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        let stop=scope.spawn(||post(&s,"/api/safe-action",serde_json::json!({"action":"emergency_stop","confirmed":true,"host":"192.0.2.1","connection_mode":"network","telnet_port":23})));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !wire.realtime().contains(&0x18) && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        let stopped = wire.realtime().contains(&0x18);
+        release.send(()).unwrap();
+        let (status, body) = unlock.join().unwrap();
+        stop.join().unwrap();
+        assert!(stopped, "急停不等解锁查询");
+        assert_ne!(status, 200, "{body}");
+        assert_eq!(s.uncertain_jobs.lock().unwrap().len(), 1);
+        assert!(!wire.lines().iter().any(|l| l == "$X"));
+    });
+}
+
+#[test]
+fn confirm_restart_invalidates_stop_and_air_even_with_identical_records() {
+    let (s, _) = shop();
+    pending(&s);
+    air(&s, "b", B);
+    let old = alerts(&s);
+    let (next, _) = shop();
+    // 刻意保留记录代次，单独验证宿主代次参与凭证。
+    *next.uncertain_jobs.lock().unwrap() = s.uncertain_jobs.lock().unwrap().clone();
+    *next.manual_air_off_alerts.lock().unwrap() = s.manual_air_off_alerts.lock().unwrap().clone();
+    let current = alerts(&next);
+    assert_eq!(ack(&next, "a", &old["jobs"][0]["confirm_token"]), 409);
+    assert_eq!(
+        ack(
+            &next,
+            "b",
+            &old["manual_air_off_alerts"][0]["confirm_token"]
+        ),
+        409
+    );
+    assert_eq!(alerts(&next), current);
+}
+
+#[test]
+fn confirm_valid_token_never_grants_operator_authority() {
+    use laser_contracts::CallerContext;
+    let db = laser_runtime::RuntimeDb::open_memory().unwrap();
+    db.voice_device_seen("test", "client", "", "", "", 0.0)
+        .unwrap();
+    db.set_voice_device_status("test", laser_runtime::VOICE_DEVICE_ALLOWED, 0.0)
+        .unwrap();
+    let s = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_db(Arc::new(Mutex::new(db)));
+    s.register_voice_session("test", "client", "test").unwrap();
+    pending(&s);
+    let current = alerts(&s);
+    let req = serde_json::json!({"job_id":"a","confirmed":true,"confirm_token":current["jobs"][0]["confirm_token"]});
+    for ctx in [
+        CallerContext::Voice {
+            device_id: "test".into(),
+            session_id: "test".into(),
+        },
+        CallerContext::McpBridge,
+        CallerContext::Lan {
+            pairing_id: String::new(),
+        },
+    ] {
+        let (status, body) = post_with_ctx(&s, "/api/jobs/acknowledge-stop", &req, ctx);
+        assert_eq!(status, 403, "{body}");
+        assert_eq!(
+            body["detail"]["error_code"],
+            "operator_confirmation_required"
+        );
+        assert_eq!(alerts(&s), current);
+    }
+}
+
+// 只在写出对应命令时产生应答，避免把未来的状态预装进读缓冲。
+#[derive(Clone)]
+struct AlarmMachine {
+    wire: laser_device::FakeGrbl,
+    input: Arc<Mutex<std::collections::VecDeque<String>>>,
+    state: Arc<Mutex<&'static str>>,
+    after_query: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl AlarmMachine {
+    fn new(state: &'static str) -> Self {
+        Self {
+            wire: laser_device::FakeGrbl::new([]),
+            input: Default::default(),
+            state: Arc::new(Mutex::new(state)),
+            after_query: None,
+        }
+    }
+
+    fn factory(&self) -> TransportFactory {
+        let machine = self.clone();
+        Arc::new(move |_| Ok(Box::new(machine.clone())))
+    }
+
+    fn unlocks(&self) -> usize {
+        self.wire.lines().iter().filter(|s| *s == "$X").count()
+    }
+}
+
+impl laser_device::DeviceTransport for AlarmMachine {
+    fn write_line(&self, line: &str) -> Result<(), String> {
+        self.wire.write_line(line)?;
+        let state = *self.state.lock().unwrap();
+        let mut input = self.input.lock().unwrap();
+        match line {
+            "$$" if state == "broken" => (),
+            "$$" => input.extend(["$32=1", "$22=0", "ok"].map(str::to_owned)),
+            "$CD" => {
+                input.push_back("error:3".into());
+                match state {
+                    "stale" => input.push_back("<Alarm|MPos:0,0,0>".into()),
+                    "flood" => input.extend(vec!["<Alarm|MPos:0,0,0>".into(); 32]),
+                    "dirty" => input.push_back("ok".into()),
+                    _ => (),
+                }
+            }
+            "$X" => {
+                *self.state.lock().unwrap() = "Idle";
+                input.push_back("ok".into());
+            }
+            _ => panic!("意外写入 {line}"),
+        }
+        Ok(())
+    }
+    fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+        self.wire.write_realtime(cmd)?;
+        if cmd.byte() == b'?' {
+            let state = match *self.state.lock().unwrap() {
+                "timeout" | "EOF" => return Ok(()),
+                "stale" => "Idle",
+                s => s,
+            };
+            self.input
+                .lock()
+                .unwrap()
+                .push_back(format!("<{state}|MPos:0,0,0>"));
+        }
+        Ok(())
+    }
+    fn read_line(&self) -> Result<Option<String>, String> {
+        let line = self.input.lock().unwrap().pop_front();
+        if let Some(line) = line {
+            if line.starts_with('<')
+                && self.wire.realtime().contains(&b'?')
+                && let Some(f) = &self.after_query
+            {
+                f();
+            }
+            return Ok(Some(line));
+        }
+        if *self.state.lock().unwrap() == "broken"
+            || self.wire.realtime().contains(&b'?') && *self.state.lock().unwrap() == "EOF"
+        {
+            return Ok(None);
+        }
+        Err("timeout".into())
+    }
+}
+
+fn serial_alarm(state: &'static str) -> (ApiService, AlarmMachine, serde_json::Value) {
+    let machine = AlarmMachine::new(state);
+    let s = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_serial_port_lister(Arc::new(Vec::new))
+    .with_persistent_transport_factory(Arc::new(|_| panic!("不得重开串口")));
+    let spec = serial();
+    let target = crate::machine_profiles::connection_target_key(&spec);
+    s.set_laser_connected_spec(&spec);
+    s.store_persistent_session(crate::service::PersistentTargetSession {
+        target_key: target.clone(),
+        canonical_target: spec.canonical_target_key(),
+        raw_transport: Arc::new(machine.clone()),
+        deferred_handshake: false,
+    });
+    s.update_live_machine_status(
+        &target,
+        "serial",
+        laser_device::parse_status_report("<Alarm|MPos:0,0,0>").unwrap(),
+        false,
+    );
+    let info = s
+        .dispatch_json(
+            "GET",
+            "/api/system/info",
+            &serde_json::Value::Null,
+            laser_contracts::CallerContext::Desktop,
+        )
+        .1;
+    let token = &info["result"]["laser_live_status"]["unlock_token"];
+    assert!(token.is_string());
+    let laser_device::ConnectionSpec::Serial { port, baud_rate } = spec else {
+        unreachable!()
+    };
+    let request = serde_json::json!({"action":"unlock","confirmed":true,"connection_mode":"serial","port":port,"baudrate":baud_rate,"unlock_token":token});
+    (s, machine, request)
+}
+
+#[test]
+fn confirm_serial_three_rejections_keep_polling() {
+    let (s, machine, request) = serial_alarm("Idle");
+    for _ in 0..3 {
+        let (code, body) = post(&s, "/api/safe-action", request.clone());
+        assert_eq!(code, 409, "{body}");
+        assert_eq!(machine.unlocks(), 0);
+        assert!(s.has_persistent_session());
+        assert_eq!(s.current_laser_live_status_json(false)["state"], "Idle");
+    }
+    *machine.state.lock().unwrap() = "Alarm";
+    s.check_connected_target_presence();
+    assert_eq!(s.current_laser_live_status_json(false)["state"], "Alarm");
+    assert_eq!(machine.wire.realtime(), b"????");
+}
+
+#[test]
+fn confirm_serial_home_disabled_keeps_session() {
+    let (s, machine, mut request) = serial_alarm("Idle");
+    request["action"] = "home".into();
+    request.as_object_mut().unwrap().remove("unlock_token");
+    let (code, body) = post(&s, "/api/safe-action", request);
+    assert_eq!(code, 400, "{body}");
+    assert_eq!(body["detail"], "homing_disabled", "{body}");
+    assert!(s.has_persistent_session());
+    assert!(!machine.wire.lines().iter().any(|s| s == "$H"));
+}
+
+#[test]
+fn confirm_serial_loss_clears_live_status() {
+    for state in ["timeout", "EOF", "broken", "dirty", "flood"] {
+        let (s, machine, request) = serial_alarm(state);
+        let (code, body) = post(&s, "/api/safe-action", request);
+        assert_eq!(
+            code,
+            if state == "broken" { 400 } else { 409 },
+            "{state} {body}"
+        );
+        if matches!(state, "dirty" | "flood") {
+            assert!(machine.wire.realtime().is_empty());
+        }
+        assert!(!s.has_persistent_session());
+        assert_eq!(machine.unlocks(), 0);
+        assert!(s.current_laser_live_status_json(false).is_null(), "{state}");
+    }
+}
+
+#[test]
+fn confirm_stale_alarm_before_query_never_unlocks() {
+    let (s, machine, request) = serial_alarm("stale");
+    let (code, body) = post(&s, "/api/safe-action", request);
+    assert_eq!(machine.unlocks(), 0, "{body}");
+    assert_eq!(code, 409);
+    assert_eq!(s.current_laser_live_status_json(false)["state"], "Idle");
+}
+
+#[test]
+fn confirm_disconnected_target_rejected_before_open() {
+    let (s, dial) = shop();
+    let req = unlock_request(&s);
+    s.set_laser_connected_spec(&tcp(B));
+    let (code, body) = post(&s, "/api/safe-action", req);
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["detail"]["error_code"], "state_changed");
+    assert!(dial.dialed().is_empty());
+}
+
+#[test]
+fn confirm_epoch_only_changes_during_query() {
+    let s = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    );
+    let epochs = s.target_estop_epochs.clone();
+    let mut machine = AlarmMachine::new("Alarm");
+    machine.after_query = Some(Arc::new(move || {
+        crate::jobs::bump_target_estop_epoch(&epochs, A)
+    }));
+    let s = s.with_transport_factory(machine.factory());
+    let (code, body) = post(&s, "/api/safe-action", unlock_request(&s));
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(machine.unlocks(), 0);
+}
+
+#[test]
+fn confirm_approval_digest_binds_unlock_token() {
+    let (s, _) = shop();
+    let req = unlock_request(&s);
+    let facts = crate::approval::safe_action_digest_facts(req.as_object().unwrap());
+    assert_eq!(facts["unlock_token"], req["unlock_token"]);
+}
+
+#[test]
+fn confirm_permission_revoked_during_query() {
+    let machine = AlarmMachine::new("Alarm");
+    let fake = machine.clone();
+    let args: laser_contracts::LaserSafeActionArgs =
+        serde_json::from_value(unlock_request(&shop().0)).unwrap();
+    let opener: laser_tools::TransportOpener = Arc::new(move |_, _| Ok(Box::new(fake.clone())));
+    let res = laser_tools::execute_laser_safe_action_with_gate(&args, &opener, &|| {
+        machine.wire.realtime().is_empty()
+    });
+    assert_eq!(res.detail.as_deref(), Some("state_changed"));
+    assert_eq!(machine.wire.realtime(), b"?");
+    assert_eq!(machine.unlocks(), 0);
+}
+
+mod unlock_lines;

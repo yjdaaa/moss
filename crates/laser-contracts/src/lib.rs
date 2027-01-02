@@ -9,6 +9,8 @@ pub mod draw_ai;
 pub mod geometry;
 pub mod request_scope;
 pub mod risk;
+mod safe_action;
+pub use safe_action::LaserSafeActionArgs;
 
 pub use risk::{
     ALWAYS_ENABLED_TOOLS, RiskLevel, tool_can_be_disabled, tool_never_exposed, tool_risk,
@@ -894,41 +896,6 @@ pub struct CheckLaserConnectionArgs {
     pub timeout: Option<f64>,
     #[serde(default)]
     pub transport: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
-pub struct LaserSafeActionArgs {
-    pub action: String,
-    #[serde(default)]
-    pub baudrate: Option<i32>,
-    #[serde(default)]
-    pub confirmed: Option<bool>,
-    #[serde(default)]
-    pub connection_mode: Option<String>,
-    #[serde(default)]
-    pub dry_run: Option<bool>,
-    #[serde(default)]
-    pub feed_rate: Option<f64>,
-    #[serde(default)]
-    pub host: Option<String>,
-    #[serde(default)]
-    pub http_port: Option<i32>,
-    #[serde(default)]
-    pub port: Option<String>,
-    #[serde(default)]
-    pub power: Option<f64>,
-    #[serde(default)]
-    pub telnet_port: Option<i32>,
-    #[serde(default)]
-    pub timeout: Option<f64>,
-    #[serde(default)]
-    pub transport: Option<String>,
-    #[serde(default)]
-    pub x: Option<f64>,
-    #[serde(default)]
-    pub y: Option<f64>,
-    #[serde(default)]
-    pub z: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Default)]

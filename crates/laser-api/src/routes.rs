@@ -1,4 +1,5 @@
 mod device;
+mod emergency;
 mod material;
 mod system;
 mod workflow;

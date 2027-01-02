@@ -467,7 +467,7 @@ try {
       viewport: { width: 1440, height: 900 },
       theme: "light",
       jobs: [],
-      airOff: [{ job_id: "job-air", target: "192.0.2.10:23", manual_air_off_hint: "请检查并关闭吹气泵" }],
+      airOff: [{ confirm_token: "air", job_id: "job-air", target: "192.0.2.10:23", manual_air_off_hint: "请检查并关闭吹气泵" }],
       handler(reqPath, body, state) {
         if (reqPath === "/api/jobs/acknowledge-stop") {
           state.airOff = [];

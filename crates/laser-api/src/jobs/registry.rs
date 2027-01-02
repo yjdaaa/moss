@@ -232,6 +232,10 @@ pub(crate) struct EstopEpochTable {
 }
 
 impl EstopEpochTable {
+    pub(crate) fn count(&self, target: &str) -> u64 {
+        self.mark(target).count
+    }
+
     fn mark(&self, target: &str) -> EstopMark {
         let own = self
             .targets
@@ -405,14 +409,16 @@ pub(crate) fn register_short_io_target_if_vacant(
     })
 }
 
-fn lock_estop_epochs(epochs: &TargetEstopEpochs) -> std::sync::MutexGuard<'_, EstopEpochTable> {
+pub(crate) fn lock_estop_epochs(
+    epochs: &TargetEstopEpochs,
+) -> std::sync::MutexGuard<'_, EstopEpochTable> {
     epochs
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 pub(crate) fn current_target_estop_epoch(epochs: &TargetEstopEpochs, target: &str) -> u64 {
-    lock_estop_epochs(epochs).mark(target).count
+    lock_estop_epochs(epochs).count(target)
 }
 
 pub(crate) fn bump_target_estop_epoch(epochs: &TargetEstopEpochs, target: &str) {

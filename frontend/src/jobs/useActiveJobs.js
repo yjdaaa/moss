@@ -55,6 +55,7 @@ export function useActiveJobs({
   const [note, setNote] = useState("");
   const [lingering, setLingering] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [ackBusy, setAckBusy] = useState(false);
   const [downloading, setDownloading] = useState(false);
 
   const alive = useRef(true);
@@ -117,7 +118,12 @@ export function useActiveJobs({
     let timer;
     let pollGen = 0;
     let activeController = null;
-    const poll = async () => {
+    let latest;
+    const poll = () => {
+      latest = readJobs();
+      return latest;
+    };
+    const readJobs = async () => {
       const myGen = ++pollGen;
       clearTimeout(timer);
       activeController?.abort();
@@ -126,7 +132,8 @@ export function useActiveJobs({
         signal: activeController?.signal,
         timeoutMs: DEFAULT_READ_TIMEOUT_MS,
       });
-      if (cancelled || !alive.current || myGen !== pollGen) return;
+      if (cancelled || !alive.current) return false;
+      if (myGen !== pollGen) return latest;
       const rawJobs = res?.data?.result?.jobs;
       let hasJobs = false;
       let hasAirAlerts = false;
@@ -277,62 +284,38 @@ export function useActiveJobs({
     return false;
   }, []);
 
-  /**
-   * 停机未确认与气泵确认共用单一提交入口：
-   * - 显式传 timeoutMs，超时后如实提示“不知道有没有处理成功”并立刻重读后端；
-   * - 只认 `result.acknowledged === true` 为已确认，不再本地猜删哪些条，统一立刻重读 `/api/jobs/stop-targets` 以后端为准；
-   * - 重读失败保留红条并写明“已提交，正在重新读取”，由既有轮询续拉。
-   */
-  const submitAcknowledge = useCallback(async (payload, okNote) => {
-    setBusy(true);
-    setNote("");
+  // 确认结果只反馈给对应的红条，不能覆盖另一台机器的任务控制消息。
+  const submitAcknowledge = useCallback(async (payload) => {
+    if (!payload.confirm_token) {
+      void refreshNow();
+      return { ok: false, error: "未取得确认凭证，请刷新后重新核对" };
+    }
+    setAckBusy(true);
     try {
       const res = await depsRef.current.postJsonFn("/api/jobs/acknowledge-stop", payload, {
         timeoutMs: depsRef.current.ackTimeoutMs,
       });
       if (res?.timedOut) {
         void refreshNow();
-        const err = "确认请求超时，不知道有没有处理成功，正在重新读取最新状态";
-        setNote(`确认超时：${err}`);
-        return { ok: false, timedOut: true, error: err };
+        return { ok: false, timedOut: true, error: "确认请求超时，不知道有没有处理成功，正在重新读取最新状态" };
       }
-      if (res?.ok && res?.data?.success) {
-        const acked = res.data.result?.acknowledged === true;
-        const synced = await refreshNow();
-        if (!acked) {
-          const err = synced ? "状态已变化，请核对当前提醒" : "状态已变化，正在重新读取";
-          setNote(err);
-          return { ok: false, error: err };
-        }
-        if (!synced) {
-          const err = "已提交，正在重新读取";
-          setNote(err);
-          return { ok: false, error: err };
-        }
-        setNote(okNote);
-        return { ok: true };
+      if (res?.status === 409 && res.data?.detail?.error_code === "state_changed") {
+        void refreshNow();
+        return { ok: false, error: "状态刚变了，请重新核对" };
       }
-      const err = (typeof res?.data?.result === "string" && res.data.result) || "确认失败，请重试";
-      setNote(`确认失败：${err}`);
-      return { ok: false, error: err };
-    } catch (e) {
-      const err = e?.message || "连接异常，请重试";
-      setNote(`确认失败：${err}`);
-      return { ok: false, error: err };
+      if (!res?.ok || !res.data?.success) {
+        return { ok: false, error: res?.data?.result || "确认失败，请重试" };
+      }
+      const synced = await refreshNow();
+      if (res.data.result?.acknowledged !== true) return { ok: false, error: "状态已变化，请核对当前提醒" };
+      return synced ? { ok: true } : { ok: false, error: "已提交，正在重新读取" };
     } finally {
-      setBusy(false);
+      setAckBusy(false);
     }
   }, [refreshNow]);
 
-  const acknowledgeStop = useCallback(async (view) => {
-    if (!view?.jobId) return { ok: false, error: "缺少任务编号" };
-    return submitAcknowledge(acknowledgeStopPayload(view), "已确认设备停稳");
-  }, [submitAcknowledge]);
-
-  const acknowledgeAirOff = useCallback(async (alert) => {
-    if (!alert?.jobId) return { ok: false, error: "缺少任务编号" };
-    return submitAcknowledge(acknowledgeAirOffPayload(alert), "已确认手动关闭气泵");
-  }, [submitAcknowledge]);
+  const acknowledgeStop = useCallback((view) => submitAcknowledge(acknowledgeStopPayload(view)), [submitAcknowledge]);
+  const acknowledgeAirOff = useCallback((alert) => submitAcknowledge(acknowledgeAirOffPayload(alert)), [submitAcknowledge]);
 
   const downloadGcode = useCallback(async (view) => {
     if (!view?.workflowId) {
@@ -380,6 +363,7 @@ export function useActiveJobs({
     error,
     lingering,
     busy,
+    ackBusy,
     downloading,
     note,
     setNote,

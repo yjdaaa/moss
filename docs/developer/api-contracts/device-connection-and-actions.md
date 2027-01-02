@@ -71,10 +71,12 @@
 
 ### 3.13 `/api/safe-action`
 
+- 红条解除报警时，原样回传 `system/info.result.laser_live_status.unlock_token` 作为可选 `unlock_token`，同时要求目标仍连接、急停纪元与宿主一致，写出前实时查询仍为 Alarm。审批保存并重验。连接、握手或读取配置阶段失败仍返回 400。凭证条件不符、复查期间收到新报警或无法核实状态时返回 409 `detail.error_code=state_changed`，`result` 给出现场原因，不写 `$X`。复查跳过普通说明行。收到新报警时提示「机器刚刚又报了警，请重新核对」，保留实时状态和可复用的连接。明确读到的状态更新到 `laser_live_status`，超时、断线或信道脏则清除该目标的旧状态。原有权限检查优先，未带字段时不增加查询。
+
 - 请求体为 `laser_contracts::LaserSafeActionArgs`：`action` 必填，可选 `confirmed`、`dry_run`、`x`、`y`、`feed_rate`、`power` 与连接字段。
 - 可另带 `require_dry_run: true`，也可由桌面批准时的 `expected_dry_run: true` 注入。入口检查空跑开关，实时倍率还要求原任务已锁存空跑，移动、回零、解锁和设原点在握手前复核连接锁存。上述检查失败返回 HTTP 400、`detail.error_code="dry_run_required_but_disabled"`，不写设备。省略该字段时行为不变，`status`、`laser_off`、`emergency_stop`、`soft_reset`、`pause` 和 `stop_framing` 始终豁免此检查。
 - 动作集合见 [开发者安全入口](../safety.md) §2；`status` 与进给/功率倍率不需确认，其余需 `confirmed=true`。
-- 成功 200，失败 400，响应体 `{success, result, detail}`。
+- 成功 200，普通执行失败 400，带条件解锁的 409 见上文。响应体 `{success, result, detail}`。
 - MCP `laser_safe_action_tool` 在有宿主时转发到本路由。
 - 严格模式下，除 `status`、`emergency_stop`、`soft_reset`、`laser_off`、倍率复位与降低外的动作按 R3 处理（授权规则同 §3.6，判定函数 `laser_contracts::safe_action_requires_approval`）。
 

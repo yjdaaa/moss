@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, ChevronDown, ChevronUp, OctagonAlert, Wind } from "lucide-react";
-import { Button } from "../ui/index.js";
+import { Button, ToastStack } from "../ui/index.js";
 import { EMERGENCY_KINDS, emergencyAnnouncementKey } from "../shared/alerts/emergencyAlerts.js";
 import "./emergencyAlertBar.css";
 
@@ -69,6 +69,8 @@ export function EmergencyAlertBar({
   items = [],
   busyId = "",
   errorsById = {},
+  unlockNotice = null,
+  dismissUnlockNotice,
   unlockDisabled = false,
   unlockDisabledReason = "",
   onAction = null,
@@ -256,6 +258,7 @@ export function EmergencyAlertBar({
 
   const node = (
     <>
+      {unlockNotice && <ToastStack items={[unlockNotice]} onDismiss={dismissUnlockNotice} />}
       {/* 读屏播报容器常驻挂载，仅在最急条 id 变更时更新文字一次，计数变化不反复播报 */}
       <div
         className="m-sr-only"
@@ -278,13 +281,6 @@ export function EmergencyAlertBar({
           data-testid="emergency-alert-bar"
           data-emergency-kind={primary.kind}
           data-emergency-count={list.length}
-          onKeyDown={(e) => {
-            if (e.key === "Escape" && expanded) {
-              e.preventDefault();
-              e.stopPropagation();
-              setExpanded(false);
-            }
-          }}
         >
           <div ref={headRef} id="emergency-alert-bar-head" className="m-emg-bar">
             <div className="m-emg-main">

@@ -472,7 +472,7 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
     ]);
     await withMockBrowser({}, async () => {
       const ackPosts = [];
-      let serverJobs = [{ job_id: "job-unk-1", state: "unknown", target: "COM3" }];
+      let serverJobs = [{ confirm_token: "stop", job_id: "job-unk-1", state: "unknown", target: "COM3" }];
       const host = createHookHost(() =>
         useActiveJobs({
           activeJobCount: 0,
@@ -500,7 +500,7 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
         assert.equal(host.current().jobs.length, 1);
         await host.current().acknowledgeStop(host.current().jobs[0]);
         await flushTick(10);
-        assert.deepEqual(ackPosts, [{ url: "/api/jobs/acknowledge-stop", body: { job_id: "job-unk-1", confirmed: true } }]);
+        assert.deepEqual(ackPosts, [{ url: "/api/jobs/acknowledge-stop", body: { job_id: "job-unk-1", confirmed: true, confirm_token: "stop" } }]);
         assert.equal(host.current().jobs.length, 0);
       } finally {
         host.unmount();

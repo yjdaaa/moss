@@ -5,7 +5,6 @@ import {
   EMERGENCY_KINDS,
   formatEmergencyMachineLabel,
   resolveEmergencyConfirmSpec,
-  validateEmergencyConfirmStillValid,
 } from "../../shared/alerts/emergencyAlerts.js";
 import { emitDeviceLog } from "../../shared/device/deviceConnection.js";
 import { estopPressCount, onEstopPressed } from "../../shared/job/estopBus.js";
@@ -52,6 +51,7 @@ export function useHomeData({
   activeJobsState,
   enabled = true,
   postJsonFn = postJson,
+  unlockTimeoutMs = 25_000,
 } = {}) {
   const [recentWorks, setRecentWorks] = useState([]);
   const [latestDraft, setLatestDraft] = useState(null);
@@ -159,122 +159,61 @@ export function useHomeData({
     });
   }, []);
 
-  // 1. 确认手动关气泵（确认后复核最新状态仍一致再提交，插队普通弹窗并默认焦点在取消）
-  const acknowledgeAirOff = useCallback(async (alert) => {
-    if (!alert?.jobId) return { ok: false, error: "缺少任务编号" };
-    const confirmItem = { kind: EMERGENCY_KINDS.AIR_OFF, ...alert };
-    const spec = resolveEmergencyConfirmSpec(confirmItem, {
-      activeJobs: activeJobsRef.current?.jobs || [],
-      airAlerts: activeJobsRef.current?.airAlerts || [],
-    });
-    const ok = await showConfirm(spec.message, {
-      title: spec.title,
+  const confirmEmergency = useCallback(async (item) => {
+    const count = estopPressCount();
+    const { message, ...options } = resolveEmergencyConfirmSpec(item);
+    const confirmed = await showConfirm(message, {
+      ...options,
       tone: "warning",
-      confirmText: spec.confirmText,
       cancelText: "取消",
-      defaultFocus: spec.defaultFocus,
-      items: spec.items,
       priority: "emergency",
     });
-    if (!ok) return { ok: false, cancelled: true };
-    const check = validateEmergencyConfirmStillValid(confirmItem, spec, {
-      activeJobs: activeJobsRef.current?.jobs || [],
-      airAlerts: activeJobsRef.current?.airAlerts || [],
-    });
-    if (!check.valid) return { ok: false, stale: true, error: check.error };
-    setBusyAction("air-off");
-    try {
-      const res = await activeJobsRef.current?.acknowledgeAirOff?.(alert);
-      return res || { ok: false, error: "确认失败，请重试" };
-    } finally {
-      setBusyAction("");
-    }
+    if (!confirmed || count !== estopPressCount()) return { ok: false, cancelled: true };
+    const jobs = activeJobsRef.current;
+    return item.kind === EMERGENCY_KINDS.HALT
+      ? jobs.acknowledgeStop(item.job)
+      : jobs.acknowledgeAirOff(item.alert);
   }, []);
-
-  // 2. 急停 / 停机未确认 → 已确认停稳（确认后复核最新状态仍一致再提交，同任务或同机含气泵逐项写全）
-  const acknowledgeHalt = useCallback(async (job) => {
-    if (!job?.jobId) return { ok: false, error: "缺少任务编号" };
-    const confirmItem = { kind: EMERGENCY_KINDS.HALT, ...job };
-    const spec = resolveEmergencyConfirmSpec(confirmItem, {
-      activeJobs: activeJobsRef.current?.jobs || [],
-      airAlerts: activeJobsRef.current?.airAlerts || [],
-    });
-    const ok = await showConfirm(spec.message, {
-      title: spec.title,
-      tone: "warning",
-      confirmText: spec.confirmText,
-      cancelText: "取消",
-      defaultFocus: spec.defaultFocus,
-      items: spec.items,
-      priority: "emergency",
-    });
-    if (!ok) return { ok: false, cancelled: true };
-    const check = validateEmergencyConfirmStillValid(confirmItem, spec, {
-      activeJobs: activeJobsRef.current?.jobs || [],
-      airAlerts: activeJobsRef.current?.airAlerts || [],
-    });
-    if (!check.valid) return { ok: false, stale: true, error: check.error };
-    setBusyAction("halt");
-    try {
-      const res = await activeJobsRef.current?.acknowledgeStop?.(job);
-      if (res?.ok) void loadRecent({ silent: true });
-      return res || { ok: false, error: "确认失败，请重试" };
-    } finally {
-      setBusyAction("");
-    }
-  }, [loadRecent]);
-
-  // 3. 解除报警（照 JogSheet 写法：复查用的最新门禁不含本次 unlock 自己的忙碌态，按钮禁用态才包含）
-  const otherBusy = Boolean(busyAction && busyAction !== "unlock");
-  const unlockGuardRef = useRef(null);
-  const unlockMachineRef = useRef("");
-  const latestUnlockGuard = resolveHeadJogGuard({
-    connectionForm: connectionForm || {},
-    connectionStatus,
-    busy: otherBusy,
-    framingBusy: false,
-    overlayStatus: "idle",
-    activeJobs: Array.isArray(activeJobs) ? activeJobs : [],
-    workingAction: "",
-  });
-  unlockGuardRef.current = latestUnlockGuard;
 
   const currentUnlockGuard = resolveHeadJogGuard({
     connectionForm: connectionForm || {},
     connectionStatus,
-    busy: Boolean(busyAction),
-    framingBusy: false,
     overlayStatus: "idle",
-    activeJobs: Array.isArray(activeJobs) ? activeJobs : [],
-    workingAction: busyAction === "unlock" ? "unlock" : "",
+    activeJobs,
+    workingAction: busyAction,
   });
 
-  const headRunnerRef = useRef(null);
-  if (!headRunnerRef.current) {
-    headRunnerRef.current = createHeadSafeActionRunner({
-      confirmFn: (message, options) => showConfirm(message, {
+  const unlockAlarm = useCallback(async (item) => {
+    const count = estopPressCount();
+    const token = item.unlockToken;
+    let stateChanged = false;
+    if (!token) return { ok: false, error: "未取得报警凭证，请刷新后重新核对" };
+    const machine = item.machineLabel || formatEmergencyMachineLabel(item.machineName, item.target);
+    const run = createHeadSafeActionRunner({
+      confirmFn: async (message, options) => (await showConfirm(message, {
         ...options,
         defaultFocus: "cancel",
         priority: "emergency",
-        ...(unlockMachineRef.current ? { items: [{ label: "目标机器", value: unlockMachineRef.current }] } : {}),
-      }),
-      postFn: (p, b) => postRef.current(p, b),
-      alertFn: showAlert,
+        items: [{ label: "目标机器", value: machine }],
+      })) && count === estopPressCount(),
+      postFn: async (path, body) => {
+        if (count !== estopPressCount()) return { data: { result: "已按急停，本次未发送" } };
+        const res = await postRef.current(path, { ...body, unlock_token: token }, { timeoutMs: unlockTimeoutMs });
+        if (res.timedOut) return { data: { result: "解除报警请求超时，不知道有没有处理成功，正在重新读取最新状态" } };
+        if (res.status === 409 && res.data?.detail?.error_code === "state_changed") {
+          stateChanged = true;
+        }
+        return res;
+      },
+      alertFn: (message, options) => options.tone === "info" && showAlert(message, options),
       onLog: (text, level) => emitDeviceLog("SAFE", text, level),
-      onWorkingChange: (kind) => setBusyAction(kind ? "unlock" : ""),
-      getLatestGuard: () => unlockGuardRef.current,
+      onWorkingChange: setBusyAction,
     });
-  }
-
-  const unlockAlarm = useCallback(async (item = null) => {
-    unlockMachineRef.current =
-      item?.machineLabel
-      || formatEmergencyMachineLabel(item?.machineName, item?.target || unlockGuardRef.current?.targetLabel || "");
-    const res = await headRunnerRef.current({ kind: "unlock" }, unlockGuardRef.current);
-    if (!res || res.status === "cancelled") return { ok: false, cancelled: true };
+    const res = await run({ kind: "unlock" }, currentUnlockGuard);
+    if (res.status === "cancelled") return { ok: false, cancelled: true };
     if (res.status === "ok" || res.status === "approval_required") return { ok: true };
-    return { ok: false, error: res.message || "解除报警没有完成，请重试" };
-  }, []);
+    return { ok: false, stateChanged, error: res.message || "解除报警没有完成，请重试" };
+  }, [currentUnlockGuard, unlockTimeoutMs]);
 
   const banners = useMemo(
     () =>
@@ -318,8 +257,7 @@ export function useHomeData({
     dismissStopped,
     dismissDone,
     dismissDraft,
-    acknowledgeAirOff,
-    acknowledgeHalt,
+    confirmEmergency,
     unlockAlarm,
   };
 }
