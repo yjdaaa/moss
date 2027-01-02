@@ -30,6 +30,7 @@ const quickFeedback = (page) => page.locator("#voice-scheme-quick-feedback");
 const feedbackOk = (page) => quickFeedback(page).evaluate((el) => el.dataset.feedbackOk === "true");
 
 await scenario("快捷方案：首次套用一次成功，新建的朗读真的绑上", withoutEdge, async ({ page, state }) => {
+  await openGroup(page, "schemes");
   await quickApply(page).click();
   await quickFeedback(page).waitFor();
   assert.equal(state.registry.slots.voice_tts.provider_id, "p_new_1", "合成必须真的绑到新建的 Edge 朗读");
@@ -44,11 +45,13 @@ await scenario("快捷方案：中途撞版本就停，不切来源，说清保�
   // 绑定合成的那一刻，别的窗口刚好改了账本
   state.beforeSlotPut = (s) => { s.registry.registry_revision += 1; s.beforeSlotPut = null; };
 }, async ({ page, state }) => {
+  await openGroup(page, "schemes");
   await quickApply(page).click();
   await quickFeedback(page).waitFor();
   assert.deepEqual(state.localSaves, [], "绑定没成功就不能改运行来源");
   assert.equal(await feedbackOk(page), false, "不能报成功");
   assert.match(await quickFeedback(page).innerText(), /没有套用.*已保存.*Edge.*没做.*合成/s);
+  await openGroup(page, "schemes");
   await quickApply(page).click();
   await page.locator('#voice-scheme-quick-feedback[data-feedback-ok="true"]').waitFor();
   assert.equal(state.providerCreates.length, 1, "重试不重复新建供应商");
@@ -63,6 +66,7 @@ await scenario("快捷方案：要绑的模型在保存后又被别处改掉，�
     s.registry.registry_revision += 1;
   };
 }, async ({ page, state }) => {
+  await openGroup(page, "schemes");
   await quickApply(page).click();
   await quickFeedback(page).waitFor();
   assert.deepEqual(state.localSaves, []);
@@ -74,9 +78,13 @@ await scenario("快捷方案：供应商账本还没读到时不能点，读到�
   withoutEdge(state);
   releaseLedger = gate(state, "registryGet");
 }, async ({ page }) => {
+  await openGroup(page, "schemes");
   assert.equal(await quickApply(page).isDisabled(), true, "还不知道有没有供应商，不能误报缺密钥");
   assert.equal(await quickApply(page).innerText(), "读取配置…");
+  const summary = page.locator("#voice-group-schemes [data-voice-group-summary]");
+  assert.equal(await summary.innerText(), "读取中…");
   releaseLedger();
+  await summary.filter({ hasNotText: "读取中…" }).waitFor({ state: "attached" });
   await quickApply(page).click();
   await quickFeedback(page).waitFor();
   assert.equal(await feedbackOk(page), true);
@@ -108,7 +116,7 @@ for (const [where, open] of [
   }],
 ]) {
   await scenario(`新建供应商（${where}）：地址换到别的源站后清空密钥，同源站只差斜杠时保留`, null, async ({ page, state }) => {
-    const form = await connect(await open(page), "自定义 HTTPS 兼容地址");
+    const form = await connect(await open(page), "自定义 OpenAI 兼容");
     const address = form.getByLabel("接口地址");
     // 先填密钥、后填地址：第一次填上的地址就是它的归属
     await form.locator("[data-key-input]").fill(NEW_KEY);
@@ -137,11 +145,11 @@ await scenario("新建供应商：粘贴密钥识别厂商后不误清；自己�
   const cfg = cfgOf(page, "voice_llm");
   await cfg.locator('[data-add-provider-btn="true"]').click();
   const pasted = "sk-or-v1-" + "fakekey0123456789abcdef0123456789";
-  await cfg.getByLabel("搜索厂商或粘贴密钥识别").fill(pasted);
+  await cfg.getByLabel("搜索服务商或粘贴密钥识别").fill(pasted);
   const recognized = await connect(cfg, "OpenRouter");
   assert.equal(await keyOf(recognized), pasted, "识别带来的密钥要跟着预填地址");
   await recognized.getByRole("button", { name: "返回" }).click();
-  await cfg.getByLabel("搜索厂商或粘贴密钥识别").fill("");
+  await cfg.getByLabel("搜索服务商或粘贴密钥识别").fill("");
   const gateway = await connect(cfg, "Ollama");
   await gateway.locator("[data-key-input]").fill(NEW_KEY);
   const before = await gateway.getByLabel("本机服务地址").inputValue();
@@ -239,8 +247,8 @@ for (const [when, hook] of [["切换前", "afterSlotPut"], ["切换途中", "bef
 }
 
 await scenario("切换：保存绑定期间，快捷方案和其他卡片一起禁用，结束后恢复", null, async ({ page, state }) => {
-  await openGroup(page, "builtin-model-asr");
   await openGroup(page, "builtin-model-tts");
+  await openGroup(page, "builtin-model-asr");
   const cfg = cfgOf(page, "voice_asr");
   const release = gate(state, "slotPut");
   await pickModel(cfg, "p_deepgram", "nova-3");

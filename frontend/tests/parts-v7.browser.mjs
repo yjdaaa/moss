@@ -548,14 +548,16 @@ try {
       await page.locator("#draw-ai-centerline").click();
       assert.match(await page.locator("#draw-ai-style-hint").innerText(), /线条雕刻层/);
 
-      // 2B) 一个通道没配（生图就绪、改图失效、文字未配）：首屏底部可见异常 + 点「换模型」可查全部三通道
+      // 2B) 一个通道没配（生图就绪、改图失效、文字未配）：底栏只报当前生图通道，三通道状态在「换模型」里
       aiMode = "partial";
       await page.locator('#draw-ai-modal button[aria-label="关闭 AI 生图"]').click();
       await page.locator("#draw-ai-generate-btn").click();
       await page.locator("#draw-ai-footer-model").filter({ hasText: "百炼" }).waitFor();
       const partialFoot = await page.locator("#draw-ai-footer-model").innerText();
-      assert.match(partialFoot, /改图配置失效/);
-      assert.match(partialFoot, /文字未设置/);
+      assert.match(partialFoot, /用百炼（qwen-image）生图/);
+      assert.match(partialFoot, /描述会发送给绑定的模型，可能产生费用/);
+      assert.doesNotMatch(partialFoot, /改图配置失效/);
+      assert.doesNotMatch(partialFoot, /文字未设置/);
       await snap(page, "16-ai-partial-channel-1440-light.png");
 
       await page.locator("#draw-ai-switch-model-btn").click();
@@ -563,6 +565,8 @@ try {
       assert.equal(await page.locator("#draw-ai-channel-draw_image").getAttribute("data-channel-ready"), "true");
       assert.equal(await page.locator("#draw-ai-channel-draw_edit").getAttribute("data-channel-ready"), "false");
       assert.equal(await page.locator("#draw-ai-channel-draw_text").getAttribute("data-channel-ready"), "false");
+      assert.match(await page.locator("#draw-ai-channel-draw_edit").innerText(), /z-image-turbo · 配置失效/);
+      assert.match(await page.locator("#draw-ai-channel-draw_text").innerText(), /未设置/);
       await snap(page, "17-ai-channels-expanded-1440-light.png");
       await page.locator("#draw-ai-config-collapse").click();
 

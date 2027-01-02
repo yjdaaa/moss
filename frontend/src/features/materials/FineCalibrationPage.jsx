@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { readFillSettings } from "../../shared/materials/fillOptions.js";
 import { readFillSettingsWithMachineCalibration } from "../../shared/device/machineProfileSync.js";
-import { isSurfaceKey, thicknessChipLabel } from "./materialLabState.js";
+import { thicknessesEqual } from "../../shared/materials/materialSelectState.js";
+import { isSurfaceKey } from "./materialLabState.js";
 import { materialLook } from "../../materials/materialLook.js";
 import {
   Button,
@@ -40,7 +41,7 @@ function FineCalibrationView({
   dryRunStatus = null,
   embedded = false,
   hideInlineBack = false,
-  backLabel = "材料",
+  backLabel = "雕刻机",
   onBack = null,
   onOpenJog = null,
   onOpenConnection = null,
@@ -84,7 +85,7 @@ function FineCalibrationView({
     const rec = cal.getStepRecord(stepId);
     if (rec?.status === "done") return "做过";
     if (rec?.status === "skipped") return "已跳过";
-    return "没做";
+    return undefined;
   };
 
   const openTestFlow = (purpose) => {
@@ -116,7 +117,7 @@ function FineCalibrationView({
       {embedded ? (
         <SplitPaneHeader
           title="让它刻得更准"
-          subtitle={`看看是哪种毛病，点进去照着做。每项都会先确认再动机器，当前进度 ${cal.progress.done} / ${cal.progress.total}。`}
+          subtitle="遇到哪种雕刻问题，点进去照着调。每项都会先确认再动机器。"
           backLabel={onBack && !hideInlineBack ? backLabel : ""}
           onBack={onBack && !hideInlineBack ? onBack : null}
           backTestId="fine-cal-back"
@@ -132,7 +133,7 @@ function FineCalibrationView({
           ) : null}
           <h1 className="m-mat-h1">让它刻得更准</h1>
           <p className="m-mat-sub">
-            看看是哪种毛病，点进去照着做。每项都会先确认再动机器，当前进度 {cal.progress.done} / {cal.progress.total}。
+            遇到哪种雕刻问题，点进去照着调。每项都会先确认再动机器。
           </p>
         </header>
       )}
@@ -148,7 +149,7 @@ function FineCalibrationView({
           <Row
             swatch={<Swatch image={materialLook(activeMaterial).swatch} />}
             title={activeMaterial}
-            subtitle={`厚度 ${thicknessChipLabel(activeThickness)}${surface ? " · 表面通用不支持后三项实测" : ""}`}
+            subtitle={surface ? "不分厚度（只刻表面） · 不支持后三项实测" : `厚度 ${activeThickness} mm`}
             value={materialNames.length > 1 || thicknessKeys.length > 1 ? (matPickerOpen ? "收起" : "换材料") : undefined}
             chevron={materialNames.length > 1 || thicknessKeys.length > 1}
             onClick={
@@ -160,8 +161,8 @@ function FineCalibrationView({
           {matPickerOpen && (materialNames.length > 1 || thicknessKeys.length > 1) ? (
             <CardBlock className="m-mat-stack">
               {materialNames.length > 1 ? (
-                <div className="m-mat-inline-actions">
-                  {materialNames.slice(0, 8).map((matName) => (
+                <div className="m-mat-inline-actions m-mat-picker-list">
+                  {materialNames.map((matName) => (
                     <Button
                       key={matName}
                       variant={matName === activeMaterial ? "pri" : "sec"}
@@ -340,25 +341,37 @@ function FineCalibrationView({
   );
 }
 
+function matchThicknessKey(keys, raw) {
+  if (!raw || !Array.isArray(keys) || keys.length === 0) return "";
+  const text = String(raw);
+  if (keys.includes(text)) return text;
+  return keys.find((k) => thicknessesEqual(k, text)) || "";
+}
+
 function useFineCalibrationSelection({ initialMaterial, initialThickness, library }) {
   const materialNames = useMemo(() => Object.keys(library.materials || {}), [library.materials]);
   const [selectedMaterial, setSelectedMaterial] = useState(initialMaterial || "");
-  const [selectedThickness, setSelectedThickness] = useState(initialThickness || "");
+  const [selectedThickness, setSelectedThickness] = useState(initialThickness ? String(initialThickness) : "");
 
-  const activeMaterial = selectedMaterial && library.materials[selectedMaterial]
+  useEffect(() => {
+    setSelectedMaterial(initialMaterial || "");
+    setSelectedThickness(initialThickness ? String(initialThickness) : "");
+  }, [initialMaterial, initialThickness]);
+
+  const activeMaterial = selectedMaterial && library.materials?.[selectedMaterial]
     ? selectedMaterial
-    : initialMaterial && library.materials[initialMaterial]
+    : initialMaterial && library.materials?.[initialMaterial]
       ? initialMaterial
       : materialNames[0] || initialMaterial || "椴木";
   const thicknessKeys = useMemo(
     () => sortedThicknessKeys(library.materials?.[activeMaterial]),
     [library.materials, activeMaterial],
   );
-  const activeThickness = selectedThickness && thicknessKeys.includes(selectedThickness)
-    ? selectedThickness
-    : initialThickness && thicknessKeys.includes(String(initialThickness))
-      ? String(initialThickness)
-      : thicknessKeys[0] || initialThickness || "3";
+  const activeThickness =
+    matchThicknessKey(thicknessKeys, selectedThickness)
+    || matchThicknessKey(thicknessKeys, initialThickness)
+    || thicknessKeys[0]
+    || (initialThickness ? String(initialThickness) : "3");
 
   return {
     materialNames,

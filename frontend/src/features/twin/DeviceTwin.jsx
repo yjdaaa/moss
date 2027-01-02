@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useMemo, useRef, useEffect } from "react";
-import { Maximize2, Minimize2 } from "lucide-react";
+import { AlertTriangle, Maximize2, Minimize2 } from "lucide-react";
 import { normalizeWorkflowStatus } from "../../state/statusNormalize.js";
 import { workflowDetails } from "../../shared/job/approvalState.js";
 import { useTwinToolpath } from "./useTwinToolpath.js";
@@ -12,7 +12,7 @@ import { showAlert } from "../../ui/appDialog.js";
 import { parseGcodeAsync } from "../../twin/gcodeWorkerClient.js";
 import { readFoldOpen, writeFoldOpen } from "../../shared/lib/foldState.js";
 import { TwinStage3D } from "./TwinStage3D.jsx";
-import { Button, LinkButton, Sheet, Segmented, SplitPaneHeader, Switch, Row, useTheme } from "../../ui/index.js";
+import { Button, Empty, LinkButton, Sheet, Segmented, SplitPaneHeader, Switch, Row, useTheme } from "../../ui/index.js";
 import { onEstopPressed } from "../../shared/job/estopBus.js";
 import { formatTwinClock, resolveTwinLiveProgress } from "./twinSheetState.js";
 import { useTwinMachine } from "./useTwinMachine.js";
@@ -262,6 +262,7 @@ export default function DeviceTwin({
   }, [toolpath, workspace]);
 
   const localImportSeqRef = useRef(0);
+  const lastAttemptedWorkflowRef = useRef(null);
   const resetToDemoToolpath = useCallback(() => {
     if (!canResetTwinToDemo({ jobStatus, jobSendResult })) return false;
     localImportSeqRef.current += 1;
@@ -279,6 +280,7 @@ export default function DeviceTwin({
   // 加载指定 workflow 的刀路（委托给 useTwinToolpath，提交时同步选中任务与状态快照）
   const loadWorkflowToolpath = useCallback(async (wf) => {
     if (!wf) return false;
+    lastAttemptedWorkflowRef.current = wf;
     localImportSeqRef.current += 1;
     return loadToolpathWorkflow(wf, {
       onCommitted: (committedWf) => {
@@ -410,43 +412,76 @@ export default function DeviceTwin({
     writeFoldOpen("twin-timeline", !more);
     setMore(!more);
   };
+  const handleRetryLoad = useCallback(() => {
+    const target = lastAttemptedWorkflowRef.current || source;
+    if (target) {
+      void loadWorkflowToolpath(target);
+      return;
+    }
+    void fetchRecentWorkflows();
+  }, [source, loadWorkflowToolpath, fetchRecentWorkflows]);
+
   const live = driveMode !== "sim";
   const progress = driveMode === "job"
     ? resolveTwinLiveProgress({ toolpath, sendResult: jobSendResult, telemetry: effectiveTelemetry })
     : { known: effectiveTelemetry.online, label: effectiveTelemetry.online ? activePose.sourceLabel : "未读到坐标" };
+  const stageError = Boolean(loadError);
   const content = (
     <>
       <div className={inspect ? "m-twin-inspect" : "m-twin-stage"} data-testid="twin-stage-box">
-        {loadError ? <p role="alert" className="m-twin-warning">{loadError}</p> : <TwinStage3D key={inspect ? "inspect" : "simple"} minimal={!inspect} view={view} theme={theme}
-              workspace={workspace}
-              toolpath={toolpath}
-              pose={activePose}
-              playback={stagePlayback}
-              showZAxis={hasZAxis}
-              showRapid={showRapid}
-              followHead={followHead}
-              onToggleRapid={() => setShowRapid((v) => !v)}
-              onToggleFollow={() => setFollowHead((v) => !v)}
-            />}
+        {stageError ? (
+          <div className="m-twin-state" data-testid="twin-state-error">
+            <Empty
+              icon={<AlertTriangle aria-hidden="true" />}
+              title="暂时读不到雕刻路线"
+              detail={loadError}
+              actions={
+                <Button size="sm" variant="sec" onClick={handleRetryLoad} data-testid="twin-retry-btn">
+                  重试
+                </Button>
+              }
+            />
+          </div>
+        ) : (
+          <TwinStage3D
+            key={inspect ? "inspect" : "simple"}
+            minimal={!inspect}
+            view={view}
+            theme={theme}
+            workspace={workspace}
+            toolpath={toolpath}
+            pose={activePose}
+            playback={stagePlayback}
+            showZAxis={hasZAxis}
+            showRapid={showRapid}
+            followHead={followHead}
+            onToggleRapid={() => setShowRapid((v) => !v)}
+            onToggleFollow={() => setFollowHead((v) => !v)}
+          />
+        )}
       </div>
       <TwinControls
         view={view}
         setView={setView}
+        hideViewToggle={inspect}
+        stageDisabled={stageError}
         liveActive={live}
         liveProgress={progress}
         playbackPlaying={simPlaying}
-        canControlPlayback={!live && hasToolpathGeometry(toolpath)}
+        canControlPlayback={!stageError && !live && hasToolpathGeometry(toolpath)}
         togglePlayback={toggleSimPlay}
         progressValue={Math.round(simProgress * 1000)}
         seekPlayback={seekSim}
         elapsedText={formatTwinClock(activePose.elapsedSeconds)}
         totalText={formatTwinClock(toolpath.estimatedSeconds)}
       />
-      <div className="m-twin-caption" role="status">
-        {loadingWorkflow ? "正在读取雕刻路线…" : gcodeSourceLabel}
-        {activeLayerStatus && <span> · {activeLayerStatus.progressText}</span>}
-      </div>
-      {!more && boundsWarning && <p role="alert" className="m-twin-warning">{boundsWarning}</p>}
+      {!stageError ? (
+        <div className="m-twin-caption" role="status">
+          {loadingWorkflow ? "正在读取雕刻路线…" : gcodeSourceLabel}
+          {!more && activeLayerStatus ? <span> · {activeLayerStatus.progressText}</span> : null}
+        </div>
+      ) : null}
+      {!stageError && !more && boundsWarning && <p role="alert" className="m-twin-warning">{boundsWarning}</p>}
       <div hidden={!more} className="m-twin-tools" data-testid="twin-tools">
         <Segmented label="信号来源" value={driveMode}
           options={[{ value: "sim", label: "推演" }, { value: "job", label: "跟随任务" }, { value: "telemetry", label: "实机坐标" }]}
@@ -481,7 +516,6 @@ export default function DeviceTwin({
           fetchRecentWorkflows={fetchRecentWorkflows}
           loadingWorkflow={loadingWorkflow}
           handleLocalGcodeImport={handleLocalGcodeImport}
-          activeLayerStatus={activeLayerStatus}
           toolpath={toolpath}
           workspace={workspace}
           updateMaterialConfig={updateMaterialConfig}
@@ -539,7 +573,7 @@ export default function DeviceTwin({
       >
         <SplitPaneHeader
           title="立体看看"
-          subtitle={loadingWorkflow ? "正在读取雕刻路线…" : gcodeSourceLabel}
+          subtitle={loadingWorkflow ? "正在读取雕刻路线…" : stageError ? "暂时读不到雕刻路线" : null}
           actions={
             <>
               <Button size="sm" variant="sec" aria-expanded={more} onClick={toggleDetails}>

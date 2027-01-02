@@ -28,6 +28,26 @@
   background-position: center;
 }
 
+.m-camera .m-camera-viewport.is-compact {
+  height: 148px;
+  min-height: 136px;
+}
+
+.m-camera.is-embedded .m-camera-viewport.is-compact {
+  height: 148px;
+  min-height: 136px;
+}
+
+.m-camera .m-camera-viewport.is-compact .m-empty {
+  padding: 12px 16px;
+}
+
+.m-camera .m-camera-viewport.is-compact .m-empty-ic {
+  width: 40px;
+  height: 40px;
+  margin-bottom: 8px;
+}
+
 .m-camera .m-camera-viewport.is-zoomed {
   cursor: grab;
   touch-action: none;
@@ -135,6 +155,12 @@
   gap: 8px;
 }
 
+.m-camera .m-camera-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .m-camera .m-camera-notices {
   display: flex;
   flex-direction: column;
@@ -167,9 +193,9 @@
   color: var(--m-ink);
 }
 
-/* 视频源分段切换条（保持 tablist / tab 无障碍语义） */
-.m-camera .m-camera-tabs-wrap {
-  padding: 12px 16px 6px;
+/* 视频源分段切换条（保持 tablist / tab 无障碍语义，位于画面下方、设置分组上方） */
+.m-camera .m-camera-tabs-bar {
+  margin-bottom: 16px;
 }
 
 .m-camera .m-camera-tabs {
@@ -217,22 +243,7 @@
 }
 
 .m-camera .m-camera-select {
-  appearance: auto;
   max-width: min(260px, 58vw);
-  min-height: 36px;
-  padding: 0 4px;
-  font-size: var(--m-fs-14);
-  font-weight: 500;
-  color: var(--m-acc);
-  background: transparent;
-  border: 0;
-  text-align: right;
-  cursor: pointer;
-}
-
-.m-camera .m-camera-select:disabled {
-  opacity: 0.48;
-  cursor: default;
 }
 
 .m-camera .m-camera-note {
@@ -292,31 +303,21 @@
   flex-direction: column;
 }
 
-.m-camera .m-camera-device-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.m-camera .m-camera-divider-top {
-  position: relative;
-}
-
-.m-camera .m-camera-divider-top::before {
-  content: "";
-  position: absolute;
-  left: 16px;
-  right: 0;
-  top: 0;
-  height: 1px;
-  background: var(--m-line);
-  transform: scaleY(0.5);
-  transform-origin: top;
-}
-
 .m-camera .m-camera-source-cards {
   margin-top: 0;
   margin-bottom: 18px;
+}
+
+.m-camera .m-camera-source-cards[data-count="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+html.is-tablet-portrait .m-camera .m-camera-source-cards[data-count="3"] {
+  gap: 10px;
+}
+
+html.is-tablet-portrait .m-camera .m-camera-source-cards[data-count="3"] .m-split-card-btn {
+  padding: 12px 10px;
 }
 
 .m-camera.is-embedded .m-camera-stage {
@@ -354,15 +355,27 @@ html.is-phone .m-camera .m-camera-tab svg {
   display: none;
 }
 
-html:is(.is-phone, .is-tablet) .m-camera .m-camera-select {
-  min-height: 44px;
-  font-size: var(--m-fs-15);
-}
-
 html.is-phone .m-camera .m-camera-toolbar {
   justify-content: center;
+  gap: 8px;
+  padding: 10px;
 }
 
-html:is(.is-phone, .is-tablet) .m-camera .m-camera-toolbar .m-btn {
+html.is-phone .m-camera .m-camera-toolbar-group {
+  justify-content: center;
+  gap: 6px;
+}
+
+html.is-handset .m-camera .m-camera-toolbar .m-btn {
+  padding-inline: 10px;
+  font-size: var(--m-fs-13);
+}
+
+html.is-handset .m-camera .m-camera-zoom-group {
+  gap: 4px;
+}
+
+html:is(.is-phone, .is-tablet) .m-camera .m-camera-toolbar .m-btn,
+html:is(.is-phone, .is-tablet) .m-camera .m-chip {
   min-height: 44px;
 }

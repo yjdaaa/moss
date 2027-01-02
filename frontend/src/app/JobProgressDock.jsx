@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { OctagonX, Wind } from "lucide-react";
+import { OctagonX } from "lucide-react";
 import { DEFAULT_READ_TIMEOUT_MS, getJson } from "../api/client.js";
 import { Button, LinkButton, ProgressBar, Sheet } from "../ui/index.js";
 import { RunJob } from "../features/run/RunJob.jsx";
@@ -66,7 +66,7 @@ function writeMinimized(value) {
 
 // 只协调面板显示。任务身份、按钮权限、轮询和所有操作仍由外壳唯一的 useActiveJobs 提供。
 export function useRunPanel(state, connectionStatus, homeData, send, activeJobCount) {
-  const { jobs, airAlerts, error, setNote } = state;
+  const { jobs, error, setNote } = state;
   const liveMachineStatus = connectionStatus?.connected ? connectionStatus.liveStatus : null;
   const external = !jobs.length && liveMachineStatus?.non_idle && !liveMachineStatus.local_active
     ? liveMachineStatus : null;
@@ -83,12 +83,15 @@ export function useRunPanel(state, connectionStatus, homeData, send, activeJobCo
     return () => setTracking(prev => prev.filter(item => item !== id));
   }, []);
   const cycleSend = () => setTracking(prev => prev.length > 1 ? [...prev.slice(1), prev[0]] : prev);
-  const [alarmOpen, setAlarmOpen] = useState(false);
+  const [passiveOpen, setPassiveOpen] = useState(false);
   const [tuneRequest, setTuneRequest] = useState({ key: "", nonce: 0 });
   const [machines, setMachines] = useState([]);
   const lostSend = Boolean(send.isJobActive && send.pollSafetyNotice && send.activeWorkflowId
     && !jobs.some(job => job.workflowId === send.activeWorkflowId));
-  const alarmOnly = external?.state === "Alarm" && !airAlerts.length && !tracking.length && !lostSend;
+  const alarmOnly = external?.state === "Alarm" && !tracking.length && !lostSend;
+  const haltOnly = jobs.length > 0 && jobs.every((j) => j.stateUnknown) && !tracking.length && !lostSend;
+  const passiveOnly = alarmOnly || haltOnly;
+  const prevPassiveRef = useRef(passiveOnly);
   const needNames = jobs.length > 0 || Boolean(external);
   useEffect(() => {
     if (!needNames) return undefined;
@@ -107,21 +110,27 @@ export function useRunPanel(state, connectionStatus, homeData, send, activeJobCo
 
   const lastIds = useRef(null);
   useEffect(() => {
+    const prevIds = lastIds.current;
     const ids = jobs.filter(j => !j.stateUnknown && (j.workflowId || j.framing)).map(j => j.jobId || j.workflowId);
-    if (lastIds.current && ids.some(id => !lastIds.current.includes(id))) setCollapsed(false);
+    if (prevIds && ids.some(id => !prevIds.includes(id))) setCollapsed(false);
     if (!jobs.length && !tracking.length) setLandscapeOpen(false);
-    if (ids.length || lastIds.current || activeJobCount === 0) lastIds.current = ids;
-    if (!alarmOnly) setAlarmOpen(false);
-  }, [jobs, tracking, activeJobCount, alarmOnly]);
+    if (ids.length || prevIds || activeJobCount === 0) lastIds.current = ids;
+    // 若用户原本正开着任务面板看雕刻进度，随后因急停/断线进入停机未确认态，保持面板不突兀关闭；
+    // 刷新页面或初次直接进入报警/停稳未确认态时不自动弹开，由顶部红条承担提醒，点顶栏胶囊可随时手动打开。
+    const hadActiveOpen = !prevPassiveRef.current && (short ? landscapeOpen : !collapsed) && Boolean(prevIds?.length);
+    if (haltOnly && hadActiveOpen) setPassiveOpen(true);
+    else if (!passiveOnly) setPassiveOpen(false);
+    prevPassiveRef.current = passiveOnly;
+  }, [jobs, tracking, activeJobCount, passiveOnly, haltOnly, collapsed, landscapeOpen, short]);
 
   const selectOpen = useCallback((openNext) => {
-    if (alarmOnly) setAlarmOpen(openNext);
+    if (passiveOnly) setPassiveOpen(openNext);
     if (short) setLandscapeOpen(openNext);
     else {
       setCollapsed(!openNext);
       writeMinimized(!openNext);
     }
-  }, [alarmOnly, short]);
+  }, [passiveOnly, short]);
   const open = useCallback(() => selectOpen(true), [selectOpen]);
   const hide = useCallback(() => {
     setTuneRequest((prev) => (prev.key ? { key: "", nonce: prev.nonce } : prev));
@@ -203,10 +212,10 @@ export function useRunPanel(state, connectionStatus, homeData, send, activeJobCo
   }, [liveMachineStatus?.target_key, reportEstop, setNote]);
 
   const single = jobs.length === 1 ? jobs[0] : null;
-  const hasDetail = Boolean(jobs.length || external || airAlerts.length || lostSend);
+  const hasDetail = Boolean(jobs.length || external || lostSend);
   const available = hasDetail || state.lingering || tracking.length > 0;
-  const mustShowAir = airAlerts.some(item => item.canAcknowledge);
-  const expanded = available && (!alarmOnly || alarmOpen) && (mustShowAir || (short ? landscapeOpen : !collapsed));
+  // 气泵/停稳/报警提醒已统一由全站唯一顶部红条承担，任务面板不再因此自动弹开盖住导航或压掉发送遮罩
+  const expanded = available && (!passiveOnly || passiveOpen) && (short ? landscapeOpen : !collapsed);
   const stale = Boolean((error && jobs.length) || lostSend);
   const workFor = (job) => {
     const record = homeData.recentWorks.find(w => w.workflow_id === job.workflowId && w.status === "sending");
@@ -217,9 +226,8 @@ export function useRunPanel(state, connectionStatus, homeData, send, activeJobCo
       : single?.stateUnknown ? "等你确认停稳"
         : single?.framing ? (single.paused ? "走边框已暂停" : "正在走边框")
           : single ? (single.workflowId ? `正在雕刻 ${single.percentText}` : "设备操作中")
-            : airAlerts.length ? "请手动关气泵"
-              : external ? external.label_zh
-                : tracking.length ? "查看发送进度" : "已结束";
+            : external ? external.label_zh
+              : tracking.length ? "查看发送进度" : "已结束";
   const ongoing = jobs.some(job => !job.stateUnknown);
   const work = single && ongoing ? workFor(single) : null;
   const externalRunning = Boolean(external && external.state !== "Alarm");
@@ -243,7 +251,6 @@ export function useRunPanel(state, connectionStatus, homeData, send, activeJobCo
     note: state.note,
     dryRun: Boolean(homeData?.dryRunEnabled),
     cameraEnabled,
-    mustShowAir,
     workFor,
     resolveMachineName,
     cancel: state.cancel,
@@ -251,21 +258,21 @@ export function useRunPanel(state, connectionStatus, homeData, send, activeJobCo
   } : null;
   return {
     state, available, expanded, open, hide, banner, single, workFor, external, text,
-    estop, estopExternal, mustShowAir, stale, lostSend, send, tracking, register, cycleSend,
-    showSend: showSend && !mustShowAir, setShowSend, hasDetail,
+    estop, estopExternal, stale, lostSend, send, tracking, register, cycleSend,
+    showSend, setShowSend, hasDetail,
     resolveMachineName, tuneRequest, openTask, openSend, openTune,
   };
 }
 
 export function JobProgressDock({ run, cameraEnabled, onNavigate, onOpenTwin, onOpenConnection, dryRunStatus }) {
-  const { state, external, single, mustShowAir, lostSend, send, resolveMachineName, tuneRequest } = run;
-  const { jobs, busy, note, airAlerts, error, acknowledgeAirOff, acknowledgeStop } = state;
+  const { state, external, single, lostSend, send, resolveMachineName, tuneRequest } = run;
+  const { jobs, note, error } = state;
   const visible = Boolean(run.expanded && !(run.tracking.length && run.showSend));
 
   if (!visible) return null;
   const sd = Number.isFinite(external?.sd_percent) ? Math.max(0, Math.min(100, external.sd_percent)) : null;
-  const title = run.stale ? "状态未知" : mustShowAir ? "请手动关闭气泵"
-    : single?.stateUnknown ? "请确认停稳"
+  const title = run.stale ? "状态未知"
+    : single?.stateUnknown ? "任务状态未知"
       : single?.framing ? (single.paused ? "走边框已暂停" : "正在走边框")
         : single?.workflowId ? "正在雕刻"
           : external ? "激光机实时动态" : jobs.length ? "激光任务" : "任务进度";
@@ -295,21 +302,11 @@ export function JobProgressDock({ run, cameraEnabled, onNavigate, onOpenTwin, on
   );
   return (
     <Sheet open id="job-progress-dock" originSelector="#nav-hardware-status" className="m-run" size={single?.workflowId && !single.framing && !single.stateUnknown ? "np" : "md"}
-      layer={single?.framing ? "preview" : "sheet-2"} preserveInputFocus title={title} onClose={run.hide} canClose={!mustShowAir}
-      headerLeft={mustShowAir ? null : <LinkButton id="job-progress-minimize" onClick={run.hide}>收起</LinkButton>}
+      layer={single?.framing ? "preview" : "sheet-2"} preserveInputFocus title={title} onClose={run.hide} canClose
+      headerLeft={<LinkButton id="job-progress-minimize" onClick={run.hide}>收起</LinkButton>}
       headerRight={null}
       footer={note || jobs.some(j => j.canEstop) || external ? footer : null}>
       <div className="m-run-list" id="job-progress-scroll">
-        {airAlerts.map((item, i) => (
-          <div className="m-run-warning" key={item.jobId} id={`job-air-off-alert-${i}`} role="alert">
-            <strong><Wind /> 请手动关闭气泵 · {resolveMachineName(item.target) || item.target || "设备未知"}</strong>
-            <div>{item.hint}</div>
-            {item.canAcknowledge ? (
-              <Button variant="pri" id={`job-air-off-ack-${i}`} disabled={busy}
-                onClick={() => acknowledgeAirOff(item)}>我已关闭气泵</Button>
-            ) : <span>请在电脑端确认</span>}
-          </div>
-        ))}
         {error && <div className="m-run-warning" role="alert">状态未知，机器可能仍在运行。{error}</div>}
         {send.pollSafetyNotice && send.isJobActive && <div className="m-run-warning" role="alert">
           {send.pollSafetyNotice}
@@ -331,21 +328,15 @@ export function JobProgressDock({ run, cameraEnabled, onNavigate, onOpenTwin, on
             autoTuneNonce={tuneRequest?.key && tuneRequest.key === (job.jobId || job.workflowId) ? tuneRequest.nonce : 0}
             state={state} compact={!single} shortId={shortTaskId(job.workflowId || job.jobId)}
             dryRun={dryRunStatus?.enabled} send={send}
-            onOpenConnection={mustShowAir ? null : onOpenConnection}
-            onCamera={cameraEnabled && !mustShowAir ? () => { run.hide(); onNavigate("/device/camera"); } : null}
-            onTwin={mustShowAir ? null : (record) => { run.hide(); onOpenTwin(record); }}>
-            {job.canAcknowledgeStop && (
-              <Button id={`job-progress-ack-${i}`} disabled={busy} variant="pri" onClick={() => acknowledgeStop(job)}>
-                已确认停稳
-              </Button>
-            )}
-          </RunJob>
+            onOpenConnection={onOpenConnection}
+            onCamera={cameraEnabled ? () => { run.hide(); onNavigate("/device/camera"); } : null}
+            onTwin={(record) => { run.hide(); onOpenTwin(record); }} />
         ))}
         {hasMultiCancelNote && (
           <p className="m-run-shared-note">「停下来」只停对应任务，停稳后会尝试记住刻到哪，材料别挪动。</p>
         )}
         {!run.hasDetail && <p id="job-progress-ended">已结束</p>}
-        {run.tracking.length > 0 && !mustShowAir && <Button onClick={() => run.setShowSend(true)}>查看发送详情</Button>}
+        {run.tracking.length > 0 && <Button onClick={() => run.setShowSend(true)}>查看发送详情</Button>}
       </div>
     </Sheet>
   );

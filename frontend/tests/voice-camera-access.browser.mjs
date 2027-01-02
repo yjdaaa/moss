@@ -5,7 +5,7 @@
 // Run: node tests/voice-camera-access.browser.mjs (from frontend/)；MOSS_TEST_ONLY=<名称片段> 只跑一部分，MOSS_TEST_SHOTS=<目录> 另存截图。
 import assert from "node:assert/strict";
 import path from "node:path";
-import { openTestEnv, registerFixtureMount } from "./_harness.mjs";
+import { openTestEnv, readPickerMenu, registerFixtureMount } from "./_harness.mjs";
 
 const SHOTS = process.env.MOSS_TEST_SHOTS || "";
 const DEFAULT_CAMERAS = {
@@ -200,7 +200,7 @@ scenario("USB：两台同名时让用户选，选完才确认并保存", { sysDe
   await page.locator(usbSwitch).click();
   await note("warn").filter({ hasText: "认不准" }).waitFor();
   assert.equal(await dialog.count(), 0);
-  const options = await page.locator("#camera-usb-voice-choice option").allInnerTexts();
+  const options = (await readPickerMenu(page.locator("#camera-usb-voice-choice"))).map((item) => item.label);
   assert.ok(!options.some((text) => text.includes("FaceTime")), "待选列表里不能有内置摄像头");
   await page.locator("#camera-usb-voice-choice").selectOption("sys-c920-b");
   await answer("允许");
@@ -271,7 +271,7 @@ scenario("USB：拒绝后不绑定，重插和重进页面都不再问，仍能�
 scenario("USB：等待时插了多台，让用户选，不猜", { cameras: { usb_enabled: true }, sysDevices: [FACETIME, C920, DESK] }, async ({ page, saves, dialog, answer }) => {
   await page.locator(pendingLine).filter({ hasText: "插了多台" }).waitFor();
   assert.equal(await dialog.count(), 0);
-  const options = await page.locator("#camera-usb-voice-choice option").allInnerTexts();
+  const options = (await readPickerMenu(page.locator("#camera-usb-voice-choice"))).map((item) => item.label);
   assert.deepEqual(options, ["请选择", "Logitech C920", "台面摄像头"]);
   await page.locator("#camera-usb-voice-choice").selectOption("sys-desk");
   await answer("允许");
@@ -317,7 +317,7 @@ scenario("USB：以前选过 A，现在插着认不准的外置：让用户选",
 
 scenario("USB：已打开的 A 不在、插着 B：不追问，但能手动改选 B", { cameras: { ...SAVED_A, usb_enabled: true } }, async ({ page, saves, dialog, answer }) => {
   await page.locator(pendingLine).filter({ hasText: "「旧摄像头 A」没插着" }).waitFor();
-  assert.deepEqual(await page.locator("#camera-usb-voice-choice option").allInnerTexts(), ["请选择", "Logitech C920"]);
+  assert.deepEqual((await readPickerMenu(page.locator("#camera-usb-voice-choice"))).map((item) => item.label), ["请选择", "Logitech C920"]);
   await page.waitForTimeout(300);
   assert.equal(await dialog.count(), 0, "用户选的是 A，不能一插 B 就问");
   assert.deepEqual(saves(), []);
@@ -486,7 +486,7 @@ scenario("默认项与更多选项：每次只存改动的那项，名单最后�
     return saves().at(-1);
   };
   await page.locator("#camera-voice-default").waitFor();
-  const choices = await page.locator("#camera-voice-default option").evaluateAll((items) => items.map((item) => item.value));
+  const choices = (await readPickerMenu(page.locator("#camera-voice-default"))).map((item) => item.value);
   assert.deepEqual(choices, ["ask", "xiaozhi", "usb"], "没允许的局域网不列出来");
   await page.locator("#camera-voice-default").selectOption("usb");
   assert.deepEqual(await saved(1), { voice_cameras: { default_source: "usb" } });

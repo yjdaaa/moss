@@ -20,14 +20,10 @@ import {
   manualAirOffAlertsView,
 } from "../src/shared/job/jobProgressState.js";
 import {
-  SEVERITY,
   applyEvents,
   detectAlerts,
-  dismissAlert,
-  dismissOnAction,
   emptyMemory,
   emptyStack,
-  expireAlerts,
 } from "../src/shared/alerts/alertsState.js";
 import {
   describeMachinePeripherals,
@@ -87,10 +83,10 @@ const SAMPLE_LAYERS = [
   },
 ];
 
-test("逐层摘要与气泵文案：刻法、功率 %、速度 mm/min、遍数、气泵 开(M8)/开(M7)/关 与切割层标记", () => {
+test("逐层摘要与气泵文案：刻法、功率 %、速度 mm/min、遍数、气泵 开/关（界面不暴露 M7/M8）与切割层标记", () => {
   assert.equal(formatLayerAirLabel({ air: false, air_command: "M8" }), "关");
-  assert.equal(formatLayerAirLabel({ air: true, air_command: "M8" }), "开(M8)");
-  assert.equal(formatLayerAirLabel({ air: true, air_command: "m7" }), "开(M7)");
+  assert.equal(formatLayerAirLabel({ air: true, air_command: "M8" }), "开");
+  assert.equal(formatLayerAirLabel({ air: true, air_command: "m7" }), "开");
   assert.equal(formatLayerCraftLabel({ kind: "image", mode: "raster" }), "光栅扫描");
   assert.equal(formatLayerCraftLabel({ kind: "engrave", vector_style: "outline" }), "矢量轮廓");
   assert.equal(formatLayerCraftLabel({ kind: "engrave", vector_style: "fill" }), "矢量填充");
@@ -106,12 +102,14 @@ test("逐层摘要与气泵文案：刻法、功率 %、速度 mm/min、遍数�
 
   assert.equal(rows[1].label, "矢量雕刻");
   assert.equal(rows[1].craftLabel, "矢量填充");
-  assert.equal(rows[1].paramsText, "功率 45% · 1600 mm/min · 1 遍 · 气泵 开(M7)");
+  assert.equal(rows[1].paramsText, "功率 45% · 1600 mm/min · 1 遍 · 气泵 开");
+  assert.equal(rows[1].airCommand, "M7");
   assert.equal(rows[1].isCut, false);
 
   assert.equal(rows[2].label, "切割");
   assert.equal(rows[2].craftLabel, "轮廓切割");
-  assert.equal(rows[2].paramsText, "功率 85% · 360 mm/min · 2 遍 · 气泵 开(M8)");
+  assert.equal(rows[2].paramsText, "功率 85% · 360 mm/min · 2 遍 · 气泵 开");
+  assert.equal(rows[2].airCommand, "M8");
   assert.equal(rows[2].isCut, true);
 });
 
@@ -190,7 +188,8 @@ test("上传 G-code air_assist_notice 与多图层预览图反色规则（只对
   assert.equal(singleRasterDetails.previewInvert, true);
 });
 
-test("手动关气泵提示：出现为黄色粘性需处理提示、超时与关闭操作均不消除、确认清除后同步解除", () => {
+test("手动关气泵提示：收进全站唯一顶部红条判定，不在 AlertStack 重复叠卡，确认清除后同步解除", async () => {
+  const { deriveEmergencyAlerts } = await import("../src/shared/alerts/emergencyAlerts.js");
   const hint = "连接中断或停机未确认，软件无法确保已发送 M9 关闭气泵，请立即到机器旁检查并手动关闭气泵";
   const stopTargetsPayload = {
     jobs: [
@@ -226,7 +225,7 @@ test("手动关气泵提示：出现为黄色粘性需处理提示、超时与�
   ]);
   assert.deepEqual(acknowledgeAirOffPayload(alerts[0]), { job_id: "wf-air-1", confirmed: true });
 
-  // 后续走边框覆盖了 uncertain_jobs（jobs 变空），manual_air_off_alerts 仍保留且胶囊文案提示关气泵
+  // 后续走边框覆盖了 uncertain_jobs（jobs 变空），manual_air_off_alerts 仍保留并继续由顶部红条显示
   const afterFraming = manualAirOffAlertsView({
     jobs: [],
     air_assist_manual_off_required: true,
@@ -235,33 +234,24 @@ test("手动关气泵提示：出现为黄色粘性需处理提示、超时与�
   });
   assert.equal(afterFraming.length, 1);
 
-  // 全局醒目提示栈：黄色粘性（ACTION）、requireAck=true、超时与 dismissAlert 都不消失
+  const emergency = deriveEmergencyAlerts({ activeJobs: [], airAlerts: afterFraming });
+  assert.equal(emergency.length, 1);
+  assert.equal(emergency[0].kind, "air-off");
+  assert.equal(emergency[0].actionLabel, "我已关闭气泵");
+  assert.equal(emergency[0].canConfirm, true);
+  assert.doesNotMatch(emergency[0].detail, /\bM9\b/);
+
+  // AlertStack 不再重复生成 manual-air-off 卡片
   let memory = emptyMemory();
   let stack = emptyStack();
   const T0 = 1_000_000;
-  const r1 = detectAlerts(memory, { manualAirOff: afterFraming }, T0);
+  const r1 = detectAlerts(memory, { jobs: [] }, T0);
   memory = r1.memory;
   stack = applyEvents(stack, r1.events, T0);
-
-  const card = stack.items.find((it) => it.key === "manual-air-off");
-  assert.ok(card, "应生成 manual-air-off 醒目提示");
-  assert.equal(card.severity, SEVERITY.ACTION);
-  assert.equal(card.sticky, true);
-  assert.equal(card.requireAck, true);
-  assert.equal(card.actionLabel, "我已关闭气泵");
-  assert.equal(dismissOnAction(card), false);
-
-  stack = expireAlerts(stack, T0 + 120_000);
-  assert.ok(stack.items.some((it) => it.key === "manual-air-off"), "未确认前超时不得自动消失");
-
-  stack = dismissAlert(stack, "manual-air-off");
-  assert.ok(stack.items.some((it) => it.key === "manual-air-off"), "requireAck 提示不得未经确认直接关掉");
-
-  // 用户点「我已关闭气泵」经后端 acknowledge-stop 清除后，提醒解除
-  const r2 = detectAlerts(memory, { manualAirOff: [] }, T0 + 5_000);
-  memory = r2.memory;
-  stack = applyEvents(stack, r2.events, T0 + 5_000);
   assert.equal(stack.items.some((it) => it.key === "manual-air-off"), false);
+
+  // 用户点「我已关闭气泵」经后端 acknowledge-stop 清除后，顶部红条同步解除
+  assert.deepEqual(deriveEmergencyAlerts({ activeJobs: [], airAlerts: [] }), []);
 });
 
 test("作业坞与数字孪生逐层进度：跟踪当前第几层、刻法与气泵状态", () => {
@@ -276,15 +266,15 @@ test("作业坞与数字孪生逐层进度：跟踪当前第几层、刻法与�
   );
   assert.equal(
     resolveActiveLayerAtPreparedLine(SAMPLE_LAYERS, 49).progressText,
-    "第 2 / 3 层 · 矢量雕刻（矢量填充）· 气泵 开(M7)",
+    "第 2 / 3 层 · 矢量雕刻（矢量填充）· 气泵 开",
   );
   assert.equal(
     resolveActiveLayerAtPreparedLine(SAMPLE_LAYERS, 73).progressText,
-    "第 3 / 3 层 · 切割（轮廓切割）· 气泵 开(M8)",
+    "第 3 / 3 层 · 切割（轮廓切割）· 气泵 开",
   );
   assert.equal(
     resolveActiveLayerAtPreparedLine(SAMPLE_LAYERS, 100).progressText,
-    "第 3 / 3 层 · 切割（轮廓切割）· 气泵 开(M8)",
+    "第 3 / 3 层 · 切割（轮廓切割）· 气泵 开",
   );
 
   const views = jobsView(
@@ -310,7 +300,7 @@ test("作业坞与数字孪生逐层进度：跟踪当前第几层、刻法与�
   );
   const runningView = views.find((v) => v.jobId === "wf-lay-1");
   const unknownView = views.find((v) => v.jobId === "wf-lay-unk");
-  assert.equal(runningView.layerText, "第 3 / 3 层 · 切割（轮廓切割）· 气泵 开(M8)");
+  assert.equal(runningView.layerText, "第 3 / 3 层 · 切割（轮廓切割）· 气泵 开");
   assert.equal(unknownView.layerText, "", "未知态不猜测当前执行到哪一层");
 
   // 2. 数字孪生 G-code 解析：追踪 ; LAYER 注释与 M7/M8/M9 实时模态
@@ -419,8 +409,8 @@ test("SSR 组件核验：PreviewImage 图例开关、SendConfirmDialog 逐层及
     assert.ok(confirmHtml.indexOf("1. 图片雕刻") < confirmHtml.indexOf("2. 线条雕刻") && confirmHtml.indexOf("2. 线条雕刻") < confirmHtml.indexOf("3. 切割"), "按先刻后切的顺序");
     assert.match(confirmHtml, /data-layer-kind="cut"[^>]*class="[^"]*is-cut|class="[^"]*is-cut[^"]*"[^>]*data-layer-kind="cut"/);
     assert.match(confirmHtml, /会切穿/);
-    assert.match(confirmHtml, /吹气 开\(M8\)/);
-    assert.match(confirmHtml, /吹气 开\(M7\)/);
+    assert.match(confirmHtml, /吹气 开/);
+    assert.doesNotMatch(confirmHtml, /开\(M[78]\)/);
     assert.match(confirmHtml, /吹气 关/);
     assert.match(confirmHtml, /文件含气泵指令 M8，固件未报告气泵/);
     assert.doesNotMatch(confirmHtml, /功率和速度<|undefined|未知/, "分层时不显示单层的功率和速度，也不出现空值");

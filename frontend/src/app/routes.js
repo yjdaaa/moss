@@ -1,5 +1,6 @@
 import { isReadOnlyReferenceClient } from "../shared/api/authSession.js";
 import { cameraPageAvailable } from "../features/camera/cameraState.js";
+import { isModelPage, voiceParentSection } from "../features/voice/voiceRoutes.js";
 
 /** 新外壳顶层页签表（按 shell.md 3.1）。 */
 export const TABS = Object.freeze([
@@ -13,6 +14,7 @@ export const TABS = Object.freeze([
 const DEVICE_SECTIONS = new Set(["laser", "voice", "camera", "twin"]);
 const SETTINGS_SECTIONS = new Set(["phone", "ai", "out", "update", "advanced"]);
 const MAKE_TOOLS = new Set(["text", "image", "gcode"]);
+const WORKS_TABS = new Set(["completed", "incomplete", "ai"]);
 
 const ROUTE_TITLES = Object.freeze({
   "/": "首页",
@@ -22,11 +24,13 @@ const ROUTE_TITLES = Object.freeze({
   "/device": "设备",
   "/device/laser": "雕刻机",
   "/device/laser/jog": "雕刻机",
+  "/device/laser/fix": "让它刻得更准",
   "/device/voice": "小智",
   "/device/voice/model": "用什么模型",
   "/device/voice/mode": "由谁来回答",
   "/device/voice/tools": "工具开关",
   "/device/voice/priv": "记忆和隐私",
+  "/device/voice/more": "音乐、资料、联网、家居",
   "/device/voice/home": "控制家里的设备",
   "/device/voice/adv": "高级",
   "/device/voice/hw": "小智硬件",
@@ -39,8 +43,6 @@ const ROUTE_TITLES = Object.freeze({
   "/settings/update": "软件更新",
   "/settings/advanced": "高级",
   "/settings/advanced/checkup": "机器体检",
-  "/settings/advanced/card": "综合测试卡",
-  "/settings/advanced/read": "拍照读卡",
   "/settings/advanced/testing": "AI 测试与验收",
   "/settings/advanced/records": "AI 任务记录",
 });
@@ -88,7 +90,16 @@ function splitSegments(pathname) {
     .filter(Boolean);
 }
 
-function resolveDevicePath(segments, { voiceEnabled, cameraEnabled }) {
+export function buildLaserFixPath({ mat = "", thick = "", from = "" } = {}) {
+  const qs = new URLSearchParams();
+  if (mat) qs.set("mat", String(mat));
+  if (thick) qs.set("thick", String(thick));
+  if (from === "materials" || from === "laser") qs.set("from", from);
+  const search = qs.toString();
+  return search ? `/device/laser/fix?${search}` : "/device/laser/fix";
+}
+
+function resolveDevicePath(segments, { voiceEnabled, cameraEnabled }, searchParams = null) {
   if (segments.length === 1) {
     return { tab: "device", page: "device", params: {} };
   }
@@ -105,6 +116,14 @@ function resolveDevicePath(segments, { voiceEnabled, cameraEnabled }) {
   const rest = segments.slice(2);
   const page = ["device", section, ...rest].join("-");
   const params = rest.length > 0 ? { section, subpath: rest.join("/") } : {};
+  if (section === "laser" && rest.length === 1 && rest[0] === "fix" && searchParams) {
+    const mat = searchParams.get("mat") || "";
+    const thick = searchParams.get("thick") || "";
+    const from = searchParams.get("from") || "";
+    if (mat) params.mat = mat;
+    if (thick) params.thick = thick;
+    if (from === "materials" || from === "laser") params.from = from;
+  }
   return { tab: "device", page, params };
 }
 
@@ -117,6 +136,14 @@ function resolveSettingsPath(segments) {
     return { tab: "home", page: "home", params: {}, redirect: "/" };
   }
   const rest = segments.slice(2);
+  if (section === "advanced" && rest.length === 1 && (rest[0] === "card" || rest[0] === "read")) {
+    return {
+      tab: "materials",
+      page: "material-lab",
+      params: { openTestBurn: rest[0] },
+      redirect: "/material-lab",
+    };
+  }
   const page = ["settings", section, ...rest].join("-");
   const params = rest.length > 0 ? { section, subpath: rest.join("/") } : { section };
   return { tab: "settings", page, params };
@@ -172,7 +199,13 @@ export function resolveRoute(input, caps = {}) {
   if (pathname === "/") {
     const p = url.searchParams.get("p");
     if (p === "works") {
-      return { tab: "home", page: "works", params: { p: "works" } };
+      const rawTab = url.searchParams.get("tab") || "";
+      const tab = WORKS_TABS.has(rawTab) ? rawTab : "";
+      const q = (url.searchParams.get("q") || "").trim();
+      const params = { p: "works" };
+      if (tab) params.tab = tab;
+      if (q) params.q = q;
+      return { tab: "home", page: "works", params };
     }
     if (p === "workbench") {
       const rawTool = url.searchParams.get("tool");
@@ -186,25 +219,36 @@ export function resolveRoute(input, caps = {}) {
   }
   if (matchesPrefix(pathname, "/material-lab")) {
     const subpath = segments.slice(1).join("/");
+    const view = url.searchParams.get("view");
+    const mat = url.searchParams.get("mat") || "";
+    const thick = url.searchParams.get("thick") || "";
+    if (subpath === "fix" || (!subpath && view === "fix")) {
+      const from = url.searchParams.get("from") || "materials";
+      const params = { section: "laser", subpath: "fix" };
+      if (mat) params.mat = mat;
+      if (thick) params.thick = thick;
+      if (from === "materials" || from === "laser") params.from = from;
+      return {
+        tab: "device",
+        page: "device-laser-fix",
+        params,
+        redirect: buildLaserFixPath({ mat, thick, from }),
+      };
+    }
     if (subpath) {
       return { tab: "materials", page: "material-lab", params: { subpath } };
     }
-    const view = url.searchParams.get("view");
-    const mat = url.searchParams.get("mat");
-    if (view === "fix") {
+    if (mat) {
       return {
         tab: "materials",
-        page: "material-lab-fix",
-        params: mat ? { view: "fix", mat } : { view: "fix" },
+        page: "material-lab-detail",
+        params: thick ? { mat, thick } : { mat },
       };
     }
-    if (mat) {
-      return { tab: "materials", page: "material-lab-detail", params: { mat } };
-    }
-    return { tab: "materials", page: "material-lab", params: {} };
+    return { tab: "materials", page: "material-lab", params: thick ? { thick } : {} };
   }
   if (segments[0] === "device") {
-    return resolveDevicePath(segments, { voiceEnabled, cameraEnabled });
+    return resolveDevicePath(segments, { voiceEnabled, cameraEnabled }, url.searchParams);
   }
   if (segments[0] === "settings") {
     return resolveSettingsPath(segments);
@@ -221,19 +265,33 @@ export function canonicalRoutePath(input, caps = {}) {
   const pathname = normalizePathname(url.pathname);
   if (pathname === "/") {
     const p = url.searchParams.get("p");
-    if (p === "works") return "/?p=works";
+    if (p === "works") {
+      const rawTab = url.searchParams.get("tab") || "";
+      const tab = WORKS_TABS.has(rawTab) ? rawTab : "";
+      const q = (url.searchParams.get("q") || "").trim();
+      const qs = new URLSearchParams({ p: "works" });
+      if (tab) qs.set("tab", tab);
+      if (q) qs.set("q", q);
+      return `/?${qs.toString()}`;
+    }
     return "/";
   }
   if (pathname === "/material-lab") {
-    const view = url.searchParams.get("view");
     const mat = url.searchParams.get("mat");
-    if (view === "fix") {
-      return mat ? `/material-lab?view=fix&mat=${encodeURIComponent(mat)}` : "/material-lab?view=fix";
-    }
+    const thick = (url.searchParams.get("thick") || "").trim();
     if (mat) {
-      return `/material-lab?mat=${encodeURIComponent(mat)}`;
+      return thick
+        ? `/material-lab?mat=${encodeURIComponent(mat)}&thick=${encodeURIComponent(thick)}`
+        : `/material-lab?mat=${encodeURIComponent(mat)}`;
     }
-    return "/material-lab";
+    return thick ? `/material-lab?thick=${encodeURIComponent(thick)}` : "/material-lab";
+  }
+  if (pathname === "/device/laser/fix") {
+    return buildLaserFixPath({
+      mat: url.searchParams.get("mat") || "",
+      thick: url.searchParams.get("thick") || "",
+      from: url.searchParams.get("from") || "",
+    });
   }
   if (/^\/device\/voice\/(hw\/one|wake|face|fw)$/.test(pathname) && url.searchParams.get("device")) {
     return pathname + "?device=" + encodeURIComponent(url.searchParams.get("device"));
@@ -242,10 +300,26 @@ export function canonicalRoutePath(input, caps = {}) {
 }
 
 /**
+ * 小智页及其子页的上一层地址。规则在 `voiceParentSection`，外壳与页内共用。
+ * 没有专属上一层时按路径截断。
+ */
+export function voiceParentOf(pathname, { voiceMode = "" } = {}) {
+  const norm = normalizePathname(pathname);
+  if (norm === "/device/voice") return "/device";
+  if (!norm.startsWith("/device/voice/")) return null;
+  const section = norm.slice("/device/voice/".length);
+  const parent = voiceParentSection(section, { voiceMode, isModel: isModelPage(norm) });
+  if (parent !== null) return parent ? `/device/voice/${parent}` : "/device/voice";
+  const segments = splitSegments(norm);
+  if (segments.length <= 1) return null;
+  return `/${segments.slice(0, -1).join("/")}`;
+}
+
+/**
  * 返回子页对应的上一层地址；顶层页返回 null。
  * 同时兼容 page 名（如 `"device-voice"`、`"device-voice-model"`、`"works"`）与完整路径（如 `"/device/voice/model"`、`"/device/voice"`、`"/?p=works"`）。
  */
-export function parentOf(pageOrPath) {
+export function parentOf(pageOrPath, options = {}) {
   if (!pageOrPath || typeof pageOrPath !== "string") return null;
   const raw = pageOrPath.trim();
   if (!raw) return null;
@@ -257,8 +331,24 @@ export function parentOf(pageOrPath) {
       const p = url.searchParams.get("p");
       return p === "works" || p === "workbench" ? "/" : null;
     }
+    if (pathname === "/device/laser/fix") {
+      if (url.searchParams.get("from") === "materials") {
+        const mat = url.searchParams.get("mat") || "";
+        const thick = url.searchParams.get("thick") || "";
+        if (mat) {
+          const qs = new URLSearchParams({ mat });
+          if (thick) qs.set("thick", thick);
+          return `/material-lab?${qs.toString()}`;
+        }
+        return "/material-lab";
+      }
+      return "/device/laser";
+    }
     if (pathname === "/material-lab") {
       return url.searchParams.get("view") === "fix" || url.searchParams.get("mat") ? "/material-lab" : null;
+    }
+    if (pathname === "/device/voice" || pathname.startsWith("/device/voice/")) {
+      return voiceParentOf(pathname, options);
     }
     const segments = splitSegments(pathname);
     if (segments.length <= 1) return null;
@@ -269,6 +359,10 @@ export function parentOf(pageOrPath) {
   if (raw === "material-lab-detail" || raw === "material-lab-fix") return "/material-lab";
   if (raw === "home" || raw === "draw" || raw === "material-lab" || raw === "device" || raw === "settings") {
     return null;
+  }
+  if (raw === "device-voice" || raw.startsWith("device-voice-")) {
+    const voicePath = `/${raw.split("-").filter(Boolean).join("/")}`;
+    return voiceParentOf(voicePath, options);
   }
   if (raw.startsWith("device-") || raw.startsWith("settings-")) {
     const parts = raw.split("-").filter(Boolean);

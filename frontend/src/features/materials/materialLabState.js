@@ -263,9 +263,9 @@ export function modeOptionsForThickness(thickness) {
   return isSurfaceKey(thickness) ? MATRIX_MODE_OPTIONS.filter((m) => m.id !== "cut") : MATRIX_MODE_OPTIONS;
 }
 
-/** 厚度标签：表面通用条目显示“表面通用”，其余显示“N mm”。 */
+/** 厚度标签：只刻表面条目简写“表面”，其余显示“N mm”。 */
 export function thicknessChipLabel(key) {
-  return isSurfaceKey(key) ? "表面通用" : `${key} mm`;
+  return isSurfaceKey(key) ? "表面" : `${key} mm`;
 }
 
 /** 测试类型（2026-11-16 对齐 LightBurn Material Test / Interval Test；r108 新增综合测试卡 card）。 */

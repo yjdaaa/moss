@@ -1,4 +1,5 @@
 import React from "react";
+import { VoiceGroup } from "../../../ui/VoiceLayout.jsx";
 import { ChevronRight, Download, KeyRound } from "lucide-react";
 import { Button, LinkButton, Warn } from "../../../ui/index.js";
 import { openKeyManagerDrawer } from "../../../shared/ai/aiRegistryStore.js";
@@ -19,16 +20,16 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
   const schemes = useVoiceSchemes({ builtin, onApplied, downloadModel });
   const activeLocalScheme = schemes.localSchemeViews.find((v) => v.active) || null;
 
-  return (
-    <div className="m-vm-scheme-section" id="voice-scheme-cards">
-      <div className="m-vm-scheme-head">
-        <b>一键套用方案</b>
-        <span className="m-vm-muted">选一套就配好，随时可单独微调任意一路</span>
-      </div>
+  const quickViews = QUICK_HYBRID_PRESETS.map((preset) => ({ preset, info: schemes.evaluateQuickPreset(preset) }));
+  const activePreset = quickViews.find(({ info }) => info.active)?.preset;
+  const summary = !status || schemes.registryPending
+    ? "读取中…"
+    : schemes.registryReady ? activePreset?.title ?? activeLocalScheme?.title ?? "自定义" : "";
 
+  const cards = (
+    <div className="m-vm-scheme-section" id="voice-scheme-cards">
       <div className="m-vm-scheme-grid" id="voice-scheme-quick-strips">
-        {QUICK_HYBRID_PRESETS.map((preset) => {
-          const info = schemes.evaluateQuickPreset(preset);
+        {quickViews.map(({ preset, info }) => {
           const Icon = preset.Icon;
           const isDownloading = schemes.quickBatch?.id === preset.id;
           const isBusy = schemes.quickBusyId === preset.id;
@@ -58,11 +59,14 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
               </div>
               <div className="m-vm-scheme-desc is-single">{preset.shortDesc || preset.summary}</div>
               <div className="m-vm-scheme-foot">
+                {!info.active && (info.missingLocal.length > 0 || info.missingSlots.length > 0) && (
+                  <details className="m-vm-scheme-missing"><summary>缺什么</summary>还缺：{[...info.missingLocal.map((m) => m.label || m.id), ...info.missingSlots.map((s) => s.missing)].join("、")}</details>
+                )}
                 {info.active ? (
                   <span className="m-vm-tag is-ok">{selectedSourceLabel({ idle: Boolean(voiceIdleReason(status)) })}</span>
                 ) : (
                   <Button
-                    variant={preset.id === "balanced" && info.missingSlots.length === 0 ? "pri" : "sec"}
+                    variant="sec"
                     size="sm"
                     icon={info.missingLocal.length > 0 && info.missingSlots.length === 0 ? <Download size={12} aria-hidden="true" /> : null}
                     id={`voice-scheme-quick-apply-${preset.id}`}
@@ -86,7 +90,7 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
             </span>
             <span className="m-vm-actions">
               <Button
-                variant="pri"
+                variant="sec"
                 size="sm"
                 id="voice-scheme-guide-goto"
                 onClick={() => {
@@ -128,7 +132,7 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
       <details className="m-vm-details m-vm-scheme-local-fold" id="voice-scheme-local-fold">
         <summary>
           <ChevronRight size={14} className="m-vm-details-chev" aria-hidden="true" />
-          <span className="m-vm-summary-title">只换本机的判停、识别和合成（4 套）</span>
+          <span className="m-vm-summary-title" id="voice-local-recommended">只换本机的判停、识别和合成（4 套）</span>
           {activeLocalScheme ? <span className="m-vm-tag is-ok">{activeLocalScheme.title}</span> : null}
           <span className="m-vm-muted m-vm-summary-hint">沿用当前大模型，支持一键下载与实测耗时</span>
         </summary>
@@ -164,6 +168,11 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
                     {view.sceneNote}
                   </div>
                 ) : null}
+                {view.primaryButton.state !== "loading" && view.missingModels.length > 0 && (
+                  <div className="m-vm-muted" role="status" id={`voice-scheme-missing-${view.id}`}>
+                    还缺：{view.missingModels.map((m) => m.label).join("、")}
+                  </div>
+                )}
                 {view.errorText ? (
                   <div className="m-vm-bad" id={`voice-scheme-error-${view.id}`} role="alert">
                     {view.errorText}
@@ -201,4 +210,5 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
       </details>
     </div>
   );
+  return <VoiceGroup id="schemes" title="换一整套方案" summary={summary} persistFold={false}>{cards}</VoiceGroup>;
 }

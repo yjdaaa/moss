@@ -84,6 +84,7 @@ function pageScroller(main) {
 export function useAppRouter({
   voiceEnabled,
   cameraEnabled,
+  voiceMode = "",
   mainRef,
   preloadFn = preloadRoute,
   closeTopLayerFn = closeTopLayer,
@@ -91,6 +92,8 @@ export function useAppRouter({
 } = {}) {
   const capsRef = useRef({ voiceEnabled, cameraEnabled });
   capsRef.current = { voiceEnabled, cameraEnabled };
+  const voiceModeRef = useRef(voiceMode);
+  voiceModeRef.current = voiceMode;
 
   const [route, setRoute] = useState(() => {
     const initialRaw = readBrowserLocation();
@@ -229,7 +232,7 @@ export function useAppRouter({
 
   /** 按层级回到上一层；在顶层页且有历史记录时退回上一页，否则回首页。 */
   const goUp = useCallback(() => {
-    const parent = parentOf(route.path);
+    const parent = parentOf(route.path, { voiceMode: voiceModeRef.current });
     if (parent) {
       changeRoute(parent, "push");
       return true;
@@ -246,7 +249,7 @@ export function useAppRouter({
       window.history.back();
       return;
     }
-    const parent = parentOf(route.path);
+    const parent = parentOf(route.path, { voiceMode: voiceModeRef.current });
     changeRoute(parent || "/", "push");
   }, [route.index, route.path, changeRoute]);
 
@@ -294,7 +297,7 @@ export function useAppRouter({
       if (route.index > 0) {
         window.history.back();
       } else {
-        const parent = parentOf(route.path);
+        const parent = parentOf(route.path, { voiceMode: voiceModeRef.current });
         changeRoute(parent || "/", "push");
       }
       return true;
@@ -329,7 +332,7 @@ export function useAppRouter({
     path: route.path,
     index: route.index,
     route: resolved,
-    parentPath: parentOf(route.path),
+    parentPath: parentOf(route.path, { voiceMode }),
     navigate,
     replace,
     back,

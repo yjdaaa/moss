@@ -9,6 +9,7 @@ export function normalizeLiveMachineStatus(raw) {
     target_key: typeof raw.target_key === "string" ? raw.target_key.trim() : "",
     mode: typeof raw.mode === "string" ? raw.mode.trim() : "",
     state,
+    ...(typeof raw.unlock_token === "string" ? { unlock_token: raw.unlock_token } : {}),
     activity: typeof raw.activity === "string" ? raw.activity : "unknown",
     busy: Boolean(raw.busy),
     non_idle: Boolean(raw.non_idle),

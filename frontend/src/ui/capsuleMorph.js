@@ -32,6 +32,7 @@ export function lerpNum(a, b, t) {
 export function computeCapsuleDockLayout({
   originRect,
   estopRect = null,
+  emergencyRect = null,
   viewport,
   isPhone = false,
   isPhoneLandscape = false,
@@ -51,6 +52,8 @@ export function computeCapsuleDockLayout({
   }
 
   const estopSafeTop = estopRect && estopRect.height > 0 ? Math.ceil(estopRect.bottom) + CAPSULE_ESTOP_GAP : 12;
+  const emergencySafeTop = emergencyRect && emergencyRect.height > 0 ? Math.ceil(emergencyRect.bottom) + CAPSULE_ESTOP_GAP : 0;
+  const safeTop = Math.max(estopSafeTop, emergencySafeTop);
 
   if (isPhone) {
     const availW = Math.floor(vw - CAPSULE_EDGE_GAP * 2);
@@ -58,7 +61,7 @@ export function computeCapsuleDockLayout({
     const left = isTablet
       ? Math.max(CAPSULE_EDGE_GAP, Math.min(Math.round(originRect.left), vw - CAPSULE_EDGE_GAP - width))
       : Math.max(0, Math.round((vw - width) / 2));
-    const top = Math.max(Math.round(originRect.top), estopSafeTop);
+    const top = Math.max(Math.round(originRect.top), safeTop);
     const maxHeight = Math.max(220, Math.floor(vh - top - CAPSULE_EDGE_GAP));
     return {
       mode: "phone",
@@ -71,10 +74,10 @@ export function computeCapsuleDockLayout({
     };
   }
 
-  // 电脑端：优先右缘、上缘对齐状态胶囊（位于急停左侧）
+  // 电脑端：优先右缘、上缘对齐状态胶囊（位于急停左侧）；红条在场时整张面板避让到红条底边下方（且仍不压急停）
   const prefW = preferredWidthForSheetSize(size);
   const width = Math.max(260, Math.min(prefW, Math.floor(vw - CAPSULE_EDGE_GAP * 2)));
-  let top = Math.max(CAPSULE_ESTOP_GAP, Math.round(originRect.top));
+  let top = Math.max(CAPSULE_ESTOP_GAP, Math.round(originRect.top), emergencySafeTop);
   let rightEdge = Math.min(Math.round(originRect.right), vw - CAPSULE_EDGE_GAP);
 
   const hasEstop = Boolean(estopRect && estopRect.width > 0 && estopRect.height > 0);
@@ -88,8 +91,8 @@ export function computeCapsuleDockLayout({
   let left = rightEdge - width;
   if (left < CAPSULE_EDGE_GAP) {
     if (collidesEstopVertically) {
-      // 极窄窗口下急停左侧空间放不下整张面板：往里收并下移到急停安全线下方，绝不出屏也不压急停
-      top = Math.max(Math.round(originRect.bottom) + CAPSULE_ESTOP_GAP, estopSafeTop);
+      // 极窄窗口下急停左侧空间放不下整张面板：往里收并下移到急停与红条安全线下方，绝不出屏也不压急停
+      top = Math.max(Math.round(originRect.bottom) + CAPSULE_ESTOP_GAP, safeTop);
       left = Math.max(CAPSULE_EDGE_GAP, Math.min(Math.round(originRect.right) - width, vw - CAPSULE_EDGE_GAP - width));
     } else {
       left = CAPSULE_EDGE_GAP;
@@ -215,6 +218,15 @@ export function measureOriginCapsule(originSelector, doc = globalThis.document, 
 /** 读取顶栏急停按钮矩形（用于防压急停硬护栏）。 */
 export function measureNavEstopRect(doc = globalThis.document) {
   const el = doc?.getElementById?.("nav-estop");
+  if (!el || !el.isConnected) return null;
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  return rect;
+}
+
+/** 读取全站唯一紧急红条头栏矩形（用于任务面板避让红条）。 */
+export function measureEmergencyBarHeadRect(doc = globalThis.document) {
+  const el = doc?.getElementById?.("emergency-alert-bar-head");
   if (!el || !el.isConnected) return null;
   const rect = el.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return null;

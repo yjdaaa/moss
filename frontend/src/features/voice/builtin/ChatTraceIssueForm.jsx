@@ -1,5 +1,5 @@
 import React from "react";
-import { Button, Chip, Field } from "../../../ui/index.js";
+import { Button, Chip, Field, PickerSelect } from "../../../ui/index.js";
 import {
   TRACE_ISSUE_TYPES,
   inferIssueTypeFromNote,
@@ -63,16 +63,17 @@ export function ChatTraceIssueForm({ trace, traceKey, issueForm, setIssueForm, s
           aria-label="应调用的工具名"
           onChange={(val) => setIssueForm((prev) => ({ ...prev, expectedTool: val }))}
         />
-        <select
-          className="m-chat-select"
+        <PickerSelect
+          ariaLabel="这句是否应该回答"
+          title="这句是否应该回答"
           value={issueForm.shouldReply}
-          onChange={(e) => setIssueForm((prev) => ({ ...prev, shouldReply: e.target.value, autoShouldReply: false }))}
-          aria-label="这句是否应该回答"
-        >
-          <option value="">是否应答：不限制</option>
-          <option value="true">应该回答</option>
-          <option value="false">不应回答（忽略）</option>
-        </select>
+          options={[
+            { value: "", label: "是否应答：不限制" },
+            { value: "true", label: "应该回答" },
+            { value: "false", label: "不应回答（忽略）" },
+          ]}
+          onSelect={(next) => setIssueForm((prev) => ({ ...prev, shouldReply: next, autoShouldReply: false }))}
+        />
         <Field
           type="number"
           min={100}

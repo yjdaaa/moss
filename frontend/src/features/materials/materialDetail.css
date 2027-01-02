@@ -8,7 +8,7 @@
   width: 100%;
   max-width: calc(960px + var(--m-page-px) * 2);
   margin: 0 auto;
-  padding: var(--m-page-pt) var(--m-page-px) var(--m-page-pb);
+  padding: var(--m-page-pt) var(--m-page-px) calc(var(--m-page-pb) + var(--m-voice-dock-safe-bottom, 0px));
   container-type: inline-size;
 }
 
@@ -20,7 +20,7 @@
 
 html.is-phone:not(.is-tablet) .m-matd-page {
   max-width: 100%;
-  padding: var(--m-page-pt) max(var(--m-page-px), env(safe-area-inset-right, 0px)) var(--m-page-pb) max(var(--m-page-px), env(safe-area-inset-left, 0px));
+  padding: var(--m-page-pt) max(var(--m-page-px), env(safe-area-inset-right, 0px)) calc(var(--m-page-pb) + var(--m-voice-dock-safe-bottom, 0px)) max(var(--m-page-px), env(safe-area-inset-left, 0px));
 }
 
 .m-matd-back-bar {
@@ -97,7 +97,7 @@ html[data-theme="dark"] .m-matd-hero {
 
 .m-matd-name {
   margin: 0 0 4px;
-  font-size: 30px;
+  font-size: var(--m-fs-30);
   font-weight: 700;
   letter-spacing: -0.03em;
   line-height: 1.18;
@@ -231,7 +231,7 @@ html[data-theme="dark"]:not(.is-phone) .m-matd-name {
 }
 
 .m-matd-metric {
-  font-size: 24px;
+  font-size: var(--m-fs-22);
   font-weight: 650;
   letter-spacing: -0.03em;
   line-height: 1.1;
@@ -414,7 +414,7 @@ html[data-theme="dark"] .m-matd-sample.is-custom {
   }
 
   .m-matd-name {
-    font-size: 26px;
+    font-size: var(--m-fs-26);
   }
 
   .m-matd-uses {
@@ -436,7 +436,7 @@ html[data-theme="dark"] .m-matd-sample.is-custom {
   }
 
   .m-matd-metric {
-    font-size: 20px;
+    font-size: var(--m-fs-20);
   }
 
   .m-matd-foot {
@@ -474,7 +474,7 @@ html[data-theme="dark"] .m-matd-sample.is-custom {
   }
 
   .m-matd-name {
-    font-size: 22px;
+    font-size: var(--m-fs-22);
   }
 }
 

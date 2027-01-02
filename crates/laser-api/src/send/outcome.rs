@@ -290,6 +290,7 @@ pub(super) fn finish_active_send_job(
             air_alerts.insert(
                 params.target.clone(),
                 crate::jobs::ManualAirOffAlert {
+                    generation: Default::default(),
                     job_id: params.workflow_id.clone(),
                     target: params.target.clone(),
                     hint: crate::jobs::MANUAL_AIR_OFF_HINT.into(),

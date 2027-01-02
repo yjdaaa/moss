@@ -195,8 +195,13 @@ test("点射默认关闭、先确认再请求；画板复用对位面板并单�
 
   const draw = readPageSource("pages/DrawPage.jsx");
   const adoptionHook = readPageSource("features/draw/useDrawAdoption.js");
+  const sharedReg = readFileSync(path.join(srcRoot, "shared/engrave/components/DrawRegistration.jsx"), "utf8");
+  const makeMore = readFileSync(path.join(srcRoot, "features/make/MakeMoreSheet.jsx"), "utf8");
   assert.match(draw, /<DrawRegistration[\s\S]*?sessionKey: REGISTRATION_DRAW_SESSION_KEY/);
-  assert.match(draw, /id="draw-reg-pointer-fire"/);
+  assert.match(sharedReg, /id=\{`\$\{idPrefix\}-pointer-fire`\}/);
+  assert.doesNotMatch(sharedReg, /<select\b/, "统一两点对位组件不再使用原生 select");
+  assert.match(makeMore, /<DrawRegistration[\s\S]*?idPrefix="wb-reg"[\s\S]*?rootId="wb-registration"/, "开刻弹层直接复用共享 DrawRegistration，单次点击展开");
+  assert.doesNotMatch(makeMore, /RegistrationPanel/, "不再引用已删除的旧 RegistrationPanel");
   assert.match(draw, /onRegistered: adoptRegistered/);
   assert.match(draw, /useDrawAdoption\(/);
   const adopt = adoptionHook.slice(
@@ -225,4 +230,50 @@ test("采纳对位 / 调参结果作废进行中的画板预览时，busy 仍由
   );
   assert.doesNotMatch(draw, /if \(previewActionSeqRef\.current === actionSeq\) \{\s*setBusy\(false\);/);
   assert.doesNotMatch(draw, /previewBusySeqRef\.current \+= 1/, "采纳动作不得抢走预览的 busy 所有权");
+});
+
+test("统一 DrawRegistration 渲染核对：开刻模式含内置点动与无范围/跨通道/外部忙碌提示，画板模式含去移动且零原生 select", async () => {
+  const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { ssrLoadModule } = await import("./_viteSsr.mjs");
+  const { DrawRegistration } = await ssrLoadModule("/src/shared/engrave/components/DrawRegistration.jsx");
+
+  const makeHtml = renderToStaticMarkup(
+    React.createElement(DrawRegistration, {
+      idPrefix: "wb-reg",
+      rootId: "wb-registration",
+      workflow: { workflow_id: "wf-1", artifacts: {} },
+      connectionForm: { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23" },
+      connectionStatus: {
+        connected: true,
+        targetKey: "network:192.0.2.99:23",
+        liveStatus: { busy: true, local_active: false, label_zh: "正在加工" },
+      },
+      disabled: false,
+    }),
+  );
+  assert.match(makeHtml, /id="wb-registration"/);
+  assert.match(makeHtml, /id="wb-registration-toggle"/);
+  assert.match(makeHtml, /id="wb-reg-arm-jog"/);
+  assert.match(makeHtml, /id="wb-reg-no-bounds"/);
+  assert.match(makeHtml, /id="wb-reg-connected-elsewhere"/);
+  assert.match(makeHtml, /id="wb-reg-external-busy"/);
+  assert.match(makeHtml, /id="wb-reg-preview"/);
+  assert.match(makeHtml, /id="wb-reg-reset"/);
+  assert.doesNotMatch(makeHtml, /<select\b/);
+
+  const drawHtml = renderToStaticMarkup(
+    React.createElement(DrawRegistration, {
+      workflow: registeredRecord(),
+      connectionForm: { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23" },
+      connectionStatus: { connected: true, target_key: "network:192.0.2.10:23" },
+      onOpenJog: () => {},
+      disabled: false,
+    }),
+  );
+  assert.match(drawHtml, /id="draw-registration"/);
+  assert.match(drawHtml, /id="draw-reg-open-head-jog"/);
+  assert.doesNotMatch(drawHtml, /id="draw-reg-arm-jog"/);
+  assert.match(drawHtml, /id="draw-reg-result"/);
+  assert.doesNotMatch(drawHtml, /<select\b/);
 });

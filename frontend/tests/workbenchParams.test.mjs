@@ -228,9 +228,11 @@ test("工作台上传结果归 HomePage：切换工具标签卸载上传组件�
   assert.equal(beginOwnedUpload({ current: 0 }, null)(), false, "没有存活标志时不写回");
 
   const home = readPageSource("features/make/MakeSheet.jsx");
+  const hooks = readPageSource("features/make/makeSheetHooks.js");
   const draftHook = readPageSource("engrave/useEngraveDraft.js");
-  assert.match(home, /uploadSeqRef: mode === "image" \? imageUploadSeqRef : gcodeUploadSeqRef,\s*ownerMountedRef/);
-  assert.match(home, /if \(!result.ok\) return;[\s\S]*setUploadedImagePath\(result.filePath\)[\s\S]*setUploadedGcodePath\(result.filePath\)/);
+  assert.match(hooks, /uploadSeqRef: mode === "image" \? imageUploadSeqRef : gcodeUploadSeqRef,\s*ownerMountedRef/);
+  assert.match(hooks, /if \(!result\.ok\) return;/);
+  assert.match(home, /setUploadedImagePath\(result\.filePath\)[\s\S]*setUploadedGcodePath\(result\.filePath\)/);
   assert.match(draftHook, /imageUploadSeqRef\.current \+= 1;\s*setUploadedImagePath\(recall\.imagePath\)/, "回填最近任务作废迟到的图片上传");
   assert.match(draftHook, /gcodeUploadSeqRef\.current \+= 1;\s*setUploadedGcodePath\(recall\.gcodePath\)/, "回填最近任务作废迟到的 G-code 上传");
 });
@@ -335,7 +337,8 @@ test("断点续雕二次确认文案、异步 showPrompt 输入弹窗与前端�
   assert.doesNotMatch(homeSrc, /window\.prompt\b/, "工作台不得使用阻塞式 window.prompt");
   assert.doesNotMatch(drawSrc, /window\.prompt\b/, "创作画板不得使用阻塞式 window.prompt");
   assert.doesNotMatch(connModalSrc, /window\.prompt\b/, "统一设备连接面板不得使用阻塞式 window.prompt");
-  assert.match(connModalSrc, /selectEl\.value = serialPort \|\| ""/, "统一连接面板取消手动输入串口后原生 select 必须立即回退避免卡在 __custom__");
+  assert.doesNotMatch(connModalSrc, /<select\b/, "统一连接面板已全部改用 PickerSelect，不再使用原生 select");
+  assert.match(connModalSrc, /<PickerSelect[\s\S]*?id="conn-serial-port"[\s\S]*?value=\{serialPort\}[\s\S]*?chosen === "__custom__"/, "受控 PickerSelect 取消手动输入串口后值自然保持在 serialPort，不会卡在 __custom__");
   assert.match(connModalSrc, /SERIAL_BAUDRATES\.map\(/, "统一连接面板波特率下拉须复用共享常量 SERIAL_BAUDRATES");
   assert.match(labConnSrc, /onOpenConnection\?\./, "试刻复用全局连接面板");
   assert.doesNotMatch(labConnSrc, /<select\b/, "材料实验室连接条不得再维护分叉串口或残缺波特率下拉");

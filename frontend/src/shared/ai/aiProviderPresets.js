@@ -122,8 +122,8 @@ export const TYPESAFE_BUILTIN_JEV_MODELS = Object.freeze(
 
 /** OpenRouter 决策槽位内置 Jev 模型候选（与 `catalog.rs` 保持一致）。 */
 export const OPENROUTER_BUILTIN_JEV_MODELS = Object.freeze([
-  { id: "typesafe/jev-1.14", display_name: "OpenRouter · Jev 1.14（决策槽位）", detected_capabilities: [], capability_overrides: null, provenance: "heuristic_rule" },
-  { id: "typesafe/jev-1.13", display_name: "OpenRouter · Jev 1.13（决策槽位）", detected_capabilities: [], capability_overrides: null, provenance: "heuristic_rule" },
+  { id: "typesafe/jev-1.14", display_name: "OpenRouter · Jev 1.14（决策功能）", detected_capabilities: [], capability_overrides: null, provenance: "heuristic_rule" },
+  { id: "typesafe/jev-1.13", display_name: "OpenRouter · Jev 1.13（决策功能）", detected_capabilities: [], capability_overrides: null, provenance: "heuristic_rule" },
 ]);
 
 /** 百炼原生语音合成内置模型候选（`/compatible-mode/v1/models` 不返回原生 TTS 模型时的补齐预设，与 `catalog.rs` 保持一致）。 */

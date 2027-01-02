@@ -42,6 +42,8 @@ jobs:
           path: ${{ runner.temp }}
       # macOS 看守集成测试通过编译时的 CARGO_BIN_EXE_moss-desktop 启动真实二进制。
       # 还原到与构建机相同的工作区路径，保留 nextest 对已存在 target 的拒绝覆盖保护。
+      # profile ci 只在这里用：失败重跑一次，安全相关的除外（.config/nextest.toml）。
+      # status-level 必须含 retry，否则首次失败的原因不会打印，名单里就没有原因。
       - name: Run archived workspace tests
         shell: bash
         env:
@@ -49,8 +51,9 @@ jobs:
         run: >-
           node scripts/github-annotations.mjs --rust cargo nextest run
           --archive-file "${{ runner.temp }}/tests.tar.zst"
+          --profile ci
           --extract-to "${{ github.workspace }}"
           --workspace-remap "${{ github.workspace }}"
           -E "$TEST_FILTER"
           --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}
-          --no-fail-fast --status-level=fail --final-status-level=slow
+          --no-fail-fast --status-level=retry --final-status-level=slow

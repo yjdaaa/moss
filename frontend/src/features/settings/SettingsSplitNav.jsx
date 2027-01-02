@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { RefreshCw, SlidersHorizontal, Smartphone, Sparkles, Wrench } from "lucide-react";
+import { RefreshCw, SlidersHorizontal, Smartphone, KeyRound, Wrench } from "lucide-react";
 import { getJson } from "../../api/client.js";
 import { useAiRegistry } from "../../shared/ai/aiRegistryStore.js";
 import { hasDesktopSession, isReadOnlyReferenceClient, isRemoteMode } from "../../shared/api/authSession.js";
@@ -27,7 +27,7 @@ export function SettingsSplitNav({
   const remote = isRemoteMode();
   const showExport = shouldShowExportSettings();
 
-  const { snapshot: aiSnapshot } = useAiRegistry({
+  const { snapshot: aiSnapshot, error: aiError } = useAiRegistry({
     enabled: canManageAiModels,
     autoLoad: canManageAiModels,
   });
@@ -49,7 +49,7 @@ export function SettingsSplitNav({
   const keyedProviders = providers.filter((p) => p.has_key).length;
   const aiSub = !canManageAiModels
     ? "仅电脑可改"
-    : keyedProviders > 0
+    : aiError ? "读取失败" : !aiSnapshot ? "读取中…" : keyedProviders > 0
       ? `已连 ${keyedProviders} 家`
       : "未添加";
 
@@ -58,8 +58,8 @@ export function SettingsSplitNav({
   if (showExport) generalParts.push("保存位置");
 
   const updateSub = startupUpdate?.has_update
-    ? `现在是 ${version} · 可更新 v${startupUpdate.latest_version}`
-    : `现在是 ${version}`;
+    ? `现在是 v${version} · 可更新 v${startupUpdate.latest_version}`
+    : `现在是 v${version}`;
 
   const isGeneral = !activeSection || activeSection === "out";
 
@@ -82,7 +82,7 @@ export function SettingsSplitNav({
         onClick={() => onNavigate?.("/settings/phone")}
       />
       <SplitNavItem
-        icon={<Sparkles />}
+        icon={<KeyRound />}
         title="AI 账号"
         subtitle={aiSub}
         active={activeSection === "ai"}

@@ -1,10 +1,10 @@
 import React, { useRef, useState } from "react";
-import { ChevronDown, ClipboardList, Pencil, ShieldAlert, ShieldQuestion, Sparkles } from "lucide-react";
+import { ChevronDown, ClipboardList, Pencil, ShieldAlert, ShieldQuestion, SlidersHorizontal } from "lucide-react";
 import { Button, Picker, Warn } from "../../ui/index.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { agentMode, agentModes, selectAgentMode } from "../../shared/voice/voiceState.js";
 
-const icons = { ask: ShieldQuestion, accept_edits: Pencil, plan: ClipboardList, auto: Sparkles, full_access: ShieldAlert };
+const icons = { ask: ShieldQuestion, accept_edits: Pencil, plan: ClipboardList, auto: SlidersHorizontal, full_access: ShieldAlert };
 const options = agentModes.map((mode) => ({
   ...mode, icon: React.createElement(icons[mode.value], { size: 19, "aria-hidden": true }),
 }));

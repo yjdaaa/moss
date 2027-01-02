@@ -1,5 +1,5 @@
 // 新外壳浏览器测试（版本三）：五页签导航、多级路由层级返回与刷新驻留、旧地址重定向、
-// 主区独立滚动与滚位恢复、960 宽窗口适配、主题切换、首页四卡与全部作品、连接弹层 <select> 键盘操作。
+// 主区独立滚动与滚位恢复、960 宽窗口适配、主题切换、首页四卡与全部作品、连接弹层下拉键盘操作。
 // Run: node tests/shell-chrome.browser.mjs   (from frontend/; needs Playwright + Edge/Chrome)
 import assert from "node:assert/strict";
 import { openApp, openAppEnv } from "./_appFixture.mjs";
@@ -104,7 +104,7 @@ try {
     await waitFrames();
     assert.equal(await mainTop(), savedMatTop, "前进恢复材料页滚位");
 
-    // 材料两栏（左栏常驻，右栏详情 / 让它刻得更准刷新驻留与切换）
+    // 材料详情刷新仍停在椴木；「让它刻得更准」属于雕刻机页，刷新后仍在本页并带着椴木，再从页内返回入口回到详情
     await page.locator('[data-testid="material-item"][data-material-name="椴木"]').click();
     await page.locator('[data-testid="material-detail-page"]').waitFor();
     await page.reload({ waitUntil: "domcontentloaded" });
@@ -112,8 +112,17 @@ try {
     await page.locator('[data-testid="materials-fine-cal-btn"]').click();
     await page.locator('[data-testid="fine-cal-page"]').waitFor();
     await page.reload({ waitUntil: "domcontentloaded" });
-    await page.locator('[data-testid="fine-cal-page"]').waitFor();
-    await page.locator('[data-testid="material-item"][data-material-name="椴木"]').click();
+    const fixPage = page.locator('[data-testid="fine-cal-page"][data-cal-material="椴木"]');
+    await fixPage.waitFor();
+    const fixUrl = new URL(page.url());
+    assert.equal(fixUrl.pathname, "/device/laser/fix", "刷新后仍停在让它刻得更准");
+    assert.equal(fixUrl.searchParams.get("mat"), "椴木", "刷新后地址仍带着椴木");
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="fine-cal-page"][data-cal-material="椴木"]');
+      return Boolean(el && el.innerText.includes("椴木"));
+    });
+    assert.match(await fixPage.innerText(), /椴木/);
+    await page.locator('[data-testid="fine-cal-back"]').click();
     await page.locator('[data-testid="material-detail-page"][data-material-name="椴木"]').waitFor();
 
     // 4. 旧地址重定向（/voice、/camera、/ai、/twin）与多级路由层级返回、刷新驻留
@@ -151,7 +160,7 @@ try {
     await page.locator("#nav-estop").waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "dark", "刷新后深色主题保留");
 
-    // 6. 连接弹层内原生 <select> 的键盘曜石浮层仍正常工作
+    // 6. 连接弹层内 PickerSelect 下拉浮层的键盘导航、弹窗内不被裁切与 Esc 仅关浮层
     await open("/");
     await page.locator("#nav-hardware-status").click();
     await page.locator("#conn-channel-serial").click();
@@ -160,16 +169,29 @@ try {
     await baudSelect.scrollIntoViewIfNeeded();
     await waitFrames();
     await baudSelect.focus();
+    // 机器忙时初始聚焦会晚到：放慢 0 毫秒定时器，用户已按键移动后不得再把焦点抢回当前项
+    await page.evaluate(() => {
+      const raw = window.setTimeout.bind(window);
+      window.setTimeout = (fn, ms, ...args) => raw(fn, ms ? ms : 300, ...args);
+      window.__restoreTimeout = () => { window.setTimeout = raw; };
+    });
     await page.keyboard.press(" ");
-    await page.locator(".ob-select-popover").waitFor({ timeout: 5_000 });
+    const baudPicker = page.locator('[data-testid="conn-baudrate-picker"]');
+    await baudPicker.waitFor({ timeout: 5_000 });
+    const optCount = await baudPicker.locator('[role="option"]').count();
+    assert.ok(optCount >= 2, "通信速率下拉至少有两个选项");
     await page.keyboard.press("End");
-    const lastIdx = (await page.locator(".ob-select-option").count()) - 1;
-    assert.ok(lastIdx >= 1, "通信速率下拉至少有两个选项");
-    assert.equal(await page.locator(".ob-select-option.is-active").getAttribute("data-ob-idx"), String(lastIdx));
+    const lastFocused = await baudPicker.locator('[role="option"]').last().evaluate((el) => el === document.activeElement);
+    assert.equal(lastFocused, true, "End 应聚焦最后一个波特率选项");
     await page.keyboard.press("Home");
-    assert.equal(await page.locator(".ob-select-option.is-active").getAttribute("data-ob-idx"), "0");
+    const firstFocused = await baudPicker.locator('[role="option"]').first().evaluate((el) => el === document.activeElement);
+    assert.equal(firstFocused, true, "Home 应聚焦第一个波特率选项");
+    await page.waitForTimeout(400);
+    assert.equal(await baudPicker.locator('[role="option"]').first().evaluate((el) => el === document.activeElement), true, "迟到的初始聚焦不得抢走键盘移动后的焦点");
+    await page.evaluate(() => window.__restoreTimeout());
     await page.keyboard.press("Escape");
-    await page.locator(".ob-select-popover").waitFor({ state: "detached", timeout: 5_000 });
+    await baudPicker.waitFor({ state: "detached", timeout: 5_000 });
+    assert.equal(await page.locator("#device-connection-modal").count(), 1, "Esc 关 Picker 不得误关下层连接弹窗");
 
     assert.deepEqual(st.errors, [], "全程无页面异常");
     console.log("SHELL_CHROME_BROWSER_TEST=PASS");

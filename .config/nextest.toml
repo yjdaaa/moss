@@ -54,3 +54,49 @@ priority = 10
 [[profile.default.overrides]]
 filter = 'package(laser-device) & test(/^connection::/)'
 priority = 10
+
+# CI 专用（只有 rust-tests.yml 用 --profile ci，2027-01-02 用户确认）：失败的用例隔 2 秒重跑一次，通过则放行并记入不稳定名单。
+# 本机 verify.mjs 与 ci-fix 用 default，不重跑。default 的独占槽位和优先级在这里同样生效。
+# 改下面两条规则后跑 node --test scripts/tests/flaky-scope.test.mjs；规则说明见 docs/developer/packaging-install.md §7。
+[profile.ci]
+retries = { backoff = "fixed", count = 1, delay = "2s" }
+
+# 一次失败就拦（一）：本机 Agent、家居控制、外部 MCP 工具三个整包，以及任何包里名称或模块涉及下列内容的用例：
+# 停止与急停、机器动作与出光、开刻门禁与模拟拦截、审批与权限、鉴权与来源校验、密钥凭据与隐私、固件与更新、声纹。
+# 末行三个用例的名字看不出来，但内容验证急停与动作放行。
+[[profile.ci.overrides]]
+filter = '''
+package(moss-agent) | package(moss-home) | package(moss-mcp-client)
+| test(/(?i)estop|e_stop|emergency|0x18|(^|_|:)stop(s|ped|ping)?(_|:|$)/)
+| test(/(?i)laser|engrav|gcode|motion|machine|launch|burn|(^|_)(send|jog|homing|bench)(_|:|$)|(^|_)gate[sd]?(_|:|$)|sim_guard|simulat|physical|latch/)
+| test(/(?i)approv|confirm|permission|grant|consent|authoriz|revok|allow|den(y|ied)|forbid|agent|codex|claude|sandbox|shell/)
+| test(/(?i)(^|_|:)auth(_|:|$)|token|secret|credential|password|(^|_)keys?(_|:|$)|(^|_)(pair|paired|pairing|origin|origins|desktop_only|tls|cors|csrf)(_|:|$)|loopback|ssrf|redirect/)
+| test(/(?i)priva(te|cy)|redact|leak|scrub|sensitive|safety|unsafe|security|trust|malicious|traversal|symlink|fail_closed|main_window_only|firmware|flash|app_update|signature|speaker_enrollment|identity|(^|_|:)(ota|home)(_|:|$)/)
+| test(/::(fixed_routes_skip_llm_keep_full_progress_and_report_failure|tool_calls_carry_when_the_sentence_began_and_merges_keep_the_earliest|only_misheard_commands_are_corrected_by_the_keyword_hint)$/)
+'''
+retries = 0
+
+# 一次失败就拦（二）：激光域的包全部不重跑，新增用例自动落在这一侧。
+# 减去的是逐个读过内容、不碰机器与凭据的用例，按全名列出；改名后要同步这里，否则按不重跑处理。
+[[profile.ci.overrides]]
+filter = '''
+package(/^laser-/) - (package(laser-api) & (
+    test(=tests::camera::snapshot::voice_snapshot_reuses_active_desktop_stream_waits_for_fresh_frame_and_keeps_stream_alive)
+    | test(=tests::camera::snapshot::voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_frames)
+    | test(=tests::camera::snapshot::voice_snapshot_when_idle_burst_selects_sharpest_of_three_frames_and_disconnects_promptly)
+    | test(=tests::camera::snapshot::voice_snapshot_when_idle_disconnects_immediately_after_one_frame_and_releases_slot)
+    | test(=tests::camera::snapshot::voice_snapshot_cancellation_preserves_desktop_and_lan_and_desktop_preempts_idle_snapshot)
+    | test(=tests::draw_ai::bitmap_actions_return_png_with_stats)
+    | test(=tests::draw_ai::gray_input_is_binarized_with_a_warning_and_reprocess_reports_low_resolution)
+    | test(=tests::draw_ai::local_op_refuses_when_too_many_are_in_flight)
+    | test(=tests::draw_ai_cloud::line_art_generation_calls_images_api_and_returns_cleaned_bitmap_with_original)
+    | test(=tests::draw_ai_cloud::silhouette_is_traced_to_cut_svg_with_dropout_warning_and_svg_preset_uses_chat)
+    | test(=tests::draw_ai_cloud::edit_sends_selected_bitmap_as_reference_and_rejects_non_bitmap_presets)
+    | test(=tests::draw_ai_cloud::timeout_busy_and_other_routes_stay_responsive_during_generation)
+    | test(=tests::material_routes::material_manage_persists_export_import_save_and_delete)
+    | test(=tests::material_routes::material_manage_supports_d9_atomic_batch_thicknesses)
+    | test(=tests::material_routes::material_manage_writes_through_to_runtime_db_when_attached)
+    | test(=tests::material_routes::material_object_thickness_merge_preserves_other_modes_empty_db_stays_empty_and_corrupt_file_fails)
+))
+'''
+retries = 0

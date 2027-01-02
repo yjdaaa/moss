@@ -1,6 +1,6 @@
 import React from "react";
 import { Check, FlaskConical, Loader2, RefreshCw, Trash2, Upload, X } from "lucide-react";
-import { Button, Field, LinkButton, Warn } from "../../../ui/index.js";
+import { Button, Field, LinkButton, PickerSelect, Warn } from "../../../ui/index.js";
 import {
   managedCloneActive,
   managedCloneLoadNotice,
@@ -68,18 +68,16 @@ function ManagedCloneSetup({ builtin }) {
           {c.hasCandidates ? (
             <label className="m-vm-field">
               <span>本机引擎</span>
-              <select
-                className="m-vm-select"
+              <PickerSelect
+                title="本机引擎"
                 value={c.engine}
                 disabled={Boolean(c.working)}
-                onChange={(event) => c.selectEngine(event.target.value)}
-              >
-                {c.hardware.candidates.map((item, index) => (
-                  <option value={item.engine} key={item.engine}>
-                    {CLONE_ENGINE_OPTION[item.engine] || CLONE_ENGINES[item.engine]} · {(isGptEngine(item.engine) ? GPT_BACKENDS : BACKENDS)[item.backend] || item.backend}{index === 0 ? "（推荐）" : ""}
-                  </option>
-                ))}
-              </select>
+                options={c.hardware.candidates.map((item, index) => ({
+                  value: item.engine,
+                  label: `${CLONE_ENGINE_OPTION[item.engine] || CLONE_ENGINES[item.engine]} · ${(isGptEngine(item.engine) ? GPT_BACKENDS : BACKENDS)[item.backend] || item.backend}${index === 0 ? "（推荐）" : ""}`,
+                }))}
+                onSelect={(next) => c.selectEngine(next)}
+              />
             </label>
           ) : null}
 

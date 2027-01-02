@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { FileCode, Image as ImageIcon, Move } from "lucide-react";
 import { showAlert } from "../../ui/appDialog.js";
 import { formatEstimatedDuration } from "../../engrave/makeConfirmPrompt.js";
-import { routeMakeFile } from "../../engrave/makeFileRouter.js";
+import { MAKE_FILE_ACCEPT, MAKE_IMAGE_ACCEPT } from "../../engrave/makeFileRouter.js";
 import { otherActiveJobBusyReason } from "../../engrave/useEngraveSend.js";
 import {
   formatResumeActionLabel,
@@ -31,7 +31,7 @@ import { Button, Group, Row, Segmented, Sheet, Stepper, Swatch, Switch, Tile } f
 import { MakeMoreSheet } from "./MakeMoreSheet.jsx";
 import { BorderPicker, MaterialPicker, OriginPicker, PowerSpeedPicker } from "./MakePickers.jsx";
 import { MakePreviewStage } from "./MakePreviewStage.jsx";
-import { useIncomingMakeFile, usePhoneViewportHeight } from "./makeSheetHooks.js";
+import { useMakeFileLoader, usePhoneViewportHeight } from "./makeSheetHooks.js";
 import { resolveMakeOriginPolicy } from "./makeOriginPolicy.js";
 import "./MakeSheet.css";
 
@@ -244,36 +244,28 @@ function MakeSheetContent({
     hasRegistration: Boolean(workflow?.registration),
   });
 
-  const handleFileChange = async (file, mode) => {
-    if (!file) return;
-    const result = await routeMakeFile(file, {
-      mode,
-      uploadSeqRef: mode === "image" ? imageUploadSeqRef : gcodeUploadSeqRef,
-      ownerMountedRef,
-      onNavigate: (path) => {
-        onClose?.("handoff");
-        onNavigate?.(path);
-      },
-      addLog: onLog,
-      alert: showAlert,
-    });
-    if (!result.ok) return;
-    if (result.route === "image") {
+  const { loadingFile, handleFileChange } = useMakeFileLoader({
+    open,
+    incomingFile,
+    handledSeqsRef: handledIncomingSeqsRef,
+    imageUploadSeqRef,
+    gcodeUploadSeqRef,
+    ownerMountedRef,
+    onLoadedImage: (result, file) => {
       setUploadedImagePath(result.filePath);
       setUploadedImageName(result.fileName);
       setUploadedImageThumb(result.thumbUrl || "");
       setUploadedImageMeta({ sizeBytes: file.size });
-    } else if (result.route === "gcode") {
+    },
+    onLoadedGcode: (result) => {
       setUploadedGcodePath(result.filePath);
       setUploadedGcodeName(result.fileName);
-    }
-  };
-
-  useIncomingMakeFile({
-    open,
-    incomingFile,
-    handledSeqsRef: handledIncomingSeqsRef,
-    onFile: handleFileChange,
+    },
+    onHandoffNavigate: (path) => {
+      onClose?.("handoff");
+      onNavigate?.(path);
+    },
+    onLog,
   });
 
   const handleSaveFillToMaterial = () =>
@@ -334,7 +326,7 @@ function MakeSheetContent({
     connected && hasDraftContent && hasFrameData && canActOnPreview && !framingBusy && !isJobActive && !externalBusy && !otherJobBusy,
   );
 
-  // 底栏提示文字：安全告警（如状态未知/未发出可重试）始终最高优先显示
+  // 底栏提示文字：安全告警（如状态未知/未发出可重试）始终最高优先显示；预览加载或出错时预览区已展示，底栏不重复复读
   const footerHint = pollSafetyNotice
     ? pollSafetyNotice
     : !hasDraftContent
@@ -347,24 +339,16 @@ function MakeSheetContent({
             ? otherJobBusyReason
             : externalBusy
               ? externalReason
-              : previewStatus === "error"
-                ? previewError || "预览更新失败，请调整设置或重试"
-                : isUpdatingPreview
-                  ? "正在更新预览…"
-                  : dryRunResumeBlocked || originPolicy.footerHint;
+              : previewStatus === "error" || isUpdatingPreview
+                ? ""
+                : dryRunResumeBlocked || originPolicy.footerHint;
 
   // 主按钮文案与动作
   const renderPrimaryButton = () => {
     if (!hasDraftContent) {
-      const label = normalizedTool === "file" ? "选择文件" : normalizedTool === "image" ? "选择照片" : "输入文字";
-      const onClick = () => {
-        if (normalizedTool === "file") makeFileInputRef.current?.click();
-        else if (normalizedTool === "image") imageFileInputRef.current?.click();
-        else textInputRef.current?.focus();
-      };
       return (
-        <Button variant="pri" data-testid="make-primary-btn" onClick={onClick}>
-          {label}
+        <Button variant="pri" disabled data-testid="make-primary-btn">
+          开始雕刻
         </Button>
       );
     }
@@ -427,36 +411,33 @@ function MakeSheetContent({
         data-testid="make-primary-btn"
         onClick={() => void startSend()}
       >
-        {isUpdatingPreview ? "预览更新中…" : "开始雕刻"}
+        {isUpdatingPreview ? "生成中…" : "开始雕刻"}
       </Button>
     );
   };
 
+  const showFooterMetrics = Boolean(hasDraftContent && (sizeText || timeText));
   const footer = (
     <div className="m-make-foot" data-testid="make-footer">
-      {hasDraftContent ? (
+      {showFooterMetrics || footerHint ? (
         <div className="m-make-inf">
-          <div className="m-make-inf-top">
-            <b className="m-num" data-testid="make-size">
-              {sizeText || (isUpdatingPreview ? "计算中…" : "—")}
-            </b>
-            {timeText ? (
-              <span className="m-num" data-testid="make-time">
-                {timeText}
-              </span>
-            ) : null}
-          </div>
+          {showFooterMetrics ? (
+            <div className="m-make-inf-top">
+              <b className="m-num" data-testid="make-size">
+                {sizeText || "—"}
+              </b>
+              {timeText ? (
+                <span className="m-num" data-testid="make-time">
+                  {timeText}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           {footerHint ? (
             <small data-testid="make-hint" role={pollSafetyNotice ? "alert" : undefined}>
               {footerHint}
             </small>
           ) : null}
-        </div>
-      ) : footerHint ? (
-        <div className="m-make-inf">
-          <small data-testid="make-hint" role={pollSafetyNotice ? "alert" : undefined}>
-            {footerHint}
-          </small>
         </div>
       ) : (
         <div className="m-make-inf" />
@@ -470,7 +451,7 @@ function MakeSheetContent({
             data-testid="make-framing-btn"
             onClick={() => void runFraming()}
           >
-            {isPhone ? "走边框" : "先走一圈边框"}
+            走边框
           </Button>
         ) : null}
         {renderPrimaryButton()}
@@ -479,9 +460,20 @@ function MakeSheetContent({
   );
 
   const imgWidthNum = Number(imageWidthMm) > 0 ? Number(imageWidthMm) : Math.round(Number(dimensions?.width) || 60);
-  const imgAutoHeight = Number(dimensions?.height) > 0 ? Math.round(Number(dimensions.height)) : Math.round(imgWidthNum * 0.75);
+  const imgAutoHeight = uploadedImagePath && Number(dimensions?.height) > 0 ? Math.round(Number(dimensions.height)) : null;
+  const imgHeightSubtitle = !uploadedImagePath
+    ? "选好照片后按比例计算"
+    : imgAutoHeight !== null
+      ? `高约 ${imgAutoHeight}\u00A0mm`
+      : "按比例计算";
   const showMaterialParams = normalizedTool !== "file";
   const showLoadedGcodeMaterial = normalizedTool === "file" && Boolean(uploadedGcodePath);
+  const handleEmptyPick =
+    normalizedTool === "file"
+      ? () => makeFileInputRef.current?.click()
+      : normalizedTool === "image"
+        ? () => imageFileInputRef.current?.click()
+        : null;
 
   const sheetStyle = vvHeight ? { maxHeight: `${Math.max(320, vvHeight - 16)}px` } : undefined;
 
@@ -503,10 +495,39 @@ function MakeSheetContent({
         data-testid="make-sheet"
         data-make-tool={normalizedTool}
       >
-        <div className="m-make-cols">
+        {normalizedTool === "image" ? (
+          <input
+            ref={imageFileInputRef}
+            type="file"
+            accept={MAKE_IMAGE_ACCEPT}
+            className="m-make-file-input"
+            data-testid="make-image-file-input"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              void handleFileChange(f, "image");
+            }}
+          />
+        ) : null}
+        {normalizedTool === "file" ? (
+          <input
+            ref={makeFileInputRef}
+            type="file"
+            accept={MAKE_FILE_ACCEPT}
+            className="m-make-file-input"
+            data-testid="make-open-file-input"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              void handleFileChange(f, "file");
+            }}
+          />
+        ) : null}
+        <div className={`m-make-cols${normalizedTool === "file" && !uploadedGcodePath ? " is-single-stage" : ""}`}>
           <MakePreviewStage
             tool={normalizedTool}
             hasContent={hasDraftContent}
+            loadingFile={loadingFile}
             material={selectedMaterial}
             previewUrl={previewUrl}
             originalPhotoThumb={uploadedImageThumb}
@@ -517,6 +538,7 @@ function MakeSheetContent({
             previewStatus={previewStatus}
             previewError={previewError}
             isPhone={isPhone}
+            onPickFile={handleEmptyPick}
             onRetry={() => void generatePreview({ skipUnchangedConfirm: true, useDraft: true, silentErrors: true })}
             onOpenTwin={onOpenTwin}
             notices={{
@@ -525,6 +547,7 @@ function MakeSheetContent({
             }}
           />
 
+          {normalizedTool === "file" && !uploadedGcodePath ? null : (
           <div className="m-make-form">
             {/* 1. 刻什么 */}
             <Group>
@@ -581,8 +604,8 @@ function MakeSheetContent({
                         value={textStyleEffective === "fill" ? "fill" : textStyleEffective === "outline" ? "outline" : ""}
                         onChange={setTextStyle}
                         options={[
-                          { value: "outline", label: "描边", disabled: engraveRoute === "image" },
-                          { value: "fill", label: "填实" },
+                          { value: "outline", label: "只描边", disabled: engraveRoute === "image" },
+                          { value: "fill", label: "填满" },
                         ]}
                       />
                     }
@@ -598,39 +621,27 @@ function MakeSheetContent({
 
               {normalizedTool === "image" ? (
                 <>
-                  <input
-                    ref={imageFileInputRef}
-                    type="file"
-                    accept=".png,.jpg,.jpeg,.bmp,.gif,.webp,.svg,image/svg+xml"
-                    className="m-make-file-input"
-                    data-testid="make-image-file-input"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = "";
-                      void handleFileChange(f, "image");
-                    }}
-                  />
-                  <Row
-                    leading={
-                      uploadedImageThumb ? (
-                        <img src={uploadedImageThumb} alt="" className="m-make-thumb-mini" />
-                      ) : null
-                    }
-                    tile={!uploadedImageThumb ? <Tile tone="orange" icon={<ImageIcon />} /> : null}
-                    title={uploadedImageName || "选择一张照片"}
-                    subtitle={
-                      uploadedImagePath
-                        ? uploadedImageMeta?.sizeBytes
+                  {uploadedImagePath ? (
+                    <Row
+                      leading={
+                        uploadedImageThumb ? (
+                          <img src={uploadedImageThumb} alt="" className="m-make-thumb-mini" />
+                        ) : null
+                      }
+                      tile={!uploadedImageThumb ? <Tile tone="orange" icon={<ImageIcon />} /> : null}
+                      title={uploadedImageName || "当前照片"}
+                      subtitle={
+                        uploadedImageMeta?.sizeBytes
                           ? `${Math.max(1, Math.round(uploadedImageMeta.sizeBytes / 1024))} KB`
-                          : "已载入，可换一张"
-                        : "PNG / JPG / BMP / WebP（SVG 转画板）"
-                    }
-                    value={uploadedImagePath ? "换一张" : "去选择"}
-                    chevron
-                    onClick={() => imageFileInputRef.current?.click()}
-                  />
+                          : null
+                      }
+                      value="换一张"
+                      chevron
+                      onClick={() => imageFileInputRef.current?.click()}
+                    />
+                  ) : null}
                   <Row
-                    title="这是"
+                    title="图片类型"
                     trailing={
                       <Segmented
                         size="sm"
@@ -646,7 +657,7 @@ function MakeSheetContent({
                   />
                   <Row
                     title="成品宽度"
-                    subtitle={`高度自动：${imgAutoHeight} mm`}
+                    subtitle={imgHeightSubtitle}
                     trailing={
                       <Stepper
                         label="成品宽度"
@@ -682,33 +693,14 @@ function MakeSheetContent({
                 </>
               ) : null}
 
-              {normalizedTool === "file" ? (
-                <>
-                  <input
-                    ref={makeFileInputRef}
-                    type="file"
-                    accept=".svg,.dxf,.gcode,.nc,image/svg+xml"
-                    className="m-make-file-input"
-                    data-testid="make-open-file-input"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = "";
-                      void handleFileChange(f, "file");
-                    }}
-                  />
-                  <Row
-                    tile={<Tile tone="green" icon={<FileCode />} />}
-                    title={uploadedGcodeName || "选择文件"}
-                    subtitle={
-                      uploadedGcodePath
-                        ? "已载入 G 码文件，可预览并开刻"
-                        : ".svg / .dxf 本地清洗转画板，.gcode / .nc 直接刻"
-                    }
-                    value={uploadedGcodePath ? "换一个" : "去选择"}
-                    chevron
-                    onClick={() => makeFileInputRef.current?.click()}
-                  />
-                </>
+              {normalizedTool === "file" && uploadedGcodePath ? (
+                <Row
+                  tile={<Tile tone="green" icon={<FileCode />} />}
+                  title={uploadedGcodeName || "G 码文件"}
+                  value="换一个"
+                  chevron
+                  onClick={() => makeFileInputRef.current?.click()}
+                />
               ) : null}
             </Group>
 
@@ -769,7 +761,7 @@ function MakeSheetContent({
                 <Row
                   tile={<Tile tone="indigo" icon={<Move />} />}
                   title="移动激光头"
-                  subtitle={connected ? originPolicy.footerHint : "连接雕刻机后可手动移头"}
+                  subtitle={connected ? "点动对准起点" : "连接雕刻机后可手动移头"}
                   chevron
                   onClick={() => {
                     if (connected) onOpenJog?.();
@@ -802,6 +794,7 @@ function MakeSheetContent({
               </Group>
             ) : null}
           </div>
+          )}
         </div>
       </Sheet>
 

@@ -293,23 +293,8 @@ pub fn execute_laser_safe_action(args: &LaserSafeActionArgs) -> ToolCallResult {
     execute_laser_safe_action_with(args, &default_transport_opener())
 }
 
-fn wait_status_report<T: DeviceTransport>(
-    device: &DeviceConnection<T>,
-    timeout: Duration,
-) -> Option<String> {
-    let start = Instant::now();
-    while start.elapsed() < timeout {
-        match device.transport.read_line() {
-            Ok(Some(line)) if line.starts_with('<') => return Some(line),
-            Ok(Some(_)) => continue,
-            Ok(None) => return None,
-            Err(_) => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-    }
-    None
-}
+mod status;
+use status::wait_status_report;
 
 fn send_gcode_lines_cancellable<T: DeviceTransport>(
     device: &mut DeviceConnection<T>,
@@ -510,20 +495,18 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
     execute_laser_safe_action_reporting_channel(args, opener, allowed, cancel, dispatched, None)
 }
 
-/// 同 [`execute_laser_safe_action_with_gate_cancel_and_dispatch`]，另在动作成功时把顺序信道是否干净
-/// （`DeviceConnection::is_channel_clean_for_reuse`）写进 `channel_clean`；失败或未执行时保持调用方给的初值。
-/// 宿主据此决定能否把借来的长连接句柄归还复用：信道脏（如 `$$` 还欠终止 `ok`）时归还会让下一位使用者错位消费回执。
-pub fn execute_laser_safe_action_reporting_channel(
+pub use status::{ActionChannelReport, execute_laser_safe_action_reporting_channel};
+
+/// 宿主同时需要信道可复用性和拒绝时的现场状态，两者均只属于本次调用。
+pub fn execute_laser_safe_action_observed(
     args: &LaserSafeActionArgs,
     opener: &TransportOpener,
     allowed: &dyn Fn() -> bool,
     cancel: Option<&laser_device::CancellationToken>,
     dispatched: Option<&std::sync::atomic::AtomicBool>,
-    channel_clean: Option<&std::sync::atomic::AtomicBool>,
+    channel: &mut ActionChannelReport,
 ) -> ToolCallResult {
-    if let Some(flag) = channel_clean {
-        flag.store(false, std::sync::atomic::Ordering::Release);
-    }
+    *channel = ActionChannelReport::default();
     let action = args.action.trim().to_ascii_lowercase();
     let confirmed = args.confirmed.unwrap_or(false);
     let dry_run = args.dry_run.unwrap_or(false);
@@ -776,6 +759,8 @@ pub fn execute_laser_safe_action_reporting_channel(
                 device.state = laser_device::DeviceState::Ready;
             }
             if !allowed() {
+                channel.clean =
+                    device.is_channel_clean_for_reuse() && !device.transport.is_peer_closed();
                 return ToolCallResult::err("预检期间设备授权已失效，操作未执行");
             }
             if cancel.is_some_and(laser_device::CancellationToken::is_cancelled) {
@@ -784,14 +769,16 @@ pub fn execute_laser_safe_action_reporting_channel(
                     "{label} 已取消，已发送急停 0x18 兜底 ({target})"
                 ));
             }
-            // LB1（2026-11-28）：固件已明确上报 $22=0（关闭机械回零）时，在发送 $H 前拦截，
-            // 不发送 $H、不触发 0x18 急停兜底、不留下待确认停机记录；未知（None）时保持原有行为。
-            if action == "home" && device.travel_limits.homing_enabled == Some(false) {
-                return ToolCallResult::with_detail(
-                    false,
-                    format!("固件未开启回零（$22=0），已拒绝机械回零 ({target})"),
-                    "homing_disabled",
-                );
+            if let Err(rejection) = status::check_before_dispatch(
+                &device,
+                &action,
+                &target,
+                args.unlock_token.is_some(),
+                allowed,
+                cancel,
+                channel,
+            ) {
+                return rejection;
             }
             if let Some(flag) = dispatched {
                 flag.store(true, std::sync::atomic::Ordering::Release);
@@ -840,14 +827,8 @@ pub fn execute_laser_safe_action_reporting_channel(
             }
         }
     };
-    if result.success
-        && let Some(flag) = channel_clean
-    {
-        flag.store(
-            !uses_sequential_channel || device.is_channel_clean_for_reuse(),
-            std::sync::atomic::Ordering::Release,
-        );
-    }
+    channel.clean =
+        result.success && (!uses_sequential_channel || device.is_channel_clean_for_reuse());
     result
 }
 

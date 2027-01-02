@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Button, Field } from "../../../ui/index.js";
+import { Button, Field, PickerSelect } from "../../../ui/index.js";
 import { voiceApi } from "../../voice/voiceApi.js";
 import "./aiModels.css";
 
@@ -29,19 +29,19 @@ export function ElevenLabsVoiceField({ providerId, value, disabled, onChange }) 
       <span>音色</span>
       <div className="m-ai-inline-row">
         {voices ? (
-          <select
-            className="m-ai-select m-ai-grow"
-            aria-label="音色"
+          <PickerSelect
+            className="m-ai-grow"
+            ariaLabel="音色"
+            title="音色"
             value={value}
             disabled={disabled}
-            onChange={(e) => onChange(e.target.value)}
-          >
-            <option value="">默认音色</option>
-            {unlisted ? <option value={value}>{value}（不在账号音色里）</option> : null}
-            {voices.map((voice) => (
-              <option key={voice.voice_id} value={voice.voice_id}>{voice.name}</option>
-            ))}
-          </select>
+            options={[
+              { value: "", label: "默认音色" },
+              ...(unlisted ? [{ value, label: `${value}（不在账号音色里）` }] : []),
+              ...voices.map((voice) => ({ value: voice.voice_id, label: voice.name })),
+            ]}
+            onSelect={(next) => onChange(next)}
+          />
         ) : (
           <div className="m-ai-grow">
             <Field

@@ -1,13 +1,8 @@
 export { useBuiltinStatus } from "./builtin/useBuiltinStatus.js";
-export { BuiltinServicePanel } from "./builtin/BuiltinServicePanel.jsx";
-export { BuiltinDevicesPanel } from "./builtin/BuiltinDevicesPanel.jsx";
-export { BuiltinScreenPreview } from "./builtin/BuiltinScreenPreview.jsx";
 export { XiaozhiUsbProvisionCard } from "./builtin/XiaozhiUsbProvisionCard.jsx";
 export { BuiltinModelGroups } from "./builtin/BuiltinModelGroups.jsx";
-export { BuiltinJevModelGroup } from "./builtin/BuiltinModelGroups.jsx";
 export { ManagedCloneGroup } from "./builtin/ManagedCloneGroup.jsx";
 export { LocalModelsGroup } from "./builtin/LocalModelsGroup.jsx";
 export { ExperienceGroup } from "./builtin/ExperienceGroup.jsx";
 export { LiveDebugTraces } from "./builtin/LiveDebugTraces.jsx";
-export { BuiltinEvents } from "./builtin/BuiltinEvents.jsx";
 export { AiBenchAssistantCard } from "./builtin/AiBenchAssistantCard.jsx";

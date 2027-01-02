@@ -9,6 +9,7 @@ import {
   buildAiRecordsView,
   formatAiRecordTime,
 } from "../aiCenterState.js";
+import { useRecordFilters } from "../../voice/useRecordFilters.js";
 import { useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
 
 function recordTone(tone) {
@@ -26,8 +27,9 @@ export function AiTaskRecordsCard() {
   const surfaceVisible = useVoiceSurfaceVisible();
   const desktopAvailable = hasDesktopSession();
 
-  const [tab, setTab] = useState("all");
-  const [source, setSource] = useState("all");
+  const [params, change] = useRecordFilters();
+  const tab = params.get("tab");
+  const source = params.get("source");
   const [loading, setLoading] = useState(false);
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [workflows, setWorkflows] = useState([]);
@@ -103,7 +105,8 @@ export function AiTaskRecordsCard() {
     ? AI_RECORD_SOURCES
     : AI_RECORD_SOURCES.filter((item) => item.id !== "lan");
   const effectiveSource = visibleSources.some((item) => item.id === source) ? source : "all";
-  const effectiveTab = !desktopAvailable && tab === "approvals" ? "all" : tab;
+  const tabs = AI_RECORD_TABS.filter((item) => item.id !== "approvals" || desktopAvailable);
+  const effectiveTab = tabs.some((item) => item.id === tab) ? tab : "all";
 
   const view = buildAiRecordsView({
     workflows,
@@ -121,7 +124,6 @@ export function AiTaskRecordsCard() {
 
   const anchor = useRef(null);
   const [open, setOpen] = useState(false);
-  const tabs = AI_RECORD_TABS.filter((item) => item.id !== "approvals" || desktopAvailable);
   const hasRecords = view.counts.all > 0;
   const filtered = effectiveSource !== "all" || effectiveTab !== "all";
   const currentSourceLabel = visibleSources.find((item) => item.id === effectiveSource)?.label || "全部来源";
@@ -131,7 +133,7 @@ export function AiTaskRecordsCard() {
       <Segmented
         label="记录类型筛选"
         value={effectiveTab}
-        onChange={setTab}
+        onChange={(value) => change("tab", value)}
         options={tabs.map(({ id, label }) => ({
           value: id,
           label: (
@@ -178,7 +180,7 @@ export function AiTaskRecordsCard() {
           anchorRef={anchor}
           title="按 AI 来源筛选"
           value={effectiveSource}
-          onSelect={setSource}
+          onSelect={(value) => change("source", value)}
           options={visibleSources.map((item) => ({ value: item.id, label: item.label }))}
         />
       </Group>
@@ -208,7 +210,7 @@ export function AiTaskRecordsCard() {
         </Warn>
       ) : null}
 
-      {!loadedOnce && loading ? (
+      {!loadedOnce ? (
         <Group>
           <CardBlock>
             <Spinner label="正在读取最近的 AI 任务与审批记录…" />
@@ -237,14 +239,22 @@ export function AiTaskRecordsCard() {
               subtitle={(
                 <>
                   {row.typeLabel} · {row.sourceLabel} · {formatAiRecordTime(row.timestamp)}
-                  <br />
-                  {[row.materialText, row.targetLabel && `目标：${row.targetLabel}`, row.rawId].filter(Boolean).join(" · ")}
+                  {(row.materialText || row.targetLabel) && <>
+                    <br />
+                    {[row.materialText, row.targetLabel && `目标：${row.targetLabel}`].filter(Boolean).join(" · ")}
+                  </>}
                   {row.detailNote ? (
                     <span className={row.status.tone === "bad" ? "m-advanced-alert" : undefined}>
                       <br />
                       {row.detailNote}
                     </span>
                   ) : null}
+                  <details>
+                    <summary>详情</summary>
+                    编号：{row.rawId}
+                    {row.fullSummary && row.fullSummary !== row.title && <><br />摘要：{row.fullSummary}</>}
+                    {row.errorCode && <><br />错误码：{row.errorCode}</>}
+                  </details>
                 </>
               )}
             />

@@ -44,11 +44,11 @@ const ERROR_TEXT = {
   dry_run_required_but_disabled: "空跑模式已关闭或到期，本次批准已拦截，未向设备发送任何指令；请重新核对确认后再决定是否批准。",
   dry_run_state_mismatch: "空跑模式状态已变化，与审批卡显示不一致，本次批准已拦截，未向设备发送任何指令；请重新核对确认后再决定是否批准。",
   launch_voided: "发起方已作废本次启动请求，未向设备发送任何指令。",
-  agent_strict_mode_required: "严格模式未开启，Agent 没有运行。请点语音中心顶部的“严格模式”开关开启。",
+  agent_strict_mode_required: "严格模式未开启，Agent 没有运行。请到小智 → 刻东西、查材料、看图开启严格模式。",
   agent_busy: "已有一个 Agent 任务在运行，等它结束或先停止。",
   agent_config_changed: "工作目录或 CLI 配置已变化，没有运行；请重新发起。",
   agent_capability_missing: "这个 CLI 不能识别或缺少需要的安全参数，没有运行。",
-  agent_result_unknown: "运行记录写入失败，结果未知；不会自动重跑，请到语音中心的 Agent 卡核对。",
+  agent_result_unknown: "运行记录写入失败，结果未知；不会自动重跑，请到小智 → 高级 → 外部工具和本机代理核对。",
 };
 
 /** 批准失败时在卡内显示的原因：已知错误码用固定说明，其他用后端返回的文字。 */
@@ -260,7 +260,8 @@ export function workflowDetails(record) {
   return {
     content,
     material: material ? (thickness !== null ? `${material} · ${thickness} mm` : String(material)) : null,
-    power: power !== null ? `${power}/${scale}（${Math.round(powerPercent)}%）` : null,
+    power: power !== null ? `${Math.round(powerPercent)}%` : null,
+    powerRaw: power !== null ? `${power}/${scale}` : null,
     powerPercent,
     feed: feed !== null ? `${feed} mm/min` : null,
     passes: passes !== null ? `${passes} 遍` : null,

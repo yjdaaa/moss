@@ -67,8 +67,8 @@ export function connectionView(form) {
 /** 预览窗底部说明：严格模式开 / 关 / 未知。 */
 export function strictHintText(strict) {
   if (strict === true) return "严格模式已开启：只能在这里点「同意开刻」开始，对小智口头确认不会直接开刻。";
-  if (strict === false) return "也可以直接对小智说「确认开刻」开始；不想刻就点「取消这个任务」。";
-  return "在这里点「同意开刻」开始；不想刻就点「取消这个任务」。";
+  if (strict === false) return "也可以直接对小智说「确认开刻」开始；不想刻就点「取消任务」。";
+  return "在这里点「同意开刻」开始；不想刻就点「取消任务」。";
 }
 
 export function canStartAiPreview({

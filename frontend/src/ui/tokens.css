@@ -113,6 +113,11 @@ html[data-theme="light"] {
   --m-status-bad-ink: #FFFFFF;
   --m-bed-cross-fill: rgba(0, 113, 227, 0.16);
   --m-bed-cross-stroke: #0071E3;
+  --m-tint-wood: #C98A3F;
+  --m-tint-wood-deep: #8F5B34;
+  --m-tint-acrylic: #6DB4C8;
+  --m-tint-metal: #6A6F7C;
+  --m-neutral-board: #F4F4F6;
 }
 
 /* ---------- 2. 电脑深色 ---------- */
@@ -215,6 +220,11 @@ html[data-theme="dark"] {
   --m-status-bad-ink: #FFFFFF;
   --m-bed-cross-fill: rgba(59, 130, 246, 0.22);
   --m-bed-cross-stroke: #60A5FA;
+  --m-tint-wood: #C98A3F;
+  --m-tint-wood-deep: #8F5B34;
+  --m-tint-acrylic: #6DB4C8;
+  --m-tint-metal: #6A6F7C;
+  --m-neutral-board: #F4F4F6;
 }
 
 /* ---------- 3. 手机深色 ---------- */
@@ -317,6 +327,11 @@ html[data-theme="dark"].is-phone {
   --m-status-bad-ink: #FFFFFF;
   --m-bed-cross-fill: rgba(10, 132, 255, 0.22);
   --m-bed-cross-stroke: #4DA6FF;
+  --m-tint-wood: #C98A3F;
+  --m-tint-wood-deep: #8F5B34;
+  --m-tint-acrylic: #6DB4C8;
+  --m-tint-metal: #6A6F7C;
+  --m-neutral-board: #F4F4F6;
 }
 
 /* ---------- 4. 电脑深色 · 弹层抬高 ---------- */
@@ -392,7 +407,6 @@ html[data-theme="dark"].is-phone .m-raised {
   --m-sp-4: 16px;
   --m-sp-5: 20px;
   --m-sp-6: 24px;
-  --m-sp-8: 32px;
   --m-page-px: 24px;
   --m-page-pt: 20px;
   --m-page-pb: 80px;
@@ -436,6 +450,7 @@ html[data-theme="dark"].is-phone .m-raised {
   --m-fs-28: 28px;
   --m-fs-30: 30px;
   --m-fs-h1: 36px;
+  --m-fs-hero: 48px;
 
   /* 字体与动效 */
   --m-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Noto Sans SC", sans-serif;
@@ -463,6 +478,7 @@ html[data-theme="dark"].is-phone .m-raised {
   --m-z-dialog: 150;
   --m-z-nav-estop: 200;
   --m-z-pop: 9999;
+  --m-z-emergency: 10050;
   --m-z-estop: 2147483000;
 }
 
@@ -519,4 +535,5 @@ html.is-phone {
   --m-w-sheet-np: 100%;
   --m-w-dlg: 100%;
   --m-fs-h1: 33px;
+  --m-fs-hero: 36px;
 }

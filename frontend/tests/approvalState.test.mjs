@@ -77,7 +77,8 @@ test("workflow details are read from the record without inventing values", () =>
   });
   assert.equal(details.content, "文字“你好”");
   assert.equal(details.material, "椴木板 · 3 mm");
-  assert.equal(details.power, "300/1000（30%）");
+  assert.equal(details.power, "30%");
+  assert.equal(details.powerRaw, "300/1000");
   assert.equal(details.powerPercent, 30);
   assert.equal(details.feed, "1500 mm/min");
   assert.equal(details.passes, "1 遍");
@@ -90,7 +91,7 @@ test("workflow details are read from the record without inventing values", () =>
   assert.equal(empty.duration, null);
 });
 
-test("家居控制要在语音中心家居审批里批准，全局审批卡只提醒并跳到那里（2026-10-14，n67 起不再开独立窗口）", async () => {
+test("家居控制要在小智的家居审批里批准，全局审批卡只提醒并跳到那里（2026-10-14，n67 起不再开独立窗口）", async () => {
   const { approvedInPrivateWindow, kindLabel } = await import("../src/shared/job/approvalState.js");
   assert.equal(approvedInPrivateWindow("home_control"), true);
   for (const kind of ["workflow_confirm_send", "calibration_send", "safe_action", "framing", "external_tool"]) {
@@ -107,6 +108,11 @@ test("Agent 审批卡用任务确认文案，不用加工现场确认文案（20
   assert.equal(kindLabel("agent_run"), "运行本机 Agent（Claude Code / Codex）");
   assert.equal(approvedInPrivateWindow("agent_run"), false);
   assert.match(approvalErrorText("agent_strict_mode_required", "后端原话"), /严格模式/);
+  assert.match(approvalErrorText("agent_strict_mode_required", "后端原话"), /小智 → 刻东西、查材料、看图/);
+  assert.match(approvalErrorText("agent_result_unknown", "后端原话"), /不会自动重跑/);
+  assert.match(approvalErrorText("agent_result_unknown", "后端原话"), /小智 → 高级 → 外部工具和本机代理/);
+  assert.doesNotMatch(approvalErrorText("agent_strict_mode_required", "后端原话"), /语音中心/);
+  assert.doesNotMatch(approvalErrorText("agent_result_unknown", "后端原话"), /语音中心/);
   assert.equal(approvalErrorText("something_new", "后端原话"), "后端原话");
 });
 
@@ -152,7 +158,7 @@ test("Agent 审批徽标与任务预览字段及家居审批拒绝优先撤销�
     { approval_id: "apr-home-2", kind: "home_control", digest: "beadfeed" },
     {
       cancelHomeApproval: async () => {
-        const err = new Error("语音中心仅在 MOSS 桌面端可用");
+        const err = new Error("小智页面仅在 MOSS 桌面端可用");
         err.code = "voice_desktop_only";
         throw err;
       },

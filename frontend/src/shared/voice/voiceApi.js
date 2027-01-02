@@ -58,7 +58,7 @@ let cloneCancelRequested = false;
 export async function invokeVoice(command, args = {}) {
   const invoke = tauriInvoke();
   if (!invoke) {
-    const error = new Error("语音中心仅在 MOSS 桌面端可用");
+    const error = new Error("小智页面仅在 MOSS 桌面端可用");
     error.code = "voice_desktop_only";
     throw error;
   }

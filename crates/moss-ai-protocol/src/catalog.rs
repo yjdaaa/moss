@@ -344,27 +344,27 @@ const TYPESAFE_REGIONS: &[VendorRegion] = &[VendorRegion {
 pub const TYPESAFE_STATIC_MODELS: &[StaticModelSpec] = &[
     StaticModelSpec {
         id: "jev-latest",
-        label: "TypeSafe Jev 最新稳定版（仅决策槽位）",
+        label: "TypeSafe Jev 最新稳定版（仅决策功能）",
         capabilities: &[],
     },
     StaticModelSpec {
         id: "jev-preview",
-        label: "TypeSafe Jev 预览版（仅决策槽位）",
+        label: "TypeSafe Jev 预览版（仅决策功能）",
         capabilities: &[],
     },
     StaticModelSpec {
         id: "jev-1.16.0",
-        label: "TypeSafe Jev 1.16.0 LTS（仅决策槽位）",
+        label: "TypeSafe Jev 1.16.0 LTS（仅决策功能）",
         capabilities: &[],
     },
     StaticModelSpec {
         id: "jev-1.14.0",
-        label: "TypeSafe Jev 1.14.0（仅决策槽位）",
+        label: "TypeSafe Jev 1.14.0（仅决策功能）",
         capabilities: &[],
     },
     StaticModelSpec {
         id: "jev-1.13.0",
-        label: "TypeSafe Jev 1.13.0（仅决策槽位）",
+        label: "TypeSafe Jev 1.13.0（仅决策功能）",
         capabilities: &[],
     },
 ];

@@ -6,6 +6,21 @@ import { cfgOf, checked, settle, providerOf, cloudSwitchSave, waitUntil } from "
 
 const { scenario, finish } = createScenarios();
 
+await scenario("切换模型行保留待确认选择，切回后仍需明确保存", null, async ({ page, state }) => {
+  await openGroup(page, "builtin-model-asr");
+  const cfg = cfgOf(page, "voice_asr");
+  await cfg.locator('[data-open-source="p_deepgram"]').click();
+  await cfg.locator('[data-model-id="nova-3"] [data-model-pick]').click();
+  const pending = cfg.locator('[data-confirm-model-btn="true"]');
+  await pending.waitFor();
+  await openGroup(page, "vision");
+  assert.equal(await pending.isVisible(), false);
+  assert.equal(await page.locator("[data-mix-node=asr] [data-voice-dirty]").count(), 1);
+  await openGroup(page, "builtin-model-asr");
+  await pending.waitFor();
+  assert.deepEqual(state.slotPuts, []);
+});
+
 const useCloudAsr = (state) => {
   state.registry.slots.voice_asr = bind(state.registry, "p_deepgram", "nova-3");
   state.local.asr = false;
@@ -126,6 +141,7 @@ for (const [name, leave] of [
     await cfg.locator("[data-source-back]").click();
     await cfg.locator("[data-manage-keys-btn]").click();
     const card = page.locator('[data-km-provider-id="p_custom"]');
+    await card.locator(".m-ai-km-card-top").click();
     await card.locator("[data-key-reveal-btn]").click();
     await card.locator('[data-key-value="plain"]').waitFor();
     await page.evaluate(leave);

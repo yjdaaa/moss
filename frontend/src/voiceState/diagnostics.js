@@ -157,8 +157,8 @@ export const VOICE_DIAG_CATEGORIES = {
 
 /** 常见错误码 → 大白话（后端 `message` 不够直白时补上“是什么问题、怎么办”）。 */
 export const VOICE_ERROR_CODES = {
-  voice_unavailable: "语音中心不可用：本机后端未启动。",
-  voice_desktop_only: "语音中心仅在 MOSS 桌面端可用。",
+  voice_unavailable: "小智页面不可用：本机后端未启动。",
+  voice_desktop_only: "小智页面仅在 MOSS 桌面端可用。",
   voice_acl_denied: "这个操作只能在 MOSS 主窗口里做。",
   voice_internal: "MOSS 内部出错了，重启 MOSS 再试；一直出现请导出诊断包反馈。",
   builtin_start_failed: "内置语音服务没能启动。",
@@ -264,6 +264,7 @@ export function voiceEventView(event) {
   const source = VOICE_EVENT_SOURCES[event?.source] ? event.source : "xiaozhi";
   const category = VOICE_DIAG_CATEGORIES[event?.category] ? event.category : "general";
   const meta = VOICE_DIAG_CATEGORIES[category];
+  const useAdvice = source === "xiaozhi" && level !== "info";
   const own = typeof event?.hint === "string" ? event.hint.trim() : "";
   return {
     key: event?.seq ?? `${event?.at_ms ?? event?.at}-${event?.text}`,
@@ -275,10 +276,10 @@ export function voiceEventView(event) {
     sourceTone: VOICE_EVENT_SOURCES[source].tone,
     category,
     categoryLabel: meta.label,
-    cause: level === "info" ? "" : meta.cause,
+    cause: useAdvice && !own ? meta.cause : "",
     time: formatEventTime(event),
     text: String(event?.text ?? ""),
-    hint: own || (level === "info" ? "" : meta.next),
+    hint: own || (useAdvice ? meta.next : ""),
     detail: typeof event?.detail === "string" ? event.detail : "",
   };
 }
@@ -389,7 +390,7 @@ export function maskLogLine(line) {
 }
 
 export const VOICE_TIMING_STAGES = {
-  barge_in: "自然插话确认",
+  barge_in: "打断确认",
   recording_start: "开始拾音", vad_start: "判停确认开口", vad_end: "判停确认说完", utterance_end: "说完 / 松开", text_injected: "文字直通注入",
   interim_stop: "中间结果命中停止", final_asr: "最终识别", jev_filter: "Jev 筛选分流", fast_route: "快捷路由",
   first_llm_delta: "模型首字", llm_done: "模型完成", first_sentence: "第一句切出", first_synthesis_start: "首次合成开始",

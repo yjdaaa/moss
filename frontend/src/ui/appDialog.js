@@ -72,6 +72,7 @@ function normalizeItems(items) {
         label: String(entry.label ?? ""),
         value: String(entry.value ?? ""),
         mono: Boolean(entry.mono),
+        ...(entry.origin ? { origin: String(entry.origin) } : {}),
       });
     }
   }
@@ -158,15 +159,37 @@ function showDialog(options = {}) {
       defaultFocus: options.defaultFocus === "cancel" ? "cancel" : "confirm",
       origin: options.origin || null,
       estop: options.estop || null,
+      priority: options.priority === "emergency" ? "emergency" : "normal",
       resolve,
     };
     if (dialog.estop) {
       insertEstopResult(dialog);
+    } else if (dialog.confirmsEstop || dialog.priority === "emergency") {
+      insertByRank(dialog);
     } else {
       queue.push(dialog);
     }
     if (queue[0] === dialog) notify();
   });
+}
+
+/** 队列优先级：急停失败(0) > 急停已发(1) > 急停在途(2) > 单机急停确认(3) > 紧急红条确认(4) > 普通弹窗(5)。 */
+function dialogRank({ estop, tone, confirmsEstop, priority }) {
+  if (estop) return estop.pending ? 2 : tone === "error" ? 0 : 1;
+  if (confirmsEstop) return 3;
+  return priority === "emergency" ? 4 : 5;
+}
+
+/** 输入框弹窗被高优弹窗插队卸载前保存已输入内容，回来时恢复（安全勾选绝不保存）。 */
+export function setDialogDraftValue(id, value) {
+  const dialog = queue.find((d) => d.id === id && d.kind === "prompt");
+  if (dialog) dialog.draftValue = String(value ?? "");
+}
+
+function insertByRank(dialog) {
+  const myRank = dialogRank(dialog);
+  const index = queue.findIndex((item) => dialogRank(item) > myRank);
+  queue.splice(index === -1 ? queue.length : index, 0, dialog);
 }
 
 /** 结果属于哪几台设备；有一台说不清就整体当作不知道是哪台。 */
@@ -192,9 +215,7 @@ function insertEstopResult(dialog) {
     return item.tone !== "error" || estop.targets.every((key) => targets.includes(key));
   });
   removeDialogs(replaced);
-  const rank = ({ estop, tone }) => (!estop ? 3 : estop.pending ? 2 : tone === "error" ? 0 : 1);
-  const index = queue.findIndex((item) => rank(item) > rank(dialog));
-  queue.splice(index === -1 ? queue.length : index, 0, dialog);
+  insertByRank(dialog);
 }
 
 /**

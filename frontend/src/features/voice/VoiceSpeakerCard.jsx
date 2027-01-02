@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from "react";
 import { ChevronRight } from "lucide-react";
-import { Button, CardBlock, Check, Field, Group, LinkButton, Warn } from "../../ui/index.js";
+import { Button, CardBlock, Check, Field, Group, LinkButton, PickerSelect, Warn } from "../../ui/index.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { speakerCalibrationView } from "../../shared/voice/voiceState.js";
@@ -30,7 +30,7 @@ export function useSpeaker({ active = true }) {
       if (document.hidden) return;
       try {
         const next = await voiceApi.contextManage({ action: "status" });
-        if (live) setMemoryOn(Boolean(next?.retrieval && next?.extraction));
+        if (live) setMemoryOn(typeof next?.retrieval === "boolean" && typeof next?.extraction === "boolean" ? next.retrieval && next.extraction : null);
       } catch {
         if (live) setMemoryOn(null);
       }
@@ -142,6 +142,7 @@ export default function VoiceSpeakerCard({ active = true }) {
     calibration, memoryOff, needMemory, needSecondPerson, activeTarget, beginTest, calibrate, begin,
   } = useSpeaker({ active });
 
+  const calibrating = calibration.ready && !name.trim();
   return (
     <section className="m-vc-card" data-speaker-card="true">
       <Group>
@@ -163,7 +164,9 @@ export default function VoiceSpeakerCard({ active = true }) {
               </p>
             </div>
           </details>
-          {needMemory ? (
+          {typeof data?.personal_memory_enabled !== "boolean" ? (
+            <p role="status">{data == null && !pollError ? "正在读取声纹设置…" : "按人记忆状态未知"}</p>
+          ) : needMemory ? (
             <Warn
               id="voice-speaker-memory-needed"
               role="status"
@@ -173,7 +176,7 @@ export default function VoiceSpeakerCard({ active = true }) {
             </Warn>
           ) : (
             <Check
-              checked={Boolean(data?.personal_memory_enabled)}
+              checked={data.personal_memory_enabled}
               disabled={busy || !data?.recognition_enabled}
               onChange={async (enabled) => {
                 if (enabled && !(await showConfirm("开启后只按当前句识别到的人读取或总结个人记忆；未知身份不回退到共享设备摘要。总结会使用当前大模型，云模型会收到筛选后的对话文字。声纹不能代替任何设备审批。", { title: "开启按人记忆？", confirmText: "开启" }))) return;
@@ -220,27 +223,28 @@ export default function VoiceSpeakerCard({ active = true }) {
             />
             <div className="m-vc-field-group">
               <label htmlFor="voice-speaker-session" className="m-vc-field-label">采集设备</label>
-              <select
+              <PickerSelect
                 id="voice-speaker-session"
-                className="m-vc-select"
+                title="采集设备"
                 value={session}
-                onChange={(e) => setSession(e.target.value)}
                 disabled={busy || data?.enrollment?.active}
-              >
-                <option value="">选择当前会话</option>
-                {data?.sessions?.map((row) => {
-                  const devName = String(row.name || "").trim();
-                  return (
-                    <option key={JSON.stringify([row.device_id, row.session_id])} value={JSON.stringify([row.device_id, row.session_id])}>
-                      {devName ? `${devName} (${row.device_id})` : row.device_id}
-                    </option>
-                  );
-                })}
-              </select>
+                placeholder="选择当前会话"
+                options={[
+                  { value: "", label: "选择当前会话" },
+                  ...(data?.sessions || []).map((row) => {
+                    const devName = String(row.name || "").trim();
+                    return {
+                      value: JSON.stringify([row.device_id, row.session_id]),
+                      label: devName ? `${devName} (${row.device_id})` : row.device_id,
+                    };
+                  }),
+                ]}
+                onSelect={setSession}
+              />
             </div>
           </div>
           <div className="m-vc-row">
-            <Button variant="pri" disabled={busy || !activeTarget || !name.trim() || data?.enrollment?.active} onClick={begin}>
+            <Button variant={calibrating ? "sec" : "pri"} disabled={busy || !activeTarget || !name.trim() || data?.enrollment?.active} onClick={begin}>
               开始三段登记
             </Button>
             {data?.enrollment?.active && (
@@ -250,12 +254,12 @@ export default function VoiceSpeakerCard({ active = true }) {
             )}
           </div>
           <p className="m-vc-muted" role="status">
-            {data?.enrollment?.message || "正在加载"} · {data?.enrollment?.collected || 0}/3{data?.enrollment?.processing ? " · 计算中" : ""}
+            {data?.enrollment?.message || "正在加载"}{data?.enrollment?.active && data.enrollment.collected != null && ` · ${data.enrollment.collected}/3`}{data?.enrollment?.processing ? " · 计算中" : ""}
           </p>
         </CardBlock>
       </Group>
 
-      {needSecondPerson ? (
+      {!data ? null : needSecondPerson ? (
         <p className="m-vc-muted" id="voice-speaker-calibration-note">登记两个人以上后才需要标定。</p>
       ) : (
         <Group label="简易标定（开启身份识别前必须完成）" id="voice-speaker-calibration">
@@ -263,7 +267,7 @@ export default function VoiceSpeakerCard({ active = true }) {
             <p className="m-vc-item-text" role="status">{calibration.status}</p>
             <p className="m-vc-muted">步骤：至少登记 2 人 → 选上方设备，为每人点“录测试音”各说三段新句子 → 点“计算阈值并自检”。增删或重新登记后需重新标定。</p>
             <div className="m-vc-row">
-              <Button variant="pri" disabled={busy || !calibration.ready || data?.enrollment?.active} onClick={calibrate} title={calibration.blocked || "计算阈值并自检"}>
+              <Button variant={calibrating ? "pri" : "sec"} disabled={busy || !calibration.ready || data?.enrollment?.active} onClick={calibrate} title={calibration.blocked || "计算阈值并自检"}>
                 计算阈值并自检
               </Button>
               {calibration.state !== "none" && (
@@ -290,7 +294,7 @@ export default function VoiceSpeakerCard({ active = true }) {
           <CardBlock className="m-vc-stack">
             {!needSecondPerson && (
               <div className="m-vc-between">
-                <span className="m-vc-muted">标定测试音 {calibration.counts[row.id] || 0}/3</span>
+                <span className="m-vc-muted">标定测试音{calibration.counts[row.id] > 0 && ` ${calibration.counts[row.id]}/3`}</span>
                 <Button size="sm" variant="sec" disabled={busy || !activeTarget || data?.enrollment?.active} onClick={() => beginTest(row)}>
                   录测试音
                 </Button>
@@ -311,7 +315,7 @@ export default function VoiceSpeakerCard({ active = true }) {
             <div className="m-vc-row">
               <Button
                 size="sm"
-                variant="pri"
+                variant="sec"
                 disabled={busy || !drafts[row.id]}
                 onClick={async () => {
                   const draft = drafts[row.id];

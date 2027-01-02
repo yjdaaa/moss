@@ -148,14 +148,15 @@ try {
       assert.equal((await card.getByTestId("home-run-percent").innerText()).trim(), "37%");
       assert.match(await card.innerText(), /剩余约/);
 
-      // 四个入口收成细条并出现“接着准备下一件”；最近刻过四列显示 8 个，且“正在刻”标在山野木牌上
+      // 四个入口收成细条并出现“接着准备下一件”；最近刻过四列显示 8 个，且已在顶部大卡片展示的山野木牌不重复上榜
       await page.getByRole("heading", { name: "接着准备下一件" }).waitFor();
       assert.equal(await page.getByTestId("home-make-grid").evaluate((el) => el.classList.contains("is-slim")), true);
       assert.equal(await page.locator('[data-testid="home-make-grid"] .m-make-art').count(), 0, "正在雕刻时入口收成细条不带大图");
       assert.equal(await page.locator('[data-testid="home-recents"] [data-testid="work-item"]').count(), 8, "电脑端最近刻过显示 8 个");
-      assert.match(
-        await page.locator('[data-testid="home-recents"] [data-work-id="wf-home-a"]').innerText(),
-        /正在刻/,
+      assert.equal(
+        await page.locator('[data-testid="home-recents"] [data-work-id="wf-home-a"]').count(),
+        0,
+        "顶部大卡片已在展示正在雕刻的山野木牌，下方最近刻过不重复显示",
       );
       await assertEstopReachableAndNoOverflow(page, "1440 单台大卡片");
 
@@ -337,23 +338,23 @@ try {
       await page.locator("#job-progress-minimize").click();
       await page.locator("#job-progress-dock").waitFor({ state: "detached" });
 
-      const halt = page.locator('[data-banner-kind="halt"]');
+      const halt = page.locator("#emergency-alert-bar");
       const runCard = page.getByTestId("home-run");
       await halt.waitFor();
       await runCard.waitFor();
       const [haltBox, cardBox] = await Promise.all([halt.boundingBox(), runCard.boundingBox()]);
-      assert.ok(haltBox.y + haltBox.height <= cardBox.y + 1, "待确认停稳红色提醒必须排在大卡片上面");
+      assert.ok(haltBox.y + haltBox.height <= cardBox.y + 1, "待确认停稳顶部红条必须排在大卡片上面");
+      assert.equal(await page.locator('[data-banner-kind="halt"]').count(), 0, "首页不再重复渲染 halt 横幅");
       assert.match(await runCard.innerText(), /工具箱铭牌.*62%/s, "只把正在运行的那台放进大卡片");
 
-      // 气泵未关提醒：优先级最高，排在大卡片上面，且首页大卡片隐藏“看画面”与面板一致
+      // 气泵未关提醒：收进全站唯一顶部红条且排在大卡片上面，不再压掉大卡片“看画面”
       st.airOff = [{ job_id: "job-air-1", target: "192.0.2.10:23", manual_air_off_hint: "请手动关闭气泵" }];
       st.jobs = [JOB_B];
       await wake(page);
-      const airBanner = page.locator('[data-banner-kind="air-off"]');
-      await airBanner.waitFor();
-      const [airBox, cardBox2] = await Promise.all([airBanner.boundingBox(), runCard.boundingBox()]);
-      assert.ok(airBox.y + airBox.height <= cardBox2.y + 1, "气泵未关红色提醒必须排在大卡片上面");
-      assert.equal(await runCard.getByTestId("home-run-camera").count(), 0, "mustShowAir 时大卡片不显示看画面");
+      await halt.filter({ hasText: "请手动关闭气泵" }).waitFor();
+      const [airBox, cardBox2] = await Promise.all([halt.boundingBox(), runCard.boundingBox()]);
+      assert.ok(airBox.y + airBox.height <= cardBox2.y + 1, "气泵未关顶部红条必须排在大卡片上面");
+      assert.equal(await page.locator('[data-banner-kind="air-off"]').count(), 0, "首页不再重复渲染 air-off 横幅");
       st.airOff = [];
 
       // 走边框：显示暂停与停止走边框，不显示记断点取消“停下来”与“微调”

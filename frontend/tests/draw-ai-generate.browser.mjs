@@ -211,7 +211,7 @@ try {
   await page.locator("#draw-ai-inline-config").waitFor({ state: "detached" });
   await page.locator("#draw-ai-preset-line_art").click();
   await page.locator("#draw-ai-prompt").fill("一只猫");
-  await page.locator("#draw-ai-switch-model-btn").click();
+  await page.locator("#draw-ai-setup-btn").click();
   await openRouterProvider();
   await inlineCfg.locator('[data-model-id="vendor/img"] [data-model-pick]').click();
   await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
@@ -412,7 +412,8 @@ try {
   await page.locator("#draw-ai-config-collapse").click();
   await page.locator("#draw-ai-inline-config").waitFor({ state: "detached" });
   const sent = generateRequests.length;
-  await page.locator("#draw-ai-generate").click();
+  assert.equal(await page.locator("#draw-ai-generate").count(), 0, "未绑定时不重复显示生成按钮");
+  await page.locator("#draw-ai-setup-btn").click();
   await page.locator("#draw-ai-inline-config").waitFor({ state: "visible" });
   assert.equal(generateRequests.length, sent, "未绑定时不得发送生成请求");
 

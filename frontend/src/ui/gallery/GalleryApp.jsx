@@ -19,7 +19,7 @@ import {
 import { announceEstopPressed } from "../../shared/job/estopBus.js";
 import { pressEstop } from "../../shared/job/usePageEstop.js";
 import { showConfirm } from "../appDialog.js";
-import { MakeDemoHost } from "../../features/make/MakeDemoHost.jsx";
+import { MakeDemoHost } from "./MakeDemoHost.jsx";
 import { TwinSheet } from "../../features/twin/TwinSheet.jsx";
 import { TWIN_GALLERY_PRESETS } from "../../features/twin/twinDemoSources.js";
 import {

@@ -119,7 +119,7 @@ try {
   assert.ok(release);
   assert.equal(previews.at(-1).replace_draft_id, "draw-" + previous);
   await page.click("#draw-tab-craft-btn");
-  await page.locator("#draw-vector-style").getByRole("radio", { name: "涂满" }).click();
+  await page.locator("#draw-vector-style").getByRole("radio", { name: "填满" }).click();
   await page.click("#draw-panel-close");
   await blocked();
   release();
@@ -161,9 +161,10 @@ try {
   await page.click("#draw-dock-send-btn");
   await page.locator("#draw-confirm-cancel:focus").waitFor();
   const confirmText = await page.innerText("#draw-confirm");
+  assert.match(confirmText, /刻什么\s*画板图案/);
   assert.match(confirmText, /材料\s*椴木 3 mm/);
   assert.match(confirmText, /大小\s*\d+ × 15 mm/);
-  assert.match(confirmText, /预计时间\s*约 16 秒/);
+  assert.match(confirmText, /时间\s*约 16 秒/);
   assert.match(confirmText, /戴好护目镜/);
   assert.equal((await page.innerText("#send-confirm-submit-btn")).trim(), "确认开刻");
   assert.match(await page.innerText("#draw-confirm-origin"), /左下角/);

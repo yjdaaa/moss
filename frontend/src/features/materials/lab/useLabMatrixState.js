@@ -5,6 +5,7 @@ import {
   normalizeLaserClass,
   takeMaterialLabIntent,
 } from "../materialLabState.js";
+import { RUNNING_STATUSES } from "../testBurnSession.js";
 
 const EDITABLE_MATRIX_FIELDS = new Set([
   "matrixRows",
@@ -56,13 +57,14 @@ export function createInitialLabMatrixState(intent = null) {
     matrixId: "",
     selectedCellNum: null,
     matrixStatus: "",
+    matrixStatusKind: "", // "" | "preview_ready" | "preview_warn" | "sending_normal" | "completed" | "error" | "alert" | "manual"
     matrixBusy: false,
     savingCell: false,
     matrixSendState: null, // {status, lines_sent, total_lines, error}
   };
 }
 
-function labMatrixReducer(state, action) {
+export function labMatrixReducer(state, action) {
   switch (action.type) {
     case "SET_FIELD": {
       if (!EDITABLE_MATRIX_FIELDS.has(action.field)) return state;
@@ -121,11 +123,29 @@ function labMatrixReducer(state, action) {
         matrixStatus: isInterval
           ? "向导：已设为线距测试，点【生成矩阵】→【发送测试】（会先确认），刻完点选最好的方块"
           : "向导：已设为功率 × 速度矩阵（用材料库线距），点【生成矩阵】→【发送测试】，刻完点选最好的格子",
+        matrixStatusKind: "manual",
       };
     }
-    case "SET_STATUS":
-      if (state.matrixStatus === action.status) return state;
-      return { ...state, matrixStatus: action.status };
+    case "SET_STATUS": {
+      const nextStatus = action.status;
+      const nextKind = nextStatus ? (action.kind || "manual") : "";
+      if (state.matrixStatus === nextStatus && state.matrixStatusKind === nextKind) return state;
+      return { ...state, matrixStatus: nextStatus, matrixStatusKind: nextKind };
+    }
+    case "CLEAR_READY_STATUS": {
+      // 仅清理第 1 步纯就绪提示，绝不抹掉停止、断联、失败、警告或手工状态
+      if (state.matrixStatusKind !== "preview_ready") return state;
+      const sendStatus = String(state.matrixSendState?.status || "");
+      if (
+        state.matrixSendState?.connectionLost
+        || state.matrixSendState?.error
+        || sendStatus === "cancelled"
+        || sendStatus === "failed"
+      ) {
+        return state;
+      }
+      return { ...state, matrixStatus: "", matrixStatusKind: "" };
+    }
     case "SET_BUSY": {
       const nextBusy = Boolean(action.busy);
       if (state.matrixBusy === nextBusy) return state;
@@ -136,14 +156,18 @@ function labMatrixReducer(state, action) {
         ...state,
         matrixBusy: true,
         matrixStatus: action.status,
+        matrixStatusKind: action.status ? "busy" : "",
       };
     case "FINISH_BUSY":
       return {
         ...state,
         matrixBusy: false,
         matrixStatus: action.status,
+        matrixStatusKind: action.status ? (action.kind || "error") : "",
       };
-    case "APPLY_PREVIEW_GENERATED":
+    case "APPLY_PREVIEW_GENERATED": {
+      const hasWarnings = Array.isArray(action.preview?.warnings)
+        && action.preview.warnings.some((w) => typeof w === "string" && w.trim());
       return {
         ...state,
         matrixBusy: false,
@@ -154,22 +178,72 @@ function labMatrixReducer(state, action) {
         selectedCellNum: null,
         matrixSendState: null,
         matrixStatus: action.status,
+        matrixStatusKind: action.status ? (hasWarnings ? "preview_warn" : "preview_ready") : "",
       };
+    }
     case "APPLY_SEND_OUTCOME": {
       const { outcome } = action;
+      const nextSendState = outcome?.sendState ? outcome.sendState : state.matrixSendState;
+      const nextStatus = outcome?.status ?? state.matrixStatus;
+      let nextKind = state.matrixStatusKind;
+      if (outcome?.status != null) {
+        const hasWarn = Array.isArray(nextSendState?.warnings) && nextSendState.warnings.length > 0;
+        const cleanSending = outcome.kind === "sending"
+          && RUNNING_STATUSES.has(nextSendState?.status)
+          && !nextSendState?.connectionLost
+          && !nextSendState?.awaitingLaunch
+          && !nextSendState?.error
+          && !hasWarn;
+        if (cleanSending) nextKind = "sending_normal";
+        else if (outcome.kind === "completed") nextKind = "completed";
+        else if (outcome.kind === "failed") nextKind = "error";
+        else if (outcome.kind === "unknown") nextKind = "alert";
+        else nextKind = nextStatus ? "manual" : "";
+      }
       return {
         ...state,
         matrixBusy: false,
-        matrixSendState: outcome?.sendState ? outcome.sendState : state.matrixSendState,
-        matrixStatus: outcome?.status ?? state.matrixStatus,
+        matrixSendState: nextSendState,
+        matrixStatus: nextStatus,
+        matrixStatusKind: nextKind,
       };
     }
     case "APPLY_POLL_RESULT": {
       const outcome = action.outcome || matrixPollOutcome(state.matrixSendState, action.jobState, action.res);
+      const job = action.jobState;
+      const connLost = Boolean(job?.connectionLost || outcome.sendState?.connectionLost);
+      const awaitingLaunch = Boolean(job?.awaitingLaunch || outcome.sendState?.awaitingLaunch);
+      const nextSendState = outcome.sendState
+        ? {
+            ...outcome.sendState,
+            ...(connLost ? { connectionLost: true } : { connectionLost: false }),
+            ...(awaitingLaunch ? { awaitingLaunch: true } : {}),
+            ...(outcome.indeterminate ? { indeterminate: true } : {}),
+          }
+        : outcome.sendState;
+      const hasWarn = Array.isArray(nextSendState?.warnings) && nextSendState.warnings.length > 0;
+      const cleanRunning = !outcome.terminal
+        && !outcome.indeterminate
+        && !outcome.notStarted
+        && !connLost
+        && !awaitingLaunch
+        && !nextSendState?.error
+        && !hasWarn
+        && RUNNING_STATUSES.has(nextSendState?.status);
+      let nextKind = "alert";
+      if (cleanRunning) nextKind = "sending_normal";
+      else if (outcome.terminal && nextSendState?.status === "completed" && !outcome.indeterminate && !outcome.notStarted) {
+        nextKind = "completed";
+      } else if (outcome.notStarted) {
+        nextKind = "manual";
+      } else if (outcome.terminal && nextSendState?.status === "failed") {
+        nextKind = "error";
+      }
       return {
         ...state,
-        matrixSendState: outcome.sendState,
+        matrixSendState: nextSendState,
         matrixStatus: outcome.status,
+        matrixStatusKind: outcome.status ? nextKind : "",
       };
     }
     case "BEGIN_SAVE_CELL":
@@ -178,12 +252,14 @@ function labMatrixReducer(state, action) {
         savingCell: true,
         selectedCellNum: action.cellNumber,
         matrixStatus: `正在保存最佳单元格 #${action.cellNumber}...`,
+        matrixStatusKind: "busy",
       };
     case "REVERT_SAVE_CELL":
       return {
         ...state,
         selectedCellNum: action.prevSelectedCellNum,
         matrixStatus: action.status,
+        matrixStatusKind: action.status ? "error" : "",
       };
     case "FINISH_SAVE_CELL":
       if (!state.savingCell) return state;
@@ -229,7 +305,8 @@ export function useLabMatrixState() {
       setMatrixPassesMin: setField("matrixPassesMin"),
       setMatrixPassesMax: setField("matrixPassesMax"),
       setMatrixLabels: setField("matrixLabels"),
-      setMatrixStatus: (status) => dispatch({ type: "SET_STATUS", status }),
+      setMatrixStatus: (status, kind) => dispatch({ type: "SET_STATUS", status, kind }),
+      clearReadyStatus: () => dispatch({ type: "CLEAR_READY_STATUS" }),
       setMatrixBusy: (busy) => dispatch({ type: "SET_BUSY", busy }),
       startMatrixBusy: (status) => dispatch({ type: "START_BUSY", status }),
       finishMatrixBusy: (status) => dispatch({ type: "FINISH_BUSY", status }),

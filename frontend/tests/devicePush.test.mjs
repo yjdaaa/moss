@@ -1,9 +1,9 @@
 // 设备推送共用逻辑（n213 ④）：确认框正文、画风包目标、本机偏好。逐台确认的流程由 voice-center-devices.browser.mjs 覆盖。
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getViteSsrServer } from "./_viteSsr.mjs";
 import {
   firmwareOfferText,
+  shouldPollDevicePush,
   quickPackTarget,
   readWakeWithScreen,
   wakePushPlan,
@@ -64,39 +64,14 @@ test("同时刷入全屏画风的本机偏好默认开，可关，读写失败�
   assert.doesNotThrow(() => writeWakeWithScreen(false, { setItem() { throw new Error("blocked"); } }));
 });
 
-test("唤醒词卡有未保存修改时广播草稿待保存，设备行据此禁用推送；重复设置不重复广播", async () => {
-  const { isWakeDraftPending, setWakeDraftPending, WAKE_DRAFT_PENDING_HINT } = await import("../src/features/voice/builtin/devicePush.js");
-  const events = [];
-  const onEvent = () => events.push(isWakeDraftPending());
-  globalThis.addEventListener = (_name, fn) => { globalThis.__wakeDraftListener = fn; };
-  const realDispatch = globalThis.dispatchEvent;
-  globalThis.dispatchEvent = () => globalThis.__wakeDraftListener?.();
-  try {
-    globalThis.addEventListener("moss:voice-wake-draft-pending", onEvent);
-    assert.equal(isWakeDraftPending(), false);
-    setWakeDraftPending(true);
-    setWakeDraftPending(true);
-    assert.equal(isWakeDraftPending(), true);
-    setWakeDraftPending(false);
-    assert.equal(isWakeDraftPending(), false);
-    assert.deepEqual(events, [true, false], "状态没变时不广播");
-  } finally {
-    setWakeDraftPending(false);
-    delete globalThis.addEventListener;
-    delete globalThis.__wakeDraftListener;
-    if (realDispatch) globalThis.dispatchEvent = realDispatch;
-    else delete globalThis.dispatchEvent;
-  }
-  assert.match(WAKE_DRAFT_PENDING_HINT, /先保存唤醒词再推送/);
+test("唤醒词页提交草稿后读取最新状态，再逐台确认推送", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../src/features/voice/useWakeWord.js", import.meta.url), "utf8");
+  assert.match(source, /useVoiceDirty\(dirty\)/);
+  assert.match(source, /if \(dirty\)[\s\S]*?action: "save"[\s\S]*?await voiceApi\.wakewordStatus\([\s\S]*?await pushToDevices\("custom"/);
 });
 
-test("设备推送面板切离可见表面时停止轮询", async () => {
-  const server = await getViteSsrServer();
-  const { shouldPollDevicePush } = await server.ssrLoadModule(
-    "/src/features/voice/builtin/DevicePushPanel.jsx",
-  );
-
-  // DevicePushPanel 轮询必须同时满足 surfaceVisible、文档可见、未在确认/请求中
+test("画风推送不可见、忙碌或请求中时停止轮询", () => {
   assert.equal(shouldPollDevicePush({ surfaceVisible: true, hidden: false, busy: false, inFlight: false }), true);
   assert.equal(shouldPollDevicePush({ surfaceVisible: false, hidden: false, busy: false, inFlight: false }), false);
   assert.equal(shouldPollDevicePush({ surfaceVisible: true, hidden: true, busy: false, inFlight: false }), false);

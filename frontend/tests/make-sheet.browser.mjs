@@ -746,9 +746,10 @@ try {
       await page.waitForTimeout(150);
       await assertEstopReachable(page, '[data-testid="app-dialog"]', "开刻确认框（电脑）");
       const itemsText = await page.locator('[data-testid="app-dialog-items"]').innerText();
-      for (const field of ["材料", "大小", "预计时间", "功率和速度", "激光头位置", "目标设备"]) {
+      for (const field of ["刻什么", "材料", "大小", "时间", "功率和速度", "激光头位置", "目标设备"]) {
         assert.ok(itemsText.includes(field), `确认框必须展示「${field}」`);
       }
+      assert.equal(await page.locator('[data-testid="app-dialog-items"] svg.origin-badge').count(), 1, "开刻确认框应在激光头位置行显示原点图示");
       assert.match(itemsText, /正中间/);
       assert.doesNotMatch(itemsText, /木牌中心/);
 

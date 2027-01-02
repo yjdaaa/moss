@@ -21,9 +21,9 @@ import {
   imageModeFields,
   normalizeImageMode,
 } from "../../shared/engrave/workbenchParams.js";
-import { PickRow } from "./PickRow.jsx";
+import { PickRow } from "../../shared/engrave/components/PickRow.jsx";
 
-const STYLE_LABELS = { outline: "只描边", fill: "涂满", cut: "切下来" };
+const STYLE_LABELS = { outline: "只描边", fill: "填满", cut: "切下来" };
 
 function PresetRow({ id, value, onChange }) {
   return <Row title="精细程度" subtitle={value === CUSTOM_PRESET ? "下面的细项改过，和三档都不同" : null} trailing={
@@ -81,7 +81,7 @@ export function DrawCraftPanel({
   };
 
   return <>
-    {(!layered || counts.engrave > 0) && <Group note="白色不刻。涂满时，盖住的部分留白。手绘、直线和箭头只刻一笔。">
+    {(!layered || counts.engrave > 0) && <Group note="白色不刻。填满时，盖住的部分留白。手绘、直线和箭头只刻一笔。">
       {layered ? <Row title="线条雕刻层" trailing={
         <Segmented id="draw-vector-style" size="sm" label="线条雕刻层怎么刻" value={layerStyle}
           onChange={(value) => updateForm("vector_style", value)} options={styleOptions} />
@@ -96,8 +96,8 @@ export function DrawCraftPanel({
         </CardBlock>}
       {!layered && <Row title="这次自定义功率和速度" subtitle={
         customParams ? "只用这一次，不改材料库" : <span id="draw-params-recommended">{hasRec ? <>
-          按材料推荐：{recPowerPct}% · {recFeedMpm} mm/min · {recPasses} 遍（<span id="draw-params-source"
-            title={recParamSource?.machine_name ? `来自：${recParamSource.machine_name}` : undefined}>{formatParamSourceLabel(recParamSource)}</span>）
+          <span id="draw-params-source"
+            title={recParamSource?.machine_name ? `来自：${recParamSource.machine_name}` : undefined}>{formatParamSourceLabel(recParamSource)}</span>：{recPowerPct}% · {recFeedMpm} mm/min · {recPasses} 遍
         </> : "这种材料还没有推荐值，请打开后自己填"}</span>
       } trailing={<Switch id="draw-custom-params" label="这次自定义功率和速度" checked={customParams} onChange={toggleCustom} />} />}
       {!layered && customParams && <div className="m-draw-grid3">
@@ -132,8 +132,8 @@ export function DrawCraftPanel({
       </Disclosure>}
 
       <Disclosure id="draw-more-craft" title="更多设置" keepMounted summary={showPaths ? fillSettingsSummary(fillSettings, { withFill, withCut }) : null}>
-        {!layered && <Row title="处理方式" subtitle={engraveRouteReadOnly ? "手机上只能看，请在电脑上改" : "沿线条走更细更准；改了，写字和小智也会跟着改"}
-          trailing={<Segmented size="sm" id="draw-engrave-route" label="处理方式" value={engraveRoute} onChange={setEngraveRoute}
+        {!layered && <Row title="线条画法" subtitle={engraveRouteReadOnly ? "手机上只能看，请在电脑上改" : "沿线条走更细更准；改了，写字和小智也会跟着改"}
+          trailing={<Segmented size="sm" id="draw-engrave-route" label="线条画法" value={engraveRoute} onChange={setEngraveRoute}
             disabled={engraveRouteReadOnly || engraveRouteSaving}
             options={[{ value: "vector", label: "沿线条走" }, { value: "image", label: "转成图片" }]} />} />}
         {plainVector && <Row title="只刻选中的图形" subtitle={selectedOnly

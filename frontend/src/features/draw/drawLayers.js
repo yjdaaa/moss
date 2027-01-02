@@ -148,7 +148,7 @@ export function resolveEngraveLayerVectorStyle(rawVectorStyle) {
 export function layerModeReadonlyLabel(kind, { engraveVectorStyle = "outline" } = {}) {
   if (kind === "image") return "逐行刻";
   if (kind === "engrave") {
-    return resolveEngraveLayerVectorStyle(engraveVectorStyle) === "fill" ? "涂满" : "只描边";
+    return resolveEngraveLayerVectorStyle(engraveVectorStyle) === "fill" ? "填满" : "只描边";
   }
   return "切穿，先里后外";
 }

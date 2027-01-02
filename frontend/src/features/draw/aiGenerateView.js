@@ -48,9 +48,8 @@ export function formatChannelPill(channel) {
 }
 
 /**
- * 底部一行「用谁生图 + 其他通道状态异常提醒 + 费用/外发提示」：
- * - 只展示后端读到的真实供应商与模型名，不编造；
- * - 改图或文字通道未设置/停用/失效时在摘要中如实标出，确保三通道状态绝不隐身；
+ * 底部一行「用谁生图 + 费用/外发提示」：
+ * - 只报告当前预设真正用到的通道（不向文生图塞入无关通道异常），三通道完整状态见「换模型」面板；
  * - 费用与外发提示恒定返回，不得隐藏。
  */
 export function formatFooterModelSummary(status, presetId) {
@@ -58,7 +57,6 @@ export function formatFooterModelSummary(status, presetId) {
   if (!status) {
     return {
       primaryText: "正在读取模型状态…",
-      otherIssuesText: "",
       costNote,
       fullLine: `正在读取模型状态… · ${costNote}`,
     };
@@ -81,21 +79,9 @@ export function formatFooterModelSummary(status, presetId) {
     primaryText = `${svg ? "文字模型" : "生图模型"}${primaryView.shortIssue}`;
   }
 
-  const otherIssues = [];
-  for (const item of DRAW_AI_CHANNEL_ITEMS) {
-    if (item.key === primaryKey) continue;
-    const view = formatChannelPill(status[item.key]);
-    if (!view.ready) {
-      otherIssues.push(`${item.label}${view.shortIssue}`);
-    }
-  }
-  const otherIssuesText = otherIssues.length > 0 ? otherIssues.join("、") : "";
-  const head = otherIssuesText ? `${primaryText}（${otherIssuesText}）` : primaryText;
-
   return {
     primaryText,
-    otherIssuesText,
     costNote,
-    fullLine: `${head} · ${costNote}`,
+    fullLine: `${primaryText} · ${costNote}`,
   };
 }

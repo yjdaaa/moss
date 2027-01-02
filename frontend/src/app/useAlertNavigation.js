@@ -1,6 +1,5 @@
 import { useCallback, useRef } from "react";
 import { dismissOnAction, visibleAlerts } from "../shared/alerts/alertsState.js";
-import { postJson } from "../api/client.js";
 import { writeFoldOpen } from "../shared/lib/foldState.js";
 import { useAlerts } from "../shared/alerts/useAlerts.js";
 import { voicePathFor, requestVoiceGoto } from "../features/voice/voiceRoutes.js";
@@ -42,28 +41,16 @@ export function useAlertNavigation({
   suppressKeys = [],
   approvalSig,
   activeJobs,
-  manualAirOffAlerts,
   voiceStatus,
   lowDisk,
-  postJsonFn = postJson,
 } = {}) {
   const openApprovalsRef = useRef(openApprovals);
   openApprovalsRef.current = openApprovals;
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
-  const postJsonRef = useRef(postJsonFn);
-  postJsonRef.current = postJsonFn;
 
   const go = useCallback((target) => {
     if (!target) return;
-    if (target.kind === "ack-air-off" && Array.isArray(target.jobIds)) {
-      void Promise.all(
-        target.jobIds
-          .filter((id) => typeof id === "string" && id.trim())
-          .map((id) => postJsonRef.current("/api/jobs/acknowledge-stop", { job_id: id.trim(), confirmed: true })),
-      );
-      return;
-    }
     if (target.kind === "approvals") {
       openApprovalsRef.current?.();
     } else if (target.kind === "path" && typeof target.path === "string") {
@@ -107,19 +94,17 @@ export function useAlertNavigation({
   );
 
   const stableJobs = useStableList(activeJobs);
-  const stableAirOff = useStableList(manualAirOffAlerts);
 
   const { stack: alertStack, dismiss: dismissAlert } = useAlerts({
     voiceEnabled,
     approvalSig,
     jobViews: stableJobs,
-    manualAirOff: stableAirOff,
     systemVoice: voiceStatus,
     systemLowDisk: lowDisk,
     onNavigate: go,
   });
 
-  // 审批卡已打开或首页横幅已在就地展示同一急停/停机未确认提醒时，收起重复提示条
+  // 审批卡已打开时收起“有请求等待批准”重复提示条
   const hideKeys = [
     ...(approvalOpen ? ["approvals"] : []),
     ...(Array.isArray(suppressKeys) ? suppressKeys : []),

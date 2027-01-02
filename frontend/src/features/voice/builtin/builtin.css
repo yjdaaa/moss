@@ -82,22 +82,6 @@
   font-size: var(--m-fs-12);
 }
 
-.m-vb-select {
-  width: 100%;
-  min-height: 40px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--m-r-ctl);
-  background: var(--m-surface);
-  color: var(--m-ink);
-  box-shadow: inset 0 0 0 1px var(--m-line-2);
-  font-size: var(--m-fs-14);
-}
-
-.m-vb-select:disabled {
-  opacity: 0.48;
-}
-
 .m-vb-field-group {
   display: grid;
   gap: 6px;
@@ -158,104 +142,6 @@
   padding: 4px 0 12px;
 }
 
-/* 配通步骤条 */
-.m-vb-checklist {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-}
-
-.m-vb-step {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 0 12px;
-  border-radius: 999px;
-  background: var(--m-fill);
-  color: var(--m-ink);
-  font-size: var(--m-fs-13);
-  font-weight: 500;
-}
-
-.m-vb-step.is-done {
-  background: var(--m-green-soft);
-  color: var(--m-green-ink);
-}
-
-.m-vb-step-badge {
-  display: inline-grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--m-surface);
-  font-size: var(--m-fs-12);
-}
-
-.m-vb-ota-list {
-  display: grid;
-  gap: 8px;
-}
-
-.m-vb-ota-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-}
-
-.m-vb-ota-url {
-  overflow-wrap: anywhere;
-  font-size: var(--m-fs-13);
-}
-
-/* 设备卡片列表 */
-.m-vb-device-list {
-  display: grid;
-  gap: 10px;
-}
-
-.m-vb-device-card {
-  display: grid;
-  gap: 10px;
-  padding: 14px;
-  border-radius: var(--m-r-card);
-  background: var(--m-surface-2);
-  box-shadow: inset 0 0 0 0.5px var(--m-line);
-}
-
-.m-vb-device-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px 12px;
-}
-
-.m-vb-device-info {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-  flex: 1 1 200px;
-}
-
-.m-vb-device-controls {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 10px;
-}
-
-.m-vb-control-box {
-  display: grid;
-  gap: 8px;
-  padding: 12px;
-  border-radius: var(--m-r-ctl);
-  background: var(--m-surface);
-  box-shadow: var(--m-card-sh);
-}
-
 .m-vb-table-wrap {
   overflow-x: auto;
 }
@@ -279,90 +165,6 @@
   font-weight: 500;
 }
 
-/* 副屏预览场景网格 */
-.m-vb-scene-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
-  gap: 10px;
-}
-
-.m-vb-scene-tile {
-  display: grid;
-  gap: 6px;
-  padding: 10px;
-  border-radius: var(--m-r-card);
-  background: var(--m-surface);
-  box-shadow: var(--m-card-sh);
-}
-
-.m-vb-scene-tile.is-pushed {
-  box-shadow: inset 0 0 0 1.5px var(--m-acc);
-}
-
-.m-vb-scene-frame {
-  position: relative;
-  display: grid;
-  place-items: center;
-  aspect-ratio: 4 / 3;
-  border-radius: var(--m-r-in);
-  background: var(--m-pv);
-  overflow: hidden;
-}
-
-.m-vb-scene-frame img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
-
-.m-vb-scene-push {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-}
-
-.m-vb-scene-badge {
-  position: absolute;
-  left: 6px;
-  bottom: 6px;
-}
-
-.m-vb-scene-title {
-  font-size: var(--m-fs-13);
-  font-weight: 600;
-  color: var(--m-ink);
-}
-
-.m-vb-scene-desc {
-  font-size: var(--m-fs-12);
-  color: var(--m-muted);
-  line-height: 1.4;
-}
-
-/* 事件列表 */
-.m-vb-event-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 8px;
-}
-
-.m-vb-event {
-  display: grid;
-  gap: 6px;
-  padding: 12px 14px;
-  border-radius: var(--m-r-card);
-  background: var(--m-surface-2);
-  box-shadow: inset 0 0 0 0.5px var(--m-line);
-}
-
-.m-vb-event-text {
-  font-size: var(--m-fs-14);
-  color: var(--m-ink);
-  line-height: 1.5;
-}
-
 /* 自建角色编辑行 */
 .m-vb-persona-row {
   display: grid;
@@ -377,7 +179,3 @@
   }
 }
 
-html.is-phone .m-vb-select {
-  min-height: 44px;
-  font-size: var(--m-fs-16);
-}

@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Smartphone, KeyRound, RefreshCw, Unlink } from "lucide-react";
-import { FoldHeader } from "../../ui/FoldHeader.jsx";
+import { KeyRound, RefreshCw, Unlink } from "lucide-react";
 import { Button, Check, Pill, Warn } from "../../ui/index.js";
 import { getJson, postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../ui/appDialog.js";
@@ -17,7 +16,7 @@ function formatRemainingTime(remainingMs) {
 }
 
 /**
- * 偏好设置 → 手机连接（技术书 §9.8）。
+ * 设置 → 用手机控制（技术书 §9.8）。
  * - 电脑上：开关“允许手机连接”、显示本机地址、生成配对码；
  * - 手机 App 上：填写电脑地址连接 / 断开回到本机模式。
  */
@@ -169,24 +168,15 @@ function ComputerHostPanel({ onDraftChange = null }) {
   };
 
   const address = info.addresses?.[0] ? `${info.addresses[0]}:${info.port}` : null;
-  const hostSummary = info.restart_required
-    ? info.lan_access_saved
-      ? "已开启（待重启生效）"
-      : "已关闭（待重启生效）"
-    : info.lan_access_active
-      ? `${address || `端口 ${info.port}`}${Number(info.paired_devices_count) > 0 ? ` · 已配对 ${info.paired_devices_count} 台` : ""}`
-      : "未开启";
-
   const codeRemainingMs = code ? code.expiresAt - now : 0;
   const codeActive = Boolean(code && codeRemainingMs > 0);
   const codeExpired = Boolean(code && codeRemainingMs <= 0);
 
   return (
-    <div className="m-ui m-card m-fold m-settings-card">
-      <FoldHeader variant="section" id="settings-phone-link" icon={Smartphone} title="手机连接" summary={hostSummary} defaultOpen={false} />
+    <div id="settings-phone-link" className="m-ui m-card m-settings-card">
       <div className="m-settings-body">
         <p className="m-settings-desc">
-          开启后，同一 Wi-Fi 下的手机 App 可连接这台电脑操作雕刻机（连接、预览、发送、急停）。配对成功后长期记住，重启无需重配。
+          同一 Wi-Fi 下的手机用配对码连接这台电脑后，可操作雕刻机（连接、预览、发送、急停）。配对长期有效，重启无需重配。
         </p>
 
         <Check
@@ -329,12 +319,11 @@ function ConnectToComputerPanel() {
   };
 
   return (
-    <div className="m-ui m-card m-fold m-settings-card">
-      <FoldHeader variant="section" id="settings-phone-link" icon={Smartphone} title="连接电脑 MOSS" summary="本机独立模式" defaultOpen={false} />
+    <div id="settings-phone-link" className="m-ui m-card m-settings-card">
       <div className="m-settings-body">
         <p className="m-settings-desc">
           连接后手机使用电脑上的数据（材料库、任务记录），通过电脑操作雕刻机；手机上材料与设置只读。
-          需要电脑开着 MOSS 并在“偏好设置 → 手机连接”中允许手机连接，手机与电脑在同一个 WiFi。
+          需要电脑开着 MOSS 并在“设置 → 用手机控制”中允许手机连接，手机与电脑在同一个 WiFi。
         </p>
         <div className="m-settings-row">
           <input
@@ -382,8 +371,7 @@ function RemoteConnectedPanel() {
   };
 
   return (
-    <div className="m-ui m-card m-fold m-settings-card">
-      <FoldHeader variant="section" id="settings-phone-link" icon={Smartphone} title="连接电脑 MOSS" summary={`已连 ${remoteOriginLabel()}`} defaultOpen />
+    <div id="settings-phone-link" className="m-ui m-card m-settings-card">
       <div className="m-settings-body">
         <div className="m-settings-address-box">
           <span className="m-settings-address-label">已连接电脑</span>

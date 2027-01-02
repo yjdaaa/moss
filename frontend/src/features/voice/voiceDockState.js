@@ -133,7 +133,10 @@ export function jobLine(jobs) {
   return {
     percent,
     short: percent === null ? "雕刻中" : `${percent}%`,
-    text: `雕刻 ${percent === null ? "进度未知" : `${percent}%`} · ${job.phaseText || "运行中"}`,
+    // 状态未知时阶段文字本身就是“进度未知…”，不再重复一遍
+    text: job.stateUnknown
+      ? `雕刻${job.phaseText}`
+      : `雕刻 ${percent === null ? "进度未知" : `${percent}%`} · ${job.phaseText || "运行中"}`,
   };
 }
 

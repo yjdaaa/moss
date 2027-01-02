@@ -116,7 +116,7 @@ export function buildSlotBindingPlan({
     return {
       binding: null,
       warnings: [],
-      error: "实时（-realtime）和文件转写（-filetrans）模型需要专用接口，当前语音识别和合成槽位不支持",
+      error: "实时（-realtime）和文件转写（-filetrans）模型需要专用接口，当前语音识别和合成不支持",
     };
   }
 

@@ -491,7 +491,7 @@ test("G5：按当前图片层有效线距算 rasterPxPerMm 传给弹窗，生图
   }
 });
 
-test("AI 生图首屏风格说明与底部模型摘要：显示用谁生图、改图/文字异常与恒定费用外发提示", async () => {
+test("AI 生图首屏风格说明与底部模型摘要：只报告当前预设所用通道并保留恒定费用外发提示", async () => {
   const {
     formatSelectedPresetSummary,
     formatFooterModelSummary,
@@ -504,7 +504,6 @@ test("AI 生图首屏风格说明与底部模型摘要：显示用谁生图、�
 
   const allReady = formatFooterModelSummary(ready, "line_art");
   assert.match(allReady.fullLine, /用OpenRouter（vendor\/img）生图/);
-  assert.equal(allReady.otherIssuesText, "");
   assert.match(allReady.fullLine, /描述会发送给绑定的模型，可能产生费用/);
 
   const editBroken = formatFooterModelSummary({
@@ -512,8 +511,8 @@ test("AI 生图首屏风格说明与底部模型摘要：显示用谁生图、�
     draw_edit: { binding_mode: "registry_ref", readiness: "invalid", model: "z-image-turbo" },
     draw_text: unbound,
   }, "line_art");
-  assert.match(editBroken.fullLine, /改图配置失效/);
-  assert.match(editBroken.fullLine, /文字未设置/);
+  assert.match(editBroken.fullLine, /用OpenRouter（vendor\/img）生图/);
+  assert.doesNotMatch(editBroken.fullLine, /改图配置失效|文字未设置/);
   assert.match(editBroken.fullLine, /描述会发送给绑定的模型，可能产生费用/);
 
   const noneReady = formatFooterModelSummary({ can_edit: true, draw_image: unbound, draw_edit: unbound, draw_text: unbound }, "line_art");
@@ -639,16 +638,17 @@ test("AiGenerateModal 首屏六种风格样图 + 底部换模型入口 + 展开�
       tree = desktopDriver.render(desktopProps);
       assert.equal(findElement(tree, (n) => n.type === InlineSlotConfigurator), null, "点收起后应隐藏原地配置器");
 
-      // 切到几何标牌并点生成 → 自动展开 draw_text 原地配置器而不发起生成
+      // 切到几何标牌并点底栏唯一主按钮「去选模型」→ 自动展开 draw_text 原地配置器而不发起生成
       findElement(tree, (n) => n.props?.id === "draw-ai-preset-simple_svg").props.onClick();
       tree = desktopDriver.render(desktopProps);
-      await findElement(tree, (n) => n.props?.id === "draw-ai-generate").props.onClick();
+      assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-generate"), null, "未绑定模型时不重复显示第二颗蓝主按钮");
+      await findElement(tree, (n) => n.props?.id === "draw-ai-setup-btn").props.onClick();
       tree = desktopDriver.render(desktopProps);
       const textCfg = findElement(tree, (n) => n.type === InlineSlotConfigurator);
-      assert.ok(textCfg, "文字未配置时点击生成应原地展开 draw_text 配置器");
+      assert.ok(textCfg, "文字未配置时点击去选模型应原地展开 draw_text 配置器");
       assert.equal(textCfg.props.slotId, "draw_text");
 
-      // 已就绪状态下改图不借用生图就绪状态：首屏底部可见异常提醒，点「换模型」可展开三通道并切到改图
+      // 已就绪状态下底栏只报告当前预设用到的通道（不塞无关改图/文字异常），点「换模型」可展开三通道查看并切到改图
       currentSettings = {
         ...ready,
         draw_edit: {
@@ -668,8 +668,8 @@ test("AiGenerateModal 首屏六种风格样图 + 底部换模型入口 + 展开�
         assert.equal(findElement(pTree, (n) => n.type === InlineSlotConfigurator), null, "生图已就绪时默认收起配置器");
         const footerText = textContent(findElement(pTree, (n) => n.props?.id === "draw-ai-footer-model"));
         assert.match(footerText, /OpenRouter（vendor\/img）/);
-        assert.match(footerText, /改图配置失效/);
-        assert.match(footerText, /文字未设置/);
+        assert.match(footerText, /描述会发送给绑定的模型，可能产生费用/);
+        assert.doesNotMatch(footerText, /改图配置失效|文字未设置/, "文生图底栏不混入无关通道异常");
         findElement(pTree, (n) => n.props?.id === "draw-ai-switch-model-btn").props.onClick();
         pTree = partialDriver.render(desktopProps);
         const editChip = findElement(pTree, (n) => n.props?.id === "draw-ai-channel-draw_edit");
@@ -709,8 +709,9 @@ test("JevSettingsSection 与 SettingsHome 接入原地选型与「模型与密�
   assert.doesNotMatch(jevHtml, /去账本绑定|账本/, "JevSettingsSection 不得残留「去账本绑定」旧按钮或「账本」黑话");
 
   const settingsHtml = renderToStaticMarkup(React.createElement(SettingsHome, { section: "ai" }));
-  assert.match(settingsHtml, /管理服务商与密钥/, "偏好设置须包含「模型与密钥」入口区");
-  assert.match(settingsHtml, /id="settings-open-key-manager-btn"/, "偏好设置须提供呼出总管抽屉按钮");
+  assert.match(settingsHtml, /data-testid="key-manager-page"/);
+  assert.match(settingsHtml, /密钥只存在这台电脑/);
+  assert.doesNotMatch(settingsHtml, /settings-open-key-manager-btn/);
   assert.match(settingsHtml, /data-slot-configurator="laser_feedback"/);
   assert.doesNotMatch(settingsHtml, /账本/, "偏好设置不得出现「账本」黑话");
 });

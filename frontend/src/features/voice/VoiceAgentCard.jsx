@@ -241,24 +241,28 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
       ? "开启前至少要填一个 CLI 路径（本机暂未自动检测到）"
       : "";
 
+  if (!loaded) return loadError
+    ? <Warn tone="error" role="alert" action={<LinkButton onClick={() => refresh()}>重试</LinkButton>}>读取本机代理失败 · {loadError}</Warn>
+    : <p role="status">正在读取本机代理…</p>;
   return (
     <VoiceGroup
       id="agent"
+      defaultOpen={saved.enabled}
       title="Claude Code / Codex"
       label="本机编程代理"
-      summary={loadError ? "读取失败" : !loaded ? "读取中…" : view.summary}
+      summary={loadError ? "读取失败" : view.summary}
       tone={view.summary === "可用" ? "ok" : undefined}
       dirty={dirty}
     >
       <p className="m-vc-muted">
-        让小智调用本机官方 Codex / Claude Code 在指定工作目录里写代码。默认关闭，CLI 路径留空会自动检测。
+        让小智调用本机官方 Codex / Claude Code 在指定工作目录里写代码。默认关闭，命令行程序（CLI）路径留空会自动检测。
       </p>
       {!platformCopy.sandboxSupported && (
         <Warn role="note">当前系统暂未启用本机 Agent 进程树沙箱，发起任务会按安全策略拒绝运行。</Warn>
       )}
       <Warn>CLI 仍可能读取工作目录外的文件，请指定专用工作目录，切勿指向 MOSS 数据或密钥目录。</Warn>
       {loadError && <Warn tone="error" role="alert">{loadError}</Warn>}
-      {loaded && saved.enabled && !effectiveStrict && (
+      {saved.enabled && !effectiveStrict && (
         <Warn
           role="alert"
           action={<LinkButton id="voice-agent-enable-strict" onClick={onEnableStrict}>去开启严格模式</LinkButton>}
@@ -271,11 +275,11 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
         <Check
           id="voice-agent-enabled"
           checked={Boolean(config.enabled)}
-          disabled={!loaded || busy}
+          disabled={busy}
           onChange={(checked) => change("enabled", checked)}
           label="允许小智发起任务"
         />
-        <AgentModePicker mode={info.settings?.permission_mode} disabled={!loaded || busy} onSave={saveMode} />
+        <AgentModePicker mode={info.settings?.permission_mode} disabled={busy} onSave={saveMode} />
         {[
           ["workspace", "专用工作目录", platformCopy.workspacePlaceholder],
           ["codex_executable", platformCopy.codexLabel, platformCopy.codexPlaceholder],
@@ -293,7 +297,7 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
                 inputClassName="m-mono"
                 value={config[name] || ""}
                 placeholder={hint}
-                disabled={!loaded || busy}
+                disabled={busy}
                 autoComplete="off"
                 onChange={(val) => change(name, val)}
               />
@@ -303,7 +307,7 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
               {autoPath && manualValue && manualValue !== autoPath && (
                 <div className="m-vc-row">
                   <small className="m-vc-muted">本机已检测到 <span className="m-mono">{autoPath}</span></small>
-                  <LinkButton disabled={!loaded || busy} onClick={() => change(name, "")}>改用自动读取</LinkButton>
+                  <LinkButton disabled={busy} onClick={() => change(name, "")}>改用自动读取</LinkButton>
                 </div>
               )}
             </details>
@@ -311,7 +315,7 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
         })}
       </div>
 
-      {loaded && saved.enabled && (view.providers.length > 0 ? (
+      {saved.enabled && (view.providers.length > 0 ? (
         <ul className="m-vc-list" aria-label="CLI 可用情况">
           {view.providers.map((provider) => (
             <li key={provider.name} className={provider.ready ? "m-vc-ok" : "m-vc-bad"}>
@@ -326,7 +330,7 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
       <SaveBar id="voice-agent-save" target="Agent 设置" dirty={dirty} busy={busy} saving={saving} blocked={blocked} result={result} onSave={save} />
 
       <h3 className="m-vc-subhead">最近任务记录</h3>
-      {!loaded ? null : view.runs.length === 0 ? (
+      {view.runs.length === 0 ? (
         <p className="m-vc-muted">暂无执行记录。</p>
       ) : (
         <div className="m-vc-stack">

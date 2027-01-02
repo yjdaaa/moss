@@ -76,33 +76,15 @@
 .m-jog-pad svg { width: 17px; height: 17px; }
 .m-jog-step-wrap { display: grid; gap: 6px; }
 .m-jog-step-label { font-size: var(--m-fs-12); font-weight: 500; color: var(--m-muted); padding-left: 2px; }
-.m-laser-feed, .m-laser-lines {
-  font-size: var(--m-fs-13);
-  background: var(--m-fill);
-  border-radius: var(--m-r-in);
-  padding: 12px;
-  margin: 12px 0;
-  max-height: 42vh;
-  overflow-y: auto;
+
+.m-laser-raw-report {
+  margin: 0;
+  font-family: var(--m-mono);
+  font-size: var(--m-fs-12);
+  line-height: 1.5;
+  color: var(--m-muted);
+  word-break: break-all;
 }
-.m-laser-feed p { margin: 6px 0; }
-.m-laser-feed [data-level="error"] { color: var(--m-red-ink); }
-.m-laser-feed [data-level="warn"] { color: var(--m-amber-ink); }
-.m-laser-list > div[data-passed] {
-  font-family: monospace;
-  height: 22px;
-  line-height: 22px;
-  white-space: pre;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.m-laser-list span { display: inline-block; width: 8ch; color: var(--m-muted); }
-.m-laser-list [aria-current] { background: var(--m-fill-2); color: var(--m-sel-ink); }
-.m-laser-list [data-passed="true"] { color: var(--m-muted); }
-.m-laser-feedback-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.m-laser-feedback-panel form { display: grid; gap: 12px; }
-.m-laser-feedback-history summary { padding: 14px 0; cursor: pointer; }
-.m-laser-feedback-muted { color: var(--m-muted); }
 
 /* ---------- 电脑两栏 · 雕刻机右栏 ---------- */
 .m-laser-split-grid {
@@ -176,8 +158,16 @@
 
 .m-laser-bed-foot {
   margin: 8px 2px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   font-size: var(--m-fs-13);
+  line-height: 1.4;
   color: var(--m-muted);
+}
+
+.m-laser-bed-coord {
+  color: var(--m-ink-2);
 }
 
 .m-laser-bed-acts {
@@ -191,26 +181,6 @@
   height: auto;
   min-height: 46px;
   padding: 8px 14px;
-}
-
-.m-laser-frame-tx {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  text-align: left;
-  min-width: 0;
-}
-
-.m-laser-frame-hint {
-  font-size: var(--m-fs-12);
-  font-weight: 400;
-  color: var(--m-muted);
-  line-height: 1.25;
-  margin-top: 2px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
 }
 
 .m-laser-info-card {
@@ -252,8 +222,8 @@
 }
 
 .m-laser-info-tx {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 auto;
+  min-width: 120px;
 }
 
 .m-laser-info-tx b {
@@ -261,6 +231,7 @@
   font-size: var(--m-fs-15);
   font-weight: 500;
   color: var(--m-ink);
+  white-space: nowrap;
 }
 
 .m-laser-info-tx small {
@@ -279,6 +250,11 @@
   color: var(--m-ink);
   white-space: nowrap;
   flex: none;
+  min-width: 0;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
 }
 
 .m-laser-info-val.is-dim {

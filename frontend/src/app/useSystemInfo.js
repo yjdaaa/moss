@@ -200,7 +200,7 @@ export function useSystemInfo({
       }
     };
     const handleJobWakeup = () => {
-      if (!document.hidden) void syncMcp();
+      if (!document.hidden) void syncMcp.request();
     };
     document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("moss:dry-run-changed", handleDryRunChanged);

@@ -554,7 +554,7 @@ export function DrawPage({
   const method = hasAssignedLayers ? `${activeLayerCount} 层`
     : drawMode === "raster" || vectorRasterFallback ? "图片雕刻"
     : drawMode === "outline" ? "描轮廓"
-    : ({ outline: "只描边", fill: "涂满", cut: "切下来" })[effectiveVectorStyle];
+    : ({ outline: "只描边", fill: "填满", cut: "切下来" })[effectiveVectorStyle];
   const hasWhite = canvasElements.some((el) => !el.isDeleted && !isDrawReferenceElement(el)
     && [el.strokeColor, el.backgroundColor].some((value) => /^(?:white|#fff|#(?:f[6-9a-f]){3})$/i.test(value)));
   const selectedLayerKind = (() => {
@@ -632,7 +632,7 @@ export function DrawPage({
           alert={drawJobUnknown ? <button role="alert" onClick={() => setPanel("send")}>状态未知，请到设备旁确认</button>
             : !empty && previewError ? <button role="alert" onClick={() => setPanel("send")}>{previewError}</button>
             : hasReferenceBackdrop ? <button id="draw-clear-reference-chip" onClick={clearReferenceElements}>移除底图</button>
-            : hasWhite ? <span id="draw-white-note">白色不刻，涂满时盖住的部分留白</span> : null}>
+            : hasWhite ? <span id="draw-white-note">白色不刻，填满时盖住的部分留白</span> : null}>
           <DrawSelectionAiBar selection={selectionAi.selection} working={selectionAi.working}
             canUndo={selectionAi.canUndo} undoLabel={selectionAi.undoLabel} onAction={selectionAi.runAction}
             onInstruction={selectionAi.runInstruction} onCancel={selectionAi.cancelActive} onUndo={selectionAi.undoLast}
@@ -645,7 +645,7 @@ export function DrawPage({
         form, empty, method, busy, workflowId, previewStale, previewError, result, jobSummary,
         hostReady, canConfirmSend, externalBusy, externalReason, openSendConfirmation, runFraming,
         onOpenConnection, generatePreview,
-      }} open={setPanel} onAi={() => setAiGenerateOpen(true)} jobActive={localDrawJobActive} />
+      }} open={setPanel} jobActive={localDrawJobActive} />
       <DrawPanels panel={panel} open={setPanel} drawSyncWarning={drawSyncWarning} onOpenTwin={onOpenTwin} onOpenTwinHistory={onOpenTwinHistory}
           status={status} previewError={previewError} onFitView={board.fitView}
           files={{ importInputRef, importSvgInputRef, downloadScene, downloadPng, hasReferenceBackdrop,

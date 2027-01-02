@@ -346,7 +346,8 @@ try {
   assert.equal(await page.locator("#draw-layer-air-cut").isChecked(), true, "Present 下切割层气泵默认开启");
   assert.equal(await page.locator("#draw-layer-air-image").isChecked(), false, "图片雕刻层气泵默认关闭");
   assert.equal(await page.locator("#draw-layer-air-engrave").isChecked(), false, "线条雕刻层气泵默认关闭");
-  assert.match(await page.locator("#draw-layers-air-status").innerText(), /空跑时也会吹（M8）/);
+  assert.match(await page.locator("#draw-layers-air-status").innerText(), /空跑时也会吹/);
+  assert.doesNotMatch(await page.locator("#draw-layers-air-status").innerText(), /M[789]/);
 
   // 3. 在真实画布上点选元素归层，验证位图禁入矢量/切割层与未归层元素提示
   const clickCanvasAt = async (sceneX, sceneY, reopen = true) => {
@@ -355,11 +356,16 @@ try {
       document.querySelector("#draw-keepalive").parentElement.scrollTo(0, 0);
       window.scrollTo(0, 0);
       window.dispatchEvent(new Event("resize"));
+      window.dispatchEvent(new Event("pagehide"));
     });
     await waitTwoFrames();
     const box = await canvas.boundingBox();
     assert.ok(box, "Excalidraw 交互画布尺寸应可用");
-    await page.mouse.click(box.x + sceneX, box.y + sceneY);
+    const scene = await page.evaluate(() => JSON.parse(localStorage.getItem("moss.draw.scene.v1") || "{}"));
+    const scrollX = Number(scene?.appState?.scrollX) || 0;
+    const scrollY = Number(scene?.appState?.scrollY) || 0;
+    const zoom = Number(scene?.appState?.zoom?.value) || 1;
+    await page.mouse.click(box.x + (sceneX + scrollX) * zoom, box.y + (sceneY + scrollY) * zoom);
     if (reopen) await page.click("#draw-tab-craft-btn");
   };
 

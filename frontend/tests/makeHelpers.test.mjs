@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ssrLoadModule } from "./_viteSsr.mjs";
 
-const { classifyMakeFile, handleMakeDxfFile, routeMakeFile } = await ssrLoadModule("/src/engrave/makeFileRouter.js");
+const { MAX_UPLOAD_BYTES, classifyMakeFile, decideHomeMakePick, handleMakeDxfFile, routeMakeFile } = await ssrLoadModule("/src/engrave/makeFileRouter.js");
 const { resolveMakeOriginPolicy } = await ssrLoadModule("/src/features/make/makeOriginPolicy.js");
 const { computeSlabLayout } = await ssrLoadModule("/src/features/make/MakePreviewStage.jsx");
 const { claimIncomingMakeFile } = await ssrLoadModule("/src/features/make/makeSheetHooks.js");
@@ -421,4 +421,28 @@ test("incomingFile 消费去重、原图候选解析与照片对比纯函数", (
   assert.equal(computeBurnClipLeftPct(25, 50, 50), 0);
   assert.equal(computeBurnClipLeftPct(75, 50, 50), 50);
   assert.equal(computeBurnClipLeftPct(100, 50, 50), 100);
+});
+
+test("decideHomeMakePick：首页直选分流复用 classifyMakeFile，合规进弹层、矢量/超限/不匹配直接交 routeMakeFile", () => {
+  const img = { name: "cat.jpg", type: "image/jpeg", size: 1024 };
+  const bigImg = { name: "huge.png", type: "image/png", size: MAX_UPLOAD_BYTES + 1 };
+  const gc = { name: "tag.gcode", type: "", size: 512 };
+  const bigGc = { name: "big.nc", type: "", size: MAX_UPLOAD_BYTES + 1 };
+  const svg = { name: "icon.svg", type: "image/svg+xml", size: 256 };
+  const dxf = { name: "part.dxf", type: "", size: 256 };
+  const bad = { name: "readme.docx", type: "", size: 64 };
+
+  assert.equal(decideHomeMakePick(null, "image").action, "ignore");
+  assert.deepEqual(decideHomeMakePick(img, "image"), { action: "open_make", kind: "image", mode: "image", file: img });
+  assert.deepEqual(decideHomeMakePick(gc, "file"), { action: "open_make", kind: "gcode", mode: "file", file: gc });
+
+  assert.equal(decideHomeMakePick(svg, "file").action, "route_direct");
+  assert.equal(decideHomeMakePick(dxf, "file").action, "route_direct");
+  assert.equal(decideHomeMakePick(svg, "image").action, "route_direct");
+  assert.equal(decideHomeMakePick(bigImg, "image").action, "route_direct");
+  assert.equal(decideHomeMakePick(bigGc, "file").action, "route_direct");
+  assert.equal(decideHomeMakePick(gc, "image").action, "route_direct");
+  assert.equal(decideHomeMakePick(img, "file").action, "route_direct");
+  assert.equal(decideHomeMakePick(bad, "file").action, "route_direct");
+  assert.equal(decideHomeMakePick(bad, "image").action, "route_direct");
 });

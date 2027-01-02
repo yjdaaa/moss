@@ -226,7 +226,7 @@ await scenario("切云端却没带齐核对字段：直接说明，不写入", (
     );
   });
   assert.equal(result.changed, true);
-  assert.match(result.text, /没带上要核对的供应商、模型或地址范围/);
+  assert.match(result.text, /没带上要核对的服务商、模型或地址范围/);
   assert.equal(state.localSaves.length, before);
   assert.equal(state.local.asr, true);
 });

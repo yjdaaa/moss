@@ -95,6 +95,7 @@ await scenario("合成：没下载的本地模型点一下就能下载并启用�
 });
 
 await scenario("合成：顶部下拉选没下载的也走同一个确认，确认前后来源不变", null, async ({ page, state }) => {
+  await openGroup(page, "builtin-model-tts");
   const select = page.locator("#voice-builtin-mix-select-tts");
   const before = await select.inputValue();
   await select.selectOption("local:qwen3_tts_1_7b");

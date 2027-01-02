@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Activity, ClipboardCheck, History, ScanLine, SquareDashed } from "lucide-react";
+import { Activity, ClipboardCheck, History } from "lucide-react";
 import { Button, Group, Row, Tile } from "../ui/index.js";
 import "../features/settings/advanced.css";
 import { emitDeviceLog } from "../shared/device/deviceConnection.js";
@@ -18,8 +18,6 @@ import {
 } from "../ui/VoiceLayout.jsx";
 import { AiBenchAssistantCard } from "../features/voice/VoiceBuiltinCard.jsx";
 import { MachineCheckupCard } from "../shared/ai/components/MachineCheckupCard.jsx";
-import { TestCardCard } from "../features/materials/TestCardCard.jsx";
-import { CardReadCard } from "../features/materials/CardReadCard.jsx";
 import { HardwareAcceptanceCard } from "../shared/ai/components/HardwareAcceptanceCard.jsx";
 import { AiTaskRecordsCard } from "../shared/ai/components/AiTaskRecordsCard.jsx";
 
@@ -94,8 +92,6 @@ function AiTestingGroup({
 
 const tools = [
   ["checkup", "机器体检", "测通信速度", Activity, "blue"],
-  ["card", "综合测试卡", "试刻不同深浅，找出合适的参数", SquareDashed, "orange"],
-  ["read", "拍照读卡", "选一张测试卡照片，分析每格深浅", ScanLine, "teal"],
   ["testing", "AI 测试与验收", "空跑、测试说明和实机验收清单", ClipboardCheck, "indigo"],
   ["records", "AI 任务记录", "按来源查看任务和审批记录", History, "gray"],
 ];
@@ -208,17 +204,6 @@ export function AiCenterPage({
             leadingRow={connectionRow}
             connectionStatus={connectionStatus}
             hasActiveJob={hasActiveJob}
-            onLog={onLog}
-          />
-        ) : null}
-        {tool === "card" ? (
-          <TestCardCard connectionStatus={connectionStatus} onNavigate={onNavigate} />
-        ) : null}
-        {tool === "read" ? (
-          <CardReadCard
-            connectionStatus={connectionStatus}
-            onOpenConnection={onOpenConnection}
-            onOpenTestCard={() => openTool("card")}
             onLog={onLog}
           />
         ) : null}

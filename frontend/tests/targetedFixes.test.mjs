@@ -431,7 +431,7 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
   // 结构不变量：VoicePage 初始 status=null 需经挂载后 effect 拉取才展开标签面板，无纯 SSR 等价渲染
   const voicePageSource = readFileSync(path.join(srcRoot, "features/voice/ExtensionPages.jsx"), "utf8");
   assert.doesNotMatch(voicePageSource, /第三方工具（与链路无关）/);
-  assert.match(voicePageSource, /第三方扩展与本机代理（由 MOSS 内置服务调用）/);
+  assert.match(voicePageSource, /第三方 MCP 工具可连接外部服务，本机代理可在指定目录里编写代码。/);
   assert.match(voicePageSource, /第三方 MCP 工具与本机 Agent 仅在“MOSS 内置服务”下对语音开放/);
 
   // 行为测试：Agent 审批预览与未知态确认停稳载荷的纯状态契约
@@ -458,11 +458,13 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
   });
   assert.equal(readonlyViews[0].canAcknowledgeStop, false);
 
-  // 行为校验 + 结构不变量：ApprovalCenter 展示 Agent 预览；useActiveJobs.acknowledgeStop 真实走 /api/jobs/acknowledge-stop 并移除未知卡片
+  // 行为校验 + 结构不变量：ApprovalCenter 展示 Agent 预览；确认停稳已统一迁至顶部红条（EmergencyAlertBar），useActiveJobs.acknowledgeStop 真实走 /api/jobs/acknowledge-stop 并移除未知卡片
   const approvalSource = readFileSync(path.join(srcRoot, "app/ApprovalCenter.jsx"), "utf8");
   assert.match(approvalSource, /approval-agent-preview/);
+  const emergencySource = readFileSync(path.join(srcRoot, "shared/alerts/emergencyAlerts.js"), "utf8");
+  assert.match(emergencySource, /已确认停稳/);
   const dockSource = readFileSync(path.join(srcRoot, "app/JobProgressDock.jsx"), "utf8");
-  assert.match(dockSource, /已确认停稳/);
+  assert.doesNotMatch(dockSource, /已确认停稳/);
   {
     const [{ useActiveJobs }, { createHookHost, flushTick, withMockBrowser }] = await Promise.all([
       ssrServer.ssrLoadModule("/src/jobs/useActiveJobs.js"),
@@ -470,6 +472,7 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
     ]);
     await withMockBrowser({}, async () => {
       const ackPosts = [];
+      let serverJobs = [{ confirm_token: "stop", job_id: "job-unk-1", state: "unknown", target: "COM3" }];
       const host = createHookHost(() =>
         useActiveJobs({
           activeJobCount: 0,
@@ -480,13 +483,14 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
               success: true,
               result: {
                 can_acknowledge_stop: true,
-                jobs: [{ job_id: "job-unk-1", state: "unknown", target: "COM3" }],
+                jobs: serverJobs,
               },
             },
           }),
           postJsonFn: async (url, body) => {
             ackPosts.push({ url, body });
-            return { ok: true, data: { success: true, result: "ok" } };
+            serverJobs = serverJobs.filter((j) => j.job_id !== body.job_id);
+            return { ok: true, data: { success: true, result: { acknowledged: true, air_off_acknowledged: false } } };
           },
         }),
       );
@@ -496,7 +500,7 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
         assert.equal(host.current().jobs.length, 1);
         await host.current().acknowledgeStop(host.current().jobs[0]);
         await flushTick(10);
-        assert.deepEqual(ackPosts, [{ url: "/api/jobs/acknowledge-stop", body: { job_id: "job-unk-1", confirmed: true } }]);
+        assert.deepEqual(ackPosts, [{ url: "/api/jobs/acknowledge-stop", body: { job_id: "job-unk-1", confirmed: true, confirm_token: "stop" } }]);
         assert.equal(host.current().jobs.length, 0);
       } finally {
         host.unmount();
@@ -1281,7 +1285,7 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
           setConnectionStatus: () => {},
         }),
       );
-      assert.match(connModalHtml, /<option value="__custom__">手动输入串口…<\/option>/, "统一设备连接弹窗串口下拉须支持手动输入串口号");
+      assert.match(connModalHtml, /id="conn-serial-port"[^>]*aria-haspopup="listbox"/, "统一设备连接弹窗串口下拉改用 PickerSelect");
 
       const bodyEl = DeviceConnectionModal({
         visible: true,
@@ -1290,6 +1294,11 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
         setConnectionStatus: () => {},
       });
       const bodyTree = captureElementTree(bodyEl.type, bodyEl.props);
+      const portPicker = findElement(bodyTree, (el) => el.props?.id === "conn-serial-port");
+      assert.ok(
+        portPicker?.props?.options?.some((opt) => opt.value === "__custom__" && opt.label === "手动输入串口…"),
+        "统一设备连接弹窗串口下拉须支持手动输入串口号",
+      );
       const refreshBtn = findElement(bodyTree, (el) => el.props?.id === "conn-refresh-ports");
       assert.ok(refreshBtn?.props?.onClick);
       await refreshBtn.props.onClick();
@@ -1336,8 +1345,8 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
       builtin: { status: minimalBuiltinStatus, busy: false, setStatus() {}, setBusy() {} },
     }),
   );
-  const busyLlmSelect = busyMixHtml.match(/<select[^>]*id="voice-builtin-mix-select-llm"[^>]*>/);
-  const idleLlmSelect = idleMixHtml.match(/<select[^>]*id="voice-builtin-mix-select-llm"[^>]*>/);
+  const busyLlmSelect = busyMixHtml.match(/<button[^>]*id="voice-builtin-mix-select-llm"[^>]*>/);
+  const idleLlmSelect = idleMixHtml.match(/<button[^>]*id="voice-builtin-mix-select-llm"[^>]*>/);
   assert.ok(busyLlmSelect && /\bdisabled(?:="")?/.test(busyLlmSelect[0]), "busy 期间必须禁用整栏模型切换下拉框");
   assert.ok(idleLlmSelect && !/\bdisabled(?:="")?/.test(idleLlmSelect[0]), "空闲时模型切换下拉框应可操作");
 
@@ -1515,9 +1524,9 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   assert.ok(exitRadio && !/\bchecked(?:="")?/.test(exitRadio[0]), "关闭确认弹窗重新打开时完全退出不得默认选中");
   assert.match(closeHtml, /<input type="checkbox"\/><span>记住我的选择/, "关闭确认弹窗重新打开时记住选择须重置为未勾选");
 
-  // C-13 行为测试：LiveDebugTraces 点击「清空对话记录」实际弹出的确认框必须使用合法 warning + danger + defaultFocus=cancel
-  const [{ LiveDebugTraces }, appDialog] = await Promise.all([
-    ssrServer.ssrLoadModule("/src/features/voice/builtin/LiveDebugTraces.jsx"),
+  // C-13 行为测试：HistorySettings 点击「清空对话记录」实际弹出的确认框必须使用合法 warning + danger + defaultFocus=cancel
+  const [{ HistorySettings }, appDialog] = await Promise.all([
+    ssrServer.ssrLoadModule("/src/features/voice/PrivacyPages.jsx"),
     ssrServer.ssrLoadModule("/src/ui/appDialog.js"),
   ]);
   const traceStatus = {
@@ -1537,7 +1546,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
     registry_bindings: {},
     local: { settings: {}, models: [] },
   };
-  const tracesTree = captureElementTree(LiveDebugTraces.type, { builtin: { status: traceStatus } });
+  const tracesTree = captureElementTree(HistorySettings, { builtin: { status: traceStatus } });
   const clearTracesBtn = findElement(tracesTree, (el) => el.props?.id === "voice-debug-trace-clear");
   assert.ok(clearTracesBtn?.props?.onClick, "存在对话记录时须渲染清空按钮");
   const clearDialogs = [];
@@ -1718,8 +1727,8 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   for (const rel of [
     "features/voice/useVoiceSettings.js",
     "features/voice/useApprovalHistory.js",
-    "features/voice/VoiceFirmwareCard.jsx",
-    "features/voice/VoiceWakeWordCard.jsx",
+    "features/voice/useFirmware.js",
+    "features/voice/useWakeWord.js",
     "features/voice/VoiceAgentCard.jsx",
     "features/voice/VoiceHomeApprovalCard.jsx",
   ]) {

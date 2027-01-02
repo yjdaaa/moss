@@ -180,9 +180,9 @@ function LaserBenchPanel({
   const promptConnectFirst = () => {
     if (typeof onOpenConnection === "function") {
       void showConfirm(
-        "开启真机空跑前，需要先通过 USB 串口或 Wi-Fi 连接激光雕刻机（未连接时仅可复制提示词跑 L0 模拟机）。现在去连接设备吗？",
+        "开启真机空跑前，需要先通过 USB 串口或 Wi-Fi 连接雕刻机（未连接时仅可复制提示词跑模拟机）。现在去连接设备吗？",
         {
-          title: "请先连接激光雕刻机",
+          title: "请先连接雕刻机",
           confirmText: "去连接设备",
           cancelText: "取消",
           tone: "warning",
@@ -193,9 +193,9 @@ function LaserBenchPanel({
       return;
     }
     void showAlert(
-      "请先通过 USB 串口或 Wi-Fi 连接激光雕刻机后再开启真机空跑（未连接时仅可复制提示词跑 L0 模拟机）。",
+      "请先通过 USB 串口或 Wi-Fi 连接雕刻机后再开启真机空跑（未连接时仅可复制提示词跑模拟机）。",
       {
-        title: "尚未连接激光雕刻机",
+        title: "尚未连接雕刻机",
         tone: "warning",
       },
     );
@@ -298,7 +298,7 @@ function LaserBenchPanel({
   const laserHintText = !connected
     ? dryRun.enabled
       ? "当前未连接激光机，可随时关闭空跑；重新连接后再跑真机空跑。"
-      : "请先连接激光雕刻机后再开启真机空跑（未连接时仅可跑 L0 模拟机，不能进入真机测试）。"
+      : "请先连接雕刻机后再开启真机空跑（未连接时仅可跑模拟机，不能进入真机测试）。"
     : "模拟机与只读核对不用开开关；跑真机空跑再打开（不出光、气泵照常开关、60 分钟自动关）。";
 
   const previewFeed = parseFeed() ?? (Number(dryRun.max_feed_mm_min) || DRY_RUN_DEFAULT_MAX_FEED);
@@ -320,7 +320,7 @@ function LaserBenchPanel({
           <span
             data-testid="dry-run-switch-wrap"
             className={`m-advanced-switch-wrap${busy || !canToggleDryRun ? " is-locked" : ""}`}
-            title={!canToggleDryRun ? "请先连接激光雕刻机后再开启真机空跑（点击可前往连接）" : undefined}
+            title={!canToggleDryRun ? "请先连接雕刻机后再开启真机空跑（点击可前往连接）" : undefined}
             onClick={handleDisabledToggleClick}
           >
             <Switch
@@ -387,7 +387,7 @@ function LaserBenchPanel({
       trailing={(
         <Button
           size="sm"
-          variant="pri"
+          variant="sec"
           id={copyBtnId}
           icon={copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
           onClick={() => void handleCopyPrompt()}

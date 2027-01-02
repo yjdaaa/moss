@@ -1518,6 +1518,39 @@ html.is-phone .m-sw-lg {
   }
 }
 
+/* ---------- 共享两点对位布局 ---------- */
+.m-reg-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--m-sp-3);
+  padding: var(--m-sp-2) var(--m-row-px) var(--m-sp-3);
+}
+
+.m-reg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--m-sp-2);
+}
+
+.m-reg-jog {
+  display: grid;
+  gap: var(--m-sp-3);
+  justify-items: center;
+}
+
+.m-reg-jog-pad {
+  display: grid;
+  grid-template-areas: ". up ." "left . right" ". down .";
+  grid-template-columns: repeat(3, 44px);
+  gap: var(--m-sp-2);
+}
+
+.m-reg-jog-pad .m-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+}
+
 /* ---------- 提醒与警告条 ---------- */
 .m-warn {
   display: flex;

@@ -392,10 +392,9 @@ try {
   assert.equal(apiCalls.lastTextBody?.width_mm, 80);
   assert.equal(apiCalls.lastTextBody?.height_mm, 40);
 
-  // 对位移到「更多设置」里，方向键只在开启点动后显示，记录两点前不可生成对位预览。
+  // 对位移到「更多设置」里，点一次即展开；方向键只在开启点动后显示，记录两点前不可生成对位预览。
   await page.getByTestId("make-row-more").click();
-  await page.getByRole("button", { name: /^对准两个标记点/ }).click();
-  await page.locator("#wb-registration > summary").click();
+  await page.locator("#wb-registration-toggle").click();
   await page.locator("#wb-reg-arm-jog").waitFor();
   assert.equal(await page.getByRole("group", { name: "十字点动方向" }).count(), 0);
   const registration = page.locator("#wb-reg-preview");
@@ -733,10 +732,10 @@ try {
   await waitFrames();
   assert.equal(await page.evaluate(() => localStorage.getItem("laser-forge-serial-port")), "/dev/ttyUSB-SAVED-LASER", "进入材料实验室不得篡改已存非空串口");
   await hwPill.click();
-  assert.equal(await connModal.locator("#conn-baudrate").inputValue(), "38400", "统一连接面板须支持并准确选中 38400 波特率");
+  assert.equal(await connModal.locator("#conn-baudrate").getAttribute("data-value"), "38400", "统一连接面板须支持并准确选中 38400 波特率");
   await connModal.locator("#conn-refresh-ports").click();
   await connModal.locator("#conn-probe-status").waitFor({ timeout: 5_000 });
-  assert.equal(await connModal.locator("#conn-serial-port").inputValue(), "/dev/ttyUSB-SAVED-LASER", "刷新串口列表不得覆盖已存的非空串口号");
+  assert.equal(await connModal.locator("#conn-serial-port").getAttribute("data-value"), "/dev/ttyUSB-SAVED-LASER", "刷新串口列表不得覆盖已存的非空串口号");
   await page.keyboard.press("Escape");
   await connModal.waitFor({ state: "detached", timeout: 5_000 });
 
@@ -747,7 +746,6 @@ try {
     await page.locator("#voice-mode-card").waitFor();
     if (section === "strict") {
       await page.getByRole("button", { name: /^刻东西、查材料、看图/ }).click();
-      await page.getByRole("button", { name: /^严格模式/ }).click();
       await page.locator("#voice-strict-state").waitFor();
     }
     if (section === "mode") await page.locator("#voice-mode-toggle").click();
@@ -802,6 +800,8 @@ try {
   await page.locator("#voice-setup-step-models").click();
   await page.locator('[data-voice-page="model"]').waitFor();
   // ---------- 5c. 有待确认模型草稿时，Esc 先关打开的菜单，不清草稿 ----------
+  const llmHeader = page.locator("#voice-group-builtin-model-llm > [data-voice-group-header]");
+  if (await llmHeader.getAttribute("aria-expanded") !== "true") await llmHeader.click();
   const llmCfg = page.locator('#voice-group-builtin-model-llm [data-slot-configurator="voice_llm"]');
   await llmCfg.locator('[data-open-source="ali"]').click();
   await llmCfg.locator('[data-model-id="qwen-plus"] [data-model-pick]').click();

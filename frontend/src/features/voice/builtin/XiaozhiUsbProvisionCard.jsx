@@ -22,7 +22,7 @@ const STEP_INTROS = [
 export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
   const usb = useUsbProvision({ serviceStatus, onSetStatus });
   const {
-    step, setStep, busy, errText, noticeText, inspectData, recognizedXiaozhi,
+    step, setStep, busy, errText, inspectData, recognizedXiaozhi,
     startingService, startBuiltinService, checkinView, checkinPolling, cardRef,
   } = usb;
 
@@ -83,7 +83,6 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
       )}
 
       {errText && <Warn tone="error" role="alert">{errText}</Warn>}
-      {noticeText && step !== 3 && <Warn tone="info" role="status">{noticeText}</Warn>}
 
       {step === 0 && <UsbStepBoard usb={usb} />}
       {step === 1 && <UsbStepWifi usb={usb} />}

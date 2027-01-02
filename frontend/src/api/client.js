@@ -99,16 +99,32 @@ function requestSignal({ signal, timeoutMs } = {}) {
 async function requestJson(path, init, options = {}) {
   const request = requestSignal(options);
   try {
-    const response = await apiFetch(path, { ...init, signal: request.signal });
-    const data = await response.json().catch((error) => {
-      // 成功响应的正文没收全（多半是断在半路）：请求可能已经执行，按没有回音报告，不能说成失败
-      if (request.timedOut() || response.ok) throw error;
-      return {
-        success: false,
-        result: `HTTP ${response.status} 响应解析失败`,
-      };
+    // 桌面会话刷新不接受 AbortSignal，连同正文读取一起受同一截止时间约束。
+    const send = async () => {
+      const response = await apiFetch(path, { ...init, signal: request.signal });
+      const data = await response.json().catch((error) => {
+        // 成功响应的正文没收全（多半是断在半路）：请求可能已经执行，按没有回音报告，不能说成失败
+        if (request.timedOut() || response.ok) throw error;
+        return {
+          success: false,
+          result: `HTTP ${response.status} 响应解析失败`,
+        };
+      });
+      return { status: response.status, ok: response.ok, data };
+    };
+    if (!request.signal) return await send();
+    const signal = request.signal;
+    if (signal.aborted) throw signal.reason;
+    let abort;
+    const cancelled = new Promise((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
     });
-    return { status: response.status, ok: response.ok, data };
+    try {
+      return await Promise.race([send(), cancelled]);
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
   } catch (error) {
     if (request.timedOut()) {
       return {
@@ -154,7 +170,7 @@ export async function getJson(path, options = {}) {
 export async function postJson(path, body = {}, options = {}) {
   const wake = shouldWakeJobDock(path, body);
   // 刷新会带出几个查询，浏览器对同一地址的连接数有限：急停必须第一个发出去，刷新留到之后
-  if (wake && body?.action !== "emergency_stop") dispatchJobWakeup();
+  if (wake && body?.action !== "emergency_stop" && !body?.confirm_token && !body?.unlock_token) dispatchJobWakeup();
   try {
     return await requestJson(path, {
       method: "POST",

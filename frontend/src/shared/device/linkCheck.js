@@ -144,6 +144,17 @@ export function linkHistoryText(entryOrHistory, { maxItems = 5 } = {}) {
   return `最近 ${recent.length} 次：${recent.join(" · ")}`;
 }
 
+/** 体检结果拆分：短数值供右侧显示，完整说明放标题下方（保留测速原始含义与建议上限）。 */
+export function linkCapacityParts(entry) {
+  const lines = Number(entry?.lines_per_sec);
+  if (!Number.isFinite(lines) || lines <= 0) return null;
+  const roundedLines = Math.round(lines);
+  return {
+    shortValue: `${roundedLines} 行/秒`,
+    detailText: linkCapacityText(entry),
+  };
+}
+
 /** 体检结果的一行说明；没有记录时返回 null。 */
 export function linkCapacityText(entry) {
   const lines = Number(entry?.lines_per_sec);

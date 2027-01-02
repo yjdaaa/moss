@@ -33,8 +33,21 @@ impl ActiveJob {
     }
 }
 
+/// 同一任务可再次进入待确认，同一秒也可能重建提醒。宿主代次另由 launch_generation 区分。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AlertGeneration(pub u64);
+
+impl Default for AlertGeneration {
+    fn default() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ManualAirOffAlert {
+    pub(crate) generation: AlertGeneration,
     pub job_id: String,
     pub target: String,
     pub hint: String,

@@ -295,7 +295,7 @@ html.is-tablet-portrait .m-tabbar-item {
 
 /* 竖放平板：设备、设置、材料左右两栏（复用 SplitLayout，左栏约 232px，小平板/折叠屏平滑收到 196px） */
 html.is-tablet-portrait .m-split {
-  padding: 8px 20px 32px;
+  padding: 8px 20px calc(32px + var(--m-voice-dock-safe-bottom, 0px));
 }
 
 html.is-tablet-portrait .m-split-in {
@@ -346,7 +346,24 @@ html.is-tablet-portrait .m-split-cols2 {
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* 竖放平板：首页四入口两列两行、样图完整好看；最近刻过与全部作品 3~4 列网格 */
+/* 竖放平板：首页横幅与四入口两列两行、样图完整好看；最近刻过与全部作品 3~4 列网格 */
+html.is-tablet-portrait .m-banner-work {
+  grid-template-columns: 76px minmax(0, 1fr);
+  grid-template-areas:
+    "cover body"
+    "cover btns";
+}
+
+html.is-tablet-portrait .m-banner-cover {
+  width: 76px;
+  height: 76px;
+}
+
+html.is-tablet-portrait [data-banner-kind="done"] .m-banner-btns {
+  display: flex;
+  flex-wrap: wrap;
+}
+
 html.is-tablet-portrait .m-makes {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
@@ -466,18 +483,21 @@ html.is-tablet-portrait .m-banner-cover {
   height: 76px;
 }
 
-html.is-tablet-portrait .m-alarm-card {
-  flex-wrap: nowrap;
-}
-
-html.is-tablet-portrait .m-alarm-card .m-btn {
-  width: auto;
-}
-
-/* 竖放平板：常规弹层、挑选卡与确认框居中限宽，不贴满整屏，绝不遮挡急停 */
+/* 竖放平板：常规弹层、挑选卡与确认框居中限宽，不贴满整屏，绝不遮挡急停与顶部红条 */
 html.is-tablet-portrait .m-scrim:not(.m-scrim-capsule) {
-  place-items: center;
-  padding: max(16px, var(--estop-safe-top, 16px)) 24px 24px;
+  justify-content: flex-start;
+  align-items: center;
+  padding: 0 24px;
+}
+
+html.is-tablet-portrait .m-scrim:not(.m-scrim-capsule)::before {
+  display: block;
+  min-height: max(16px, var(--estop-safe-top, 16px));
+}
+
+html.is-tablet-portrait .m-scrim:not(.m-scrim-capsule)::after {
+  display: block;
+  min-height: 24px;
 }
 
 html.is-tablet-portrait .m-sheet:not(.m-sheet-capsule) {
@@ -515,8 +535,24 @@ html.is-tablet-portrait .m-sheet.m-sheet-np:not(.m-sheet-capsule) {
 }
 
 html.is-tablet-portrait .m-scrim:has(.m-sheet-make) {
-  place-items: center;
+  justify-content: flex-end;
   padding: max(14px, var(--estop-safe-top, 14px)) 18px 18px;
+}
+
+html.is-tablet-portrait .m-scrim:has(.m-sheet-make)::before,
+html.is-tablet-portrait .m-scrim:has(.m-sheet-make)::after,
+html.is-tablet-portrait .m-scrim:has(.m-request)::before,
+html.is-tablet-portrait .m-scrim:has(.m-request)::after {
+  display: none;
+}
+
+html.is-tablet-portrait .m-scrim:has(.m-request) {
+  justify-content: flex-end;
+  padding: max(16px, var(--estop-safe-top, 16px)) 24px clamp(24px, 8dvh, 72px);
+}
+
+html.is-tablet-portrait .m-sheet.m-request {
+  max-height: calc(100dvh - max(16px, var(--estop-safe-top, 16px)) - clamp(24px, 8dvh, 72px));
 }
 
 html.is-tablet-portrait .m-sheet.m-sheet-make {
@@ -580,7 +616,7 @@ html.is-tablet-portrait .m-pop::before {
 
 @media (max-width: 660px) {
   html.is-tablet-portrait .m-split {
-    padding: 8px 14px 32px;
+    padding: 8px 14px calc(32px + var(--m-voice-dock-safe-bottom, 0px));
   }
 
   html.is-tablet-portrait .m-scrim:not(.m-scrim-capsule) {

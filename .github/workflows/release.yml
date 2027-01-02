@@ -32,6 +32,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
@@ -97,6 +98,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ steps.commit.outputs.commit }}
         run: node release-tools/scripts/release-prebuilt.mjs check-ci --repo "$GITHUB_REPOSITORY" --commit "$COMMIT"
+
+      # 只提示，不拦截：查询失败也继续发版。
+      - name: Show tests that recently passed only on retry
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node release-tools/scripts/flaky-tests.mjs --repo "$GITHUB_REPOSITORY"
 
       - name: Evaluate native-license release gate for voice sidecar
         id: license_gate

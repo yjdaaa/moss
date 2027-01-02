@@ -1,3 +1,4 @@
+import { voicePageRenderer } from "./_voicePageSsr.mjs";
 import { makeRenderer } from "./_makeRender.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -140,7 +141,6 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const { TestBurnSheet } = await server.ssrLoadModule("/src/features/materials/TestBurnSheet.jsx");
     const { TestBurnBoard } = await server.ssrLoadModule("/src/features/materials/TestBurnBoard.jsx");
     const { ShellTopBar } = await server.ssrLoadModule("/src/app/ShellChrome.jsx");
-    const { FoldHeader } = await server.ssrLoadModule("/src/ui/FoldHeader.jsx");
     const { ConsoleDrawer } = await server.ssrLoadModule("/src/shared/workbench/ConsoleDrawer.jsx");
     const { JogSheet } = await server.ssrLoadModule("/src/features/device/JogSheet.jsx");
     const renderMake = await makeRenderer(server);
@@ -224,16 +224,10 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     });
 
     // ---------- B4 ----------
-    await t.test("B4：侧栏、折叠标题、底部控制台与急停提示去冗余", () => {
+    await t.test("B4：侧栏、底部控制台与急停提示去冗余", () => {
     const navHtml = getNavHtml();
     assert.doesNotMatch(navHtml, /ob-nav-tag/);
     assert.doesNotMatch(navHtml, />(HOST|CAD|LAB|TWIN|CAM|VOICE)</);
-
-    const foldHtml = renderToStaticMarkup(
-      React.createElement(FoldHeader, { id: "test-card", title: "测试卡片", n: 1, k: "IGNORED" }),
-    );
-    assert.doesNotMatch(foldHtml, /ob-k/);
-    assert.doesNotMatch(foldHtml, /IGNORED/);
 
     const drawerHtml = renderToStaticMarkup(React.createElement(ConsoleDrawer, { logs: [] }));
     assert.match(drawerHtml, /开始雕刻或探测设备后，这里显示与雕刻机的实时通信记录/);
@@ -283,17 +277,6 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
 
     // ---------- B6 ----------
     await t.test("B6：设置分组折叠摘要与 JevSettingsSection SSR 渲染（账本摘要与开关）", async () => {
-    const secHtml = renderToStaticMarkup(
-      React.createElement(FoldHeader, {
-        variant: "section",
-        id: "settings-port",
-        title: "服务监听端口 (Web Port)",
-        summary: "端口 9666",
-        defaultOpen: false,
-      }),
-    );
-    assert.match(secHtml, /<span class="m-fold-summary" data-fold-summary="true">端口 9666<\/span>/);
-
     // Jev 一节抽成独立组件（2026-11-26），核对绑定状态与开关
     const jevInitialHtml = renderToStaticMarkup(
       React.createElement(JevSettingsSection, { frame: "settings" }),
@@ -315,9 +298,15 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(jevVoiceHtml, /Jev 加工反馈判断/);
     assert.doesNotMatch(jevVoiceHtml, /查看 Jev API Key|隐藏 Jev API Key|settings-btn-3/);
 
-    for (const rel of ["features/settings/PhoneLinkSection.jsx", "features/settings/ExportSettingsSection.jsx", "features/settings/ProcessTraceSection.jsx"]) {
+    for (const rel of ["features/settings/PhoneLinkSection.jsx", "features/settings/ExportSettingsSection.jsx"]) {
       const src = readFileSync(path.join(srcRoot, rel), "utf8");
-      assert.match(src, /<(?:FoldHeader|Disclosure)[^>]*summary=/, `${rel} 的折叠标题须带当前值摘要`);
+      assert.doesNotMatch(src, /FoldHeader|m-fold/);
+      assert.match(src, /m-settings-body/);
+      if (rel.endsWith("ExportSettingsSection.jsx")) assert.match(src, /G 码下载/);
+    }
+    for (const rel of ["features/settings/ProcessTraceSection.jsx"]) {
+      const src = readFileSync(path.join(srcRoot, rel), "utf8");
+      assert.match(src, /<Disclosure[^>]*summary=/, `${rel} 的折叠标题须带当前值摘要`);
     }
     });
 
@@ -425,7 +414,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(twinHtml, /<details class="m-twin-fold" id="twin-scene-layout">/);
     assert.doesNotMatch(twinHtml, /id="twin-scene-layout"[^>]*open/);
     assert.match(twinHtml, /3D 摆位预览（仅影响仿真画面）/);
-    assert.match(twinHtml, /不改动实际 G-code 刀路/);
+    assert.match(twinHtml, /不改动实际 G 码/);
     assert.doesNotMatch(twinHtml, /翼宿 V1\.0 演示刀路|\$CD|LINE \d+/);
     assert.doesNotMatch(twinSrc, /\$CD/);
     assert.equal(
@@ -489,7 +478,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(drawerTabsHtml, /role="radiogroup" aria-label="查看记录"/);
     assert.match(drawerTabsHtml, /role="radio" aria-checked="true"[^>]*><span>终端/);
     assert.doesNotMatch(consoleSrc, /borderRadius:\s*"50%"|var\(--laser-green/, "网关状态点与文字颜色已迁入样式表");
-    assert.match(homeSrc, /tool === "draw" \? onNavigate\("\/draw"\) : onOpenMake/);
+    assert.match(homeSrc, /if \(tool === "draw"\) \{\s*onNavigate\("\/draw"\);/);
+    assert.match(homeSrc, /onOpenMake\(tool, null\)/);
     });
 
     // 6. 2026-11-26 校准矩阵网格响应式按钮、按钮基类补齐与后台隐藏标签轮询门禁
@@ -913,26 +903,11 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     // 10. 2026-11-29 跨页排版修复：材料库三按钮换行防截断、内置语音地址双行拆分、吸顶遮挡间距、孪生指标标题全宽与窄窗徽章防竖排
     await t.test("回归 10–13：跨页排版、可见性上下文、F4/F7 护栏", async () => {
     const twinPeripheralsHtml = getTwinPeripheralsHtml();
-    const { BuiltinServicePanel } = await server.ssrLoadModule("/src/features/voice/builtin/BuiltinServicePanel.jsx");
+    const { OtaPage } = await server.ssrLoadModule("/src/features/voice/DiagnosticPages.jsx");
     const { voiceBindingSummary } = await server.ssrLoadModule("/src/voiceState/sections.js");
-    const svcOtaHtml = renderToStaticMarkup(
-      React.createElement(BuiltinServicePanel, {
-        builtin: {
-          status: {
-            running: true,
-            mode: "chat",
-            ws_port: 8000,
-            http_port: 8003,
-            ota_url: "http://moss.local:8003/xiaozhi/ota/",
-            ota_ip_url: "http://192.168.1.20:8003/xiaozhi/ota/",
-            sessions: [],
-          },
-          busy: false,
-          act: () => {},
-        },
-      }),
-    );
-    assert.match(svcOtaHtml, /data-ota-list="true"[\s\S]*?data-ota-row="primary"[\s\S]*?id="voice-builtin-ota"[\s\S]*?id="voice-builtin-usb-provision"[\s\S]*?data-ota-row="fallback"[\s\S]*?id="voice-builtin-ota-ip"/, "内置服务固定 OTA 地址与备用局域网 IP 拆分为上下独立行");
+    const renderPage = await voicePageRenderer(server);
+    const svcOtaHtml = renderPage(OtaPage, { ota_url: "primary.example", ota_ip_url: "fallback.example" });
+    assert.match(svcOtaHtml, /primary.example[\s\S]*?voice-builtin-ota-copy[\s\S]*?备用地址[\s\S]*?fallback.example[\s\S]*?voice-builtin-ota-ip-copy/, "主地址和备用地址独立展示与复制");
 
     assert.equal(voiceBindingSummary({ binding_mode: "registry_ref", protocol: "dashscope", model_id: "qwen3-tts-flash", valid: true }), "qwen3-tts-flash");
 
