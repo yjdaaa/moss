@@ -77,7 +77,12 @@ try {
         },
       ],
     };
+    state.devices[0].client_id = "opened-client";
     window.__TEST_STATUS__ = structuredClone(state);
+    window.__REPLACE_CLIENT__ = () => {
+      Object.assign(state.devices[0], { client_id: "replacement", name: "替换后的设备" });
+      window.dispatchEvent(new CustomEvent("moss:voice-builtin-status", { detail: { status: structuredClone(state) } }));
+    };
     window.__TAURI_CALLS__ = [];
     window.__HOLD_PROMISES__ = {};
     window.__CLIPBOARD_TEXT__ = "";
@@ -98,6 +103,9 @@ try {
           }
           if (cmd === "voice_device_set_status") {
             const dev = state.devices.find((d) => d.device_id === args.deviceId);
+            if (dev?.client_id && args.status === "allowed" && args.expectedClientId !== dev.client_id) {
+              throw { code: "voice_device_identity_changed", status: 409, message: "这台设备的身份刚刚变了，请重新核对后再允许" };
+            }
             if (dev) dev.status = args.status;
             return structuredClone(state);
           }
@@ -292,6 +300,23 @@ try {
   assert.doesNotMatch(p4Hint, /USB/);
   assert.equal(await page.locator("#voice-device-allow-confirm").isDisabled(), true);
   assert.equal(await page.locator("#voice-device-allow-reject").isEnabled(), true);
+
+  // 同编号换了客户端，轮询不得把尚未确认的身份替换进允许请求。
+  await page.reload();
+  await trigger.click();
+  await page.locator("#voice-device-allow-modal").waitFor();
+  await page.evaluate(() => window.__REPLACE_CLIENT__());
+  await page.locator("#voice-device-allow-confirm").click();
+  const expected = () => page.evaluate(() => window.__TAURI_CALLS__.filter(c => c.cmd === "voice_device_set_status").at(-1)?.args.expectedClientId);
+  assert.equal(await expected(), "opened-client");
+  const alert = page.getByTestId("app-dialog");
+  await alert.getByText("这台设备的身份刚刚变了，请重新核对后再允许").waitFor();
+  await alert.locator('[data-dialog-action="confirm"]').click();
+  await page.waitForFunction(() => window.__TAURI_CALLS__.some(c => c.cmd === "voice_builtin_status"));
+  await page.locator("#voice-device-allow-heading").filter({ hasText: "替换后的设备" }).waitFor();
+  await page.locator("#voice-device-allow-confirm").click();
+  assert.equal(await expected(), "replacement");
+  await page.locator("#voice-device-allow-status").filter({ hasText: "已允许" }).waitFor();
 
   assert.deepEqual(errors, []);
   console.log("PASS voice-device-allow browser UI: anti-spoof, queue isolation, focus guard, 360px wrap, 1.5s status");

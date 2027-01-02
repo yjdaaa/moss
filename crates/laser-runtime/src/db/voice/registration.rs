@@ -2,7 +2,10 @@
 use super::*;
 use rusqlite::{Transaction, TransactionBehavior};
 
+const MAX_IDENTITY_CONFLICTS: i64 = 64;
+
 impl RuntimeDb {
+    pub const VOICE_DEVICE_IDENTITY_CHANGED: &'static str = "voice_device_identity_changed";
     pub const VOICE_DEVICE_IDENTITY_CONFLICT: &'static str = "voice_device_identity_conflict";
 
     pub const VOICE_DEVICE_CONFLICT_LIMIT: &'static str = "voice_device_conflict_limit";
@@ -58,7 +61,7 @@ impl RuntimeDb {
                         "SELECT count(*) FROM voice_devices WHERE identity_conflict=1",
                         [],
                         |row| row.get::<_, i64>(0),
-                    )? >= 64
+                    )? >= MAX_IDENTITY_CONFLICTS
                     {
                         tx.execute("DELETE FROM voice_devices WHERE device_id=?1 AND status=?2 AND identity_conflict=0",
                             params![device_id,VOICE_DEVICE_PENDING])?;
@@ -114,13 +117,15 @@ impl RuntimeDb {
         Ok(self.connection.execute(
             "UPDATE voice_devices SET status=?3, decided_at=?4, status_revision=status_revision+1
              WHERE device_id=?1 AND client_id=?2 AND status=?5 AND identity_conflict=0
-               AND NOT EXISTS (SELECT 1 FROM voice_device_manual_allow WHERE device_id=?1)",
+               AND NOT EXISTS (SELECT 1 FROM voice_device_manual_allow WHERE device_id=?1)
+               AND (SELECT count(*) FROM voice_devices WHERE identity_conflict=1) < ?6",
             params![
                 device_id,
                 client_id,
                 VOICE_DEVICE_ALLOWED,
                 now,
-                VOICE_DEVICE_PENDING
+                VOICE_DEVICE_PENDING,
+                MAX_IDENTITY_CONFLICTS
             ],
         )? > 0)
     }
@@ -131,6 +136,16 @@ impl RuntimeDb {
         device_id: &str,
         status: &str,
         now: f64,
+    ) -> Result<bool, SchemaError> {
+        self.set_voice_device_status_checked(device_id, status, now, None)
+    }
+
+    pub fn set_voice_device_status_checked(
+        &self,
+        device_id: &str,
+        status: &str,
+        now: f64,
+        expected_client_id: Option<&str>,
     ) -> Result<bool, SchemaError> {
         if ![
             VOICE_DEVICE_PENDING,
@@ -146,13 +161,25 @@ impl RuntimeDb {
         let tx = self.connection.unchecked_transaction()?;
         let found = tx.execute(
             "UPDATE voice_devices SET status=?2, decided_at=?3, status_revision=status_revision+1
-             WHERE device_id=?1 AND (?2<>?4 OR identity_conflict=0)",
-            params![device_id, status, now, VOICE_DEVICE_ALLOWED],
+             WHERE device_id=?1 AND (?2<>?4 OR (identity_conflict=0 AND (?5 IS NULL OR client_id=?5)))",
+            params![device_id, status, now, VOICE_DEVICE_ALLOWED, expected_client_id],
         )? > 0;
-        if !found && status == VOICE_DEVICE_ALLOWED && tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM voice_devices WHERE device_id=?1 AND identity_conflict=1)",
-            [device_id], |row| row.get::<_,bool>(0))? {
-            return Err(SchemaError::InvalidRecord(Self::VOICE_DEVICE_IDENTITY_CONFLICT.into()));
+        if !found
+            && status == VOICE_DEVICE_ALLOWED
+            && let Some(conflict) = tx
+                .query_row(
+                    "SELECT identity_conflict FROM voice_devices WHERE device_id=?1",
+                    [device_id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .optional()?
+        {
+            let code = if conflict {
+                Self::VOICE_DEVICE_IDENTITY_CONFLICT
+            } else {
+                Self::VOICE_DEVICE_IDENTITY_CHANGED
+            };
+            return Err(SchemaError::InvalidRecord(code.into()));
         }
         if found && status == VOICE_DEVICE_ALLOWED {
             tx.execute(

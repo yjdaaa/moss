@@ -306,11 +306,12 @@ impl AuthManager {
         let mut state = self.state.lock().map_err(|_| AuthError::Internal)?;
         let code = code.trim();
         let paused = state.paused_until(now);
-        if let Some(&(count, end)) = state.failures.get(source_ip)
-            && count >= 5
-            && end > now
+        if let Some((count, end)) = state.failures.get_mut(source_ip)
+            && *count >= 5
+            && *end > now
         {
-            return Err(AuthError::Locked((end - now).min(900)));
+            *end = (*end).min(now.saturating_add(900));
+            return Err(AuthError::Locked(*end - now));
         }
         let dynamic = state
             .challenge
@@ -348,7 +349,7 @@ impl AuthManager {
                 }
                 entry.0 += 1;
                 if entry.0 == 5 {
-                    entry.1 = now + 900;
+                    entry.1 = now.saturating_add(900);
                 }
             }
             if !challenge_active && let Some(end) = state.paused_until(now) {

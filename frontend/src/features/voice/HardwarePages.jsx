@@ -15,6 +15,7 @@ export function DevicesPage({ go }) {
   const state = useVoiceDevice({ builtin });
   const { status, activeDevices, revokedDevices, sessions, autoAllow, toggleAutoAllow, busy } = state;
   if (!status || status.error) return <Button onClick={builtin.refresh}>重新读取设备</Button>;
+  const autoAllowPaused = autoAllow && status.devices?.filter((device) => device.identity_conflict).length >= 64;
   const row = (device) => {
     const view = builtinDeviceView(device);
     const session = sessions.find((s) => s.device_id === device.device_id);
@@ -28,7 +29,7 @@ export function DevicesPage({ go }) {
   };
   return <>
     {activeDevices.length > 0 && <Group id="voice-builtin-devices" label="我的小智">{activeDevices.map(row)}</Group>}
-    <Group note={autoAllow ? "以后接入局域网的新小智会自动获得允许。已经撤销的设备仍会被拒绝。" : "允许一次就会记住这台设备。"}>
+    <Group note={autoAllowPaused ? "身份冲突记录已满，自动允许已暂停，请逐台手动允许。" : autoAllow ? "以后接入局域网的新小智会自动获得允许。已经撤销的设备仍会被拒绝。" : "允许一次就会记住这台设备。"}>
       <Row title="连接新的小智" subtitle="用 USB 线插上电脑，写好 Wi-Fi"
         chevron onClick={() => go("usb")} />
       <Row title="在小智上填地址" chevron onClick={() => go("ota")} />

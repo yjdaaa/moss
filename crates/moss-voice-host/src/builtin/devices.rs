@@ -609,6 +609,15 @@ impl BuiltinVoice {
     }
 
     pub fn set_device_status(&self, device_id: &str, status: &str) -> Result<Value, CenterError> {
+        self.set_device_status_checked(device_id, status, None)
+    }
+
+    pub fn set_device_status_checked(
+        &self,
+        device_id: &str,
+        status: &str,
+        expected_client_id: Option<&str>,
+    ) -> Result<Value, CenterError> {
         let device_id = device_id.trim();
         if device_id.is_empty() || device_id.len() > 128 {
             return Err(CenterError::new(
@@ -632,13 +641,18 @@ impl BuiltinVoice {
             .personal
             .device_changed(device_id, || {
                 self.memory.device_changed(device_id, || {
-                    self.host
-                        .api_service
-                        .set_voice_device_status(device_id, status, now())
+                    self.host.api_service.set_voice_device_status_checked(
+                        device_id,
+                        status,
+                        now(),
+                        expected_client_id,
+                    )
                 })
             })
             .map_err(|error| {
-                if error == laser_runtime::RuntimeDb::VOICE_DEVICE_IDENTITY_CONFLICT {
+                if error == laser_runtime::RuntimeDb::VOICE_DEVICE_IDENTITY_CHANGED {
+                    CenterError::new(&error, 409, "这台设备的身份刚刚变了，请重新核对后再允许")
+                } else if error == laser_runtime::RuntimeDb::VOICE_DEVICE_IDENTITY_CONFLICT {
                     CenterError::new(
                         laser_runtime::RuntimeDb::VOICE_DEVICE_IDENTITY_CONFLICT,
                         409,

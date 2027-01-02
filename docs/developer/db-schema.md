@@ -249,7 +249,7 @@ Python 版把内置 `DEFAULT_MATERIAL_PARAMS`（椴木 3mm、亚克力 3mm、皮
 
 内置语音服务登记的小智设备。新设备第一次请求 OTA 或连接时登记为待允许，桌面端允许后才签发 token。无冲突待允许记录最多 64 条，只淘汰其中最久未出现的一条。冲突记录（含已撤销）独立上限 64 条，满额后发生新争用则删除该编号的普通待允许记录，双方均未登记，原冲突不动。桌面端可通过 `RuntimeDb::delete_voice_device` 移除 `allowed` / `pending` 设备记录并同事务过期其未消费语音审批、清理待推送固件记录；无冲突的 `revoked` 记录禁止移除。
 
-v32 新增 `voice_device_manual_allow(device_id TEXT PRIMARY KEY NOT NULL)`，可重复建表，升级时默认为空。用户移除冲突记录时同事务写入编号，独立于设备列表和待允许淘汰。重新登记前无法授权，重连后自动允许更新以 `NOT EXISTS` 复核，仅桌面手动允许或 USB 绑定成功才清除对应编号。
+v32 新增 `voice_device_manual_allow(device_id TEXT PRIMARY KEY NOT NULL)`，可重复建表，升级时默认为空。用户移除冲突记录时同事务写入编号，独立于设备列表和待允许淘汰。重新登记前无法授权，重连后自动允许更新以 `NOT EXISTS` 复核，仅桌面手动允许或 USB 绑定成功才清除对应编号。满额删除不写此表，自动允许更新时复核冲突数，满额即暂停。
 
 | 列 | 类型 | 说明 |
 | --- | --- | --- |

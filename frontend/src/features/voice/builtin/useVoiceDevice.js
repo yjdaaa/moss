@@ -53,8 +53,10 @@ export function useVoiceDevice({ builtin }) {
   };
 
   const allow = async (device) => {
+    const { device_id: deviceId, client_id: expectedClientId } = device;
     if (!(await showConfirm(allowDeviceConfirmText(device), { title: "允许此设备？", tone: "warning", confirmText: "允许" }))) return;
-    await act("允许设备", () => voiceApi.deviceSetStatus(device.device_id, "allowed"));
+    const next = await act("允许设备", () => voiceApi.deviceSetStatus(deviceId, "allowed", expectedClientId));
+    if (!next) void builtin.refresh();
   };
   const revoke = async (device) => {
     const view = builtinDeviceView(device);

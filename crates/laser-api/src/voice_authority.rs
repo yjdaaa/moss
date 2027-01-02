@@ -148,6 +148,16 @@ impl crate::ApiService {
         status: &str,
         now: f64,
     ) -> Result<bool, String> {
+        self.set_voice_device_status_checked(device, status, now, None)
+    }
+
+    pub fn set_voice_device_status_checked(
+        &self,
+        device: &str,
+        status: &str,
+        now: f64,
+        expected_client_id: Option<&str>,
+    ) -> Result<bool, String> {
         if ![
             laser_runtime::VOICE_DEVICE_ALLOWED,
             laser_runtime::VOICE_DEVICE_REVOKED,
@@ -174,10 +184,11 @@ impl crate::ApiService {
                 }
             });
         }
-        db.set_voice_device_status(device, status, now)
+        db.set_voice_device_status_checked(device, status, now, expected_client_id)
             .map_err(|error| match error {
                 laser_runtime::SchemaError::InvalidRecord(code)
-                    if code == laser_runtime::RuntimeDb::VOICE_DEVICE_IDENTITY_CONFLICT =>
+                    if code == laser_runtime::RuntimeDb::VOICE_DEVICE_IDENTITY_CONFLICT
+                        || code == laser_runtime::RuntimeDb::VOICE_DEVICE_IDENTITY_CHANGED =>
                 {
                     code
                 }

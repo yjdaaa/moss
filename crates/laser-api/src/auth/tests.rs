@@ -355,3 +355,18 @@ fn renewal_releases_state_during_concurrent_pair_and_revoke() {
         }
     }
 }
+
+#[test]
+fn ip_lock_shortens_stored_deadline_after_rollback() {
+    let auth = AuthManager::new();
+    auth.set_static_pin_at(Some("357901"), 10_000).unwrap();
+    for _ in 0..5 {
+        assert_eq!(auth.pair("phone", "wrong", 10_000), Err(AuthError::Invalid));
+    }
+    assert_eq!(
+        auth.pair("phone", "357901", 100),
+        Err(AuthError::Locked(900))
+    );
+    assert_eq!(auth.pair("phone", "357901", 999), Err(AuthError::Locked(1)));
+    auth.pair("phone", "357901", 1000).unwrap();
+}
