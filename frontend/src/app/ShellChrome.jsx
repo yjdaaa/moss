@@ -18,7 +18,7 @@ const TAB_ICONS = Object.freeze({
 });
 
 const PHONE_TOP_TITLES = Object.freeze({
-  home: "刻点什么？",
+  home: "想刻点什么？",
   draw: "画板",
   materials: "材料",
   device: "设备",
@@ -94,6 +94,7 @@ function deriveShellHardwarePill({ connectionStatus, pillStatus, activeJobs = []
  */
 export function ShellTopBar({
   activeTab = "home",
+  homeTitle = "",
   parentPath = null,
   phone = false,
   onNavigate,
@@ -116,6 +117,7 @@ export function ShellTopBar({
   aiPreviewWaiting = 0,
   onOpenAiPreview = null,
   hasUpdate = false,
+  hasEmergency = false,
 }) {
   const headerRef = useRef(null);
   const statusRowRef = useRef(null);
@@ -183,7 +185,7 @@ export function ShellTopBar({
   const hardwareClick = run?.available ? run.open : onHardwareClick;
   const hardwareText = run?.available ? run.text : hardware.text;
   const hardwareTitle = run?.available ? "查看任务和设备连接" : hardware.title;
-  const dotTone = run?.stale || run?.mustShowAir ? "bad" : hardware.dotTone;
+  const dotTone = run?.stale || hasEmergency ? "bad" : hardware.dotTone;
   const dryRunText = formatDryRunBannerText(dryRunStatus);
   const searchShortcutLabel =
     typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "")
@@ -227,7 +229,7 @@ export function ShellTopBar({
   );
 
   if (phone) {
-    const title = PHONE_TOP_TITLES[activeTab] || "MOSS";
+    const title = activeTab === "home" && homeTitle ? homeTitle : (PHONE_TOP_TITLES[activeTab] || "MOSS");
     const statusButton = (
       <button
         type="button"

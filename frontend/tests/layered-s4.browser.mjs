@@ -396,11 +396,16 @@ try {
     document.querySelector("#draw-keepalive").parentElement.scrollTo(0, 0);
     window.scrollTo(0, 0);
     window.dispatchEvent(new Event("resize"));
+    window.dispatchEvent(new Event("pagehide"));
   });
   await waitTwoFrames();
   const canvasBox = await page.locator("#draw-keepalive .excalidraw canvas.interactive").boundingBox();
   assert.ok(canvasBox);
-  await page.mouse.click(canvasBox.x + 200, canvasBox.y + 190);
+  const viewState = await page.evaluate(() => JSON.parse(localStorage.getItem("moss.draw.scene.v1") || "{}")?.appState || {});
+  const scrollX = Number(viewState.scrollX) || 0;
+  const scrollY = Number(viewState.scrollY) || 0;
+  const zoom = Number(viewState.zoom?.value) || 1;
+  await page.mouse.click(canvasBox.x + (200 + scrollX) * zoom, canvasBox.y + (190 + scrollY) * zoom);
   await page.click("#draw-tab-craft-btn");
   await page.click("#draw-layers-panel-toggle");
   await page.waitForFunction(
@@ -412,6 +417,7 @@ try {
   await page.click("#draw-panel-close");
   await page.locator("#draw-dock-send-btn:enabled").waitFor();
   await page.locator("#draw-dock-preview-summary").click();
+  await page.locator("#draw-raw-path-toggle").click();
   await page.locator("#draw-preview-legend").waitFor({ state: "visible", timeout: 8_000 });
   const legendText = await page.locator("#draw-preview-legend").innerText();
   assert.match(legendText, /灰色：图片雕刻.*蓝色：线条雕刻.*红色：切割/s);
@@ -432,8 +438,9 @@ try {
   await confirmLayers.waitFor({ state: "visible" });
   const confirmText = await confirmLayers.innerText();
   assert.match(confirmText, /图片雕刻.*逐行刻.*功率 30% · 2400 mm\/min · 1 遍 · 吹气 关/s);
-  assert.match(confirmText, /线条雕刻.*只描边.*功率 45% · 1600 mm\/min · 1 遍 · 吹气 开\(M7\)/s);
-  assert.match(confirmText, /切割（会切穿）.*切穿，先里后外.*功率 85% · 360 mm\/min · 2 遍 · 吹气 开\(M8\)/s);
+  assert.match(confirmText, /线条雕刻.*只描边.*功率 45% · 1600 mm\/min · 1 遍 · 吹气 开/s);
+  assert.match(confirmText, /切割（会切穿）.*切穿，先里后外.*功率 85% · 360 mm\/min · 2 遍 · 吹气 开/s);
+  assert.doesNotMatch(confirmText, /M[78]/);
   assert.equal(await confirmLayers.locator(".is-cut[data-layer-kind=cut]").count(), 1, "切割层应带独立醒目样式");
 
   // 门禁测试：焦点移到确认发送按钮上按 Enter 不得确认；点击弹窗空白再按 Enter 不得确认；点背景遮罩只关闭不确认
@@ -482,8 +489,9 @@ try {
   await page.locator("#approval-layers").waitFor({ state: "visible", timeout: 5_000 });
   const approvalLayersText = await page.locator("#approval-layers").innerText();
   assert.match(approvalLayersText, /图片雕刻.*光栅扫描.*气泵 关/s);
-  assert.match(approvalLayersText, /矢量雕刻.*矢量轮廓.*气泵 开\(M7\)/s);
-  assert.match(approvalLayersText, /切割.*切穿.*轮廓切割.*气泵 开\(M8\)/s);
+  assert.match(approvalLayersText, /矢量雕刻.*矢量轮廓.*气泵 开/s);
+  assert.match(approvalLayersText, /切割.*切穿.*轮廓切割.*气泵 开/s);
+  assert.doesNotMatch(approvalLayersText, /M[78]/);
   assert.equal(await page.locator("#approval-layers [data-cut=true]").count(), 1);
   assert.equal(
     await approvalCard.getByTestId("approval-picture").getAttribute("data-invert"),
@@ -542,40 +550,39 @@ try {
   await page.locator("#job-progress-layer-0").waitFor({ state: "visible", timeout: 10_000 });
   assert.equal(
     (await page.locator("#job-progress-layer-0").innerText()).trim(),
-    "第 3 / 3 层 · 切割（轮廓切割）· 气泵 开(M8)",
+    "第 3 / 3 层 · 切割（轮廓切割）· 气泵 开",
   );
 
   // 模拟断线且后续走边框清掉了 jobs，仅剩持续性 manual_air_off_alerts：
-  // 作业坞与顶部醒目提示均须保持显示“请手动关闭气泵”，不自动消失，点「我已关闭气泵」后清除
+  // 全站唯一顶部红条必须显示“请手动关闭气泵”、无关闭叉号、Esc 不消失，且任务面板与 AlertStack 不再重复叠卡
   state.jobs = [];
   state.manualAirOffAlerts = [
     {
       job_id: "wf-layered-1",
       target: "192.0.2.10:23",
+      confirm_token: "air",
       manual_air_off_hint: manualAirHint,
       created_at: now + 5,
     },
   ];
-  const dockAirAlert = page.locator("#job-air-off-alert-0");
-  const topAirAlert = page.locator("#alert-stack [data-category='manual-air-off']");
-  await dockAirAlert.waitFor({ state: "visible", timeout: 8_000 });
-  await topAirAlert.waitFor({ state: "visible", timeout: 8_000 });
-  assert.match(await dockAirAlert.innerText(), /请手动关闭气泵/);
-  assert.match(await dockAirAlert.innerText(), /软件无法确保已发送 M9 关闭气泵/);
-  assert.equal(await topAirAlert.getAttribute("data-severity"), "action");
-  assert.equal(await topAirAlert.locator("[data-testid=alert-close]").count(), 0, "手动关气泵提醒在确认前不提供跳过关闭按钮");
+  const emergencyBar = page.locator("#emergency-alert-bar");
+  await emergencyBar.waitFor({ state: "visible", timeout: 8_000 });
+  assert.match(await emergencyBar.innerText(), /请手动关闭气泵/);
+  assert.match(await emergencyBar.innerText(), /软件不能确认气泵已关/);
+  assert.equal(await page.locator("#job-air-off-alert-0").count(), 0, "任务面板不再重复渲染气泵提醒");
+  assert.equal(await page.locator("#alert-stack [data-category='manual-air-off']").count(), 0, "AlertStack 不再重复渲染气泵提醒");
+  assert.equal(await emergencyBar.locator('[aria-label="关闭"], [data-testid="alert-close"]').count(), 0, "手动关气泵红条在确认前不提供跳过关闭按钮");
 
   // 等待并按 Escape：提示不自动消失
   await page.keyboard.press("Escape");
   await page.evaluate(() => new Promise((r) => setTimeout(() => requestAnimationFrame(r), 150)));
-  assert.equal(await dockAirAlert.isVisible(), true);
-  assert.equal(await topAirAlert.isVisible(), true);
+  assert.equal(await emergencyBar.isVisible(), true);
 
-  // 点击作业坞「我已关闭气泵」-> 调用 /api/jobs/acknowledge-stop 并同步清除作业坞与顶部醒目提示
-  await page.locator("#job-air-off-ack-0").click();
-  await dockAirAlert.waitFor({ state: "detached", timeout: 5_000 });
-  await topAirAlert.waitFor({ state: "detached", timeout: 5_000 });
-  assert.deepEqual(state.ackRequests, [{ job_id: "wf-layered-1", confirmed: true }]);
+  // 点击顶部红条「我已关闭气泵」并二次确认 -> 调用 /api/jobs/acknowledge-stop 并清除顶部红条
+  await page.getByTestId("emergency-primary-action").click();
+  await page.getByTestId("app-dialog").locator('[data-dialog-action="confirm"]').click();
+  await emergencyBar.waitFor({ state: "detached", timeout: 5_000 });
+  assert.deepEqual(state.ackRequests, [{ job_id: "wf-layered-1", confirmed: true, confirm_token: "air" }]);
 
   // =========================================================================
   // 4. 数字孪生页：加载多图层任务显示当前第几层、该层刻法与气泵状态
@@ -591,7 +598,7 @@ try {
   await page.click("#draw-twin-history");
   await page.waitForURL("**/device/twin");
   await page.getByTestId("twin-sheet").getByRole("button", { name: "更多", exact: true }).click();
-  const twinLayerBox = page.locator("#twin-layer-status");
+  const twinLayerBox = page.locator("#twin-timeline-layer");
   // /device/twin 懒加载 Three.js + 回退 Worker 解析刀路；Linux CI 无头 SwiftShader 并发下 15s 易超
   await twinLayerBox.waitFor({ state: "visible", timeout: 45_000 });
   assert.match(await twinLayerBox.innerText(), /第 [123] \/ 3 层/);
@@ -604,12 +611,11 @@ try {
     slider.dispatchEvent(new Event("change", { bubbles: true }));
   });
   await page.waitForFunction(
-    () => document.querySelector("#twin-layer-status")?.textContent?.includes("第 3 / 3 层"),
+    () => document.querySelector("#twin-timeline-layer")?.textContent?.includes("第 3 / 3 层"),
     null,
     { timeout: 5_000 },
   );
   assert.match(await twinLayerBox.innerText(), /第 3 \/ 3 层 · 切割（轮廓切割）· 气泵 开\(M8\)/);
-  assert.match(await page.locator("#twin-timeline-layer").innerText(), /第 3 \/ 3 层 · 切割（轮廓切割）· 气泵 开\(M8\)/);
 
   assert.deepEqual(pageErrors, [], `页面不应出现未捕获异常: ${pageErrors.join("; ")}`);
 } finally {

@@ -1,3 +1,4 @@
+import { ModelStep } from "./ModelStep.jsx";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Cpu, Download, Play, Square, UserRound, Volume2 } from "lucide-react";
 import { Button, LinkButton, Warn } from "../../../ui/index.js";
@@ -19,7 +20,7 @@ import {
   voiceErrorText,
 } from "../../../shared/voice/voiceState.js";
 import { InlineSlotConfigurator } from "../../../shared/ai/components/InlineSlotConfigurator.jsx";
-import { VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
+import { focusVoiceGroup, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
 import { DashscopeCloneCard } from "./DashscopeCloneCard.jsx";
 import { DownloadProgress, EnableStoppedNote, canEnableAfterDownload, downloadAndEnable, waitingEnable } from "./enableAfterDownload.jsx";
 import { voiceIdleReason } from "./shared.js";
@@ -341,7 +342,7 @@ export function BuiltinModelGroup({ section, builtin }) {
   }
 
   return (
-    <VoiceGroup
+    <ModelStep
       id={`builtin-model-${section}`}
       title={sectionLabel}
       summary={cleanSummary}
@@ -416,6 +417,6 @@ export function BuiltinModelGroup({ section, builtin }) {
           </LinkButton>
         </div>
       ) : null}
-    </VoiceGroup>
+    </ModelStep>
   );
 }

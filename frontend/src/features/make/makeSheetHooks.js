@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { routeMakeFile } from "../../engrave/makeFileRouter.js";
+import { showAlert } from "../../ui/appDialog.js";
 
 /**
  * 手机软键盘弹出时，根据 visualViewport 收缩弹层高度并把聚焦输入框滚入可视区。
@@ -77,4 +79,53 @@ export function useIncomingMakeFile({ open, incomingFile, handledSeqsRef, onFile
     if (!claimed) return;
     void onFileRef.current?.(claimed.file, claimed.mode);
   }, [open, seq, file, mode, handledSeqsRef]);
+}
+
+/**
+ * 创作弹层统一文件载入（含外部传入 `incomingFile` 消费与载入态追踪，避免首帧闪空态）。
+ */
+export function useMakeFileLoader({
+  open,
+  incomingFile,
+  handledSeqsRef,
+  imageUploadSeqRef,
+  gcodeUploadSeqRef,
+  ownerMountedRef,
+  onLoadedImage,
+  onLoadedGcode,
+  onHandoffNavigate,
+  onLog,
+}) {
+  const [uploadingFile, setUploadingFile] = useState(false);
+
+  const handleFileChange = async (file, mode) => {
+    if (!file) return;
+    setUploadingFile(true);
+    try {
+      const result = await routeMakeFile(file, {
+        mode,
+        uploadSeqRef: mode === "image" ? imageUploadSeqRef : gcodeUploadSeqRef,
+        ownerMountedRef,
+        onNavigate: onHandoffNavigate,
+        addLog: onLog,
+        alert: showAlert,
+      });
+      if (!result.ok) return;
+      if (result.route === "image") onLoadedImage(result, file);
+      else if (result.route === "gcode") onLoadedGcode(result);
+    } finally {
+      setUploadingFile(false);
+    }
+  };
+
+  useIncomingMakeFile({ open, incomingFile, handledSeqsRef, onFile: handleFileChange });
+
+  const pendingIncoming = Boolean(
+    open
+    && incomingFile?.file
+    && typeof incomingFile.seq === "number"
+    && !handledSeqsRef.current?.has(incomingFile.seq),
+  );
+
+  return { loadingFile: uploadingFile || pendingIncoming, handleFileChange };
 }

@@ -169,7 +169,10 @@ export function LaserBedMap({ connectionStatus, connectionForm, hardware, homing
         )}
       </svg>
       {view.showMarker ? (
-        <p className="m-laser-bed-foot m-num">{[view.coordText, "按机器报的坐标画，解除报警后要先回零才准"].filter(Boolean).join(" · ")}</p>
+        <p className="m-laser-bed-foot">
+          {view.coordText ? <span className="m-laser-bed-coord m-num">{view.coordText}</span> : null}
+          <span>按机器报的坐标画，解除报警后要先回零才准</span>
+        </p>
       ) : null}
     </div>
   );

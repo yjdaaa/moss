@@ -1,5 +1,5 @@
 // 本地模型与磁盘收口回归测试：
-// 1. 展开后 6 个折叠行按约定顺序且默认全收起，有异常/缺前提/未保存草稿时收起态直接橙/红字提醒；
+// 1. 展开后 5 个折叠行按约定顺序且默认全收起，有异常/缺前提/未保存草稿时收起态直接橙/红字提醒；
 // 2. 折叠收起只隐藏不卸载，语速与下载地址草稿不丢；
 // 3. 别处跳转（拾音判停、声音、Colab 联动、声纹模型）自动展开对应折叠并滚到位；
 // 4. VoiceVisionCard 隐私上传提示首眼可见，不收进“了解更多”。
@@ -173,6 +173,7 @@ try {
 
   // 展开「本地模型与磁盘」
   await page.locator('#voice-group-local-models [data-voice-group-header="true"]').click();
+  await page.locator("#voice-group-schemes > button").click();
   await page.locator("#voice-scheme-cards").waitFor();
 
   // 缺 moss-voice-local 提醒与下载失败模型在首屏常显
@@ -182,7 +183,7 @@ try {
   assert.equal(await page.locator("#voice-local-hidden-error").isVisible(), true, "按用途筛选隐藏了下载失败模型时仍直接提示");
   await page.locator("#voice-local-chip-all").click();
 
-  // 6 个折叠行按顺序渲染且默认全部收起
+  // 5 个折叠行按顺序渲染且默认全部收起
   const foldOrder = await page.locator("#voice-group-local-models .m-vm-folds > details").evaluateAll((els) =>
     els.map((el) => ({ id: el.id, open: el.open })),
   );
@@ -191,18 +192,19 @@ try {
     [
       { id: "voice-local-avail-fold", open: false },
       { id: "voice-local-group-tts", open: false },
-      { id: "voice-local-vad-addons", open: false },
       { id: "voice-local-group-jev", open: false },
       { id: "voice-local-colab-bridge", open: false },
       { id: "voice-local-disk-fold", open: false },
     ],
-    "6 个次要块按约定顺序展示且默认全收起",
+    "5 个次要块按约定顺序展示且默认全收起",
   );
 
   // 收起状态直接用红/橙字展示异常与缺前提，同时正常值展示“晓北 · 1.0 倍”“已装 4 个，占 ...”
   await page.locator("#voice-local-tts-summary").filter({ hasText: "晓北 · 1.0 倍" }).waitFor();
+  await page.locator("[data-mix-node=vad]").click();
   assert.match(await page.locator("#voice-local-addons-summary").getAttribute("class"), /is-warn/, "判停插件缺前提收起态标橙");
   assert.match(await page.locator("#voice-local-addons-summary").innerText(), /缺前提/);
+  await page.locator("[data-mix-node=vad]").click();
   assert.match(await page.locator("#voice-local-jev-summary").getAttribute("class"), /is-bad/, "Jev 启动失败收起态标红");
   assert.match(await page.locator("#voice-local-jev-summary").innerText(), /OneJev 模型加载超时/);
   assert.match(await page.locator("#voice-local-disk-summary").innerText(), /已装 5 个，占/);

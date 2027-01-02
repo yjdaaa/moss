@@ -175,6 +175,116 @@ try {
   assert.deepEqual(lanErrors, [], "浏览器模式页面运行期无异常");
   await browserContext.close();
 
+  // ---------- G-01：390px 触屏手机配网第 2 步，小智浮条展开时滚到底仍须露出并点得到主按钮 ----------
+  for (const [width, height] of [[1440, 900], [1024, 768], [850, 700], [640, 800], [390, 844]]) {
+    const phone = width === 390;
+    const ANDROID_UA =
+      "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
+    state.voice = { mode: "builtin", device_sessions: 1, phase: "idle", level: 0 };
+    state.sessions = [{ session_id: "s1", device_id: "aa:bb:cc:11:22:33", state: "idle", active_tool: null }];
+    state.jobs = [];
+    const mobileCtx = await newContext({
+      viewport: { width, height },
+      ...(phone ? { userAgent: ANDROID_UA } : {}),
+      isMobile: phone,
+      hasTouch: true,
+    });
+    await mobileCtx.exposeFunction("__fakeUsbInvoke", async (command, args) => {
+      if (command === "get_backend_origin") return "http://127.0.0.1:9666";
+      if (command === "get_desktop_session") return "a".repeat(64);
+      if (command === "voice_status") {
+        return {
+          mode: "builtin",
+          settings: {},
+          server: { running: true },
+          device: {},
+          strict: { enabled: false },
+          mcp: { endpoints: [], tools: [] },
+        };
+      }
+      if (command === "voice_builtin_status") {
+        return { running: true, mode: "chat", sessions: state.sessions, devices: [] };
+      }
+      if (command === "voice_usb_provision") {
+        const act = args?.input?.action;
+        if (act === "ports") {
+          return {
+            ports: [
+              { port_name: "/dev/cu.usbmodem14201", description: "ESP32-S3 USB JTAG", vid: 0x303a, pid: 0x1001, serial_number: "XZ01", is_usb: true, is_laser_port: false, is_likely_esp: true },
+            ],
+            laser_busy: false,
+          };
+        }
+        if (act === "inspect") {
+          return {
+            device: { chip: "esp32s3", flash_size: "16MB", mac_address: "aa:bb:cc:11:22:33" },
+            partition: { label: "nvs", offset: "0x9000", size: "0x6000", has_xiaozhi_markers: true },
+            recognized_xiaozhi: true,
+            known_device: { device_id: "aa:bb:cc:11:22:33", name: "工坊小智", status: "allowed" },
+            nvs: {
+              namespaces: ["wifi", "board", "websocket"],
+              ota_url: "http://192.0.2.9:8003/xiaozhi/ota/",
+              wifi_slots: [{ slot: 0, ssid: "Workshop-2.4G", has_password: true }],
+              max_tx_power: 78,
+              remember_bssid: false,
+              sleep_mode: true,
+            },
+          };
+        }
+        if (act === "wifi_scan") return { networks: [{ ssid: "Workshop-2.4G", current: true, secure: true, bands: ["2.4g"], signal: 92, wpa3_only: false }], permission: "granted" };
+        if (act === "wifi_current") return { ssid: "Workshop-2.4G", permission: "granted" };
+        return {};
+      }
+      return null;
+    });
+    await mobileCtx.addInitScript(() => {
+      window.__TAURI__ = {
+        core: { invoke: (command, args) => window.__fakeUsbInvoke(command, args) },
+        event: { listen: async () => () => {} },
+      };
+      localStorage.setItem("moss_voice_dock_collapsed", "0");
+    });
+    await mobileCtx.route("**/*", async (route) => {
+      const target = new URL(route.request().url());
+      if (target.origin === new URL(local).origin) {
+        if (!target.pathname.startsWith("/api/") && !target.pathname.startsWith("/v1/")) return route.continue();
+      } else if (!(target.hostname === "127.0.0.1" && target.port === "9666")) {
+        return route.abort("blockedbyclient");
+      }
+      const ok = (result) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ success: true, result }) });
+      if (target.pathname === "/api/system/info") {
+        return ok({ mcp: { connected: false }, voice: state.voice });
+      }
+      return ok({ mcp: {}, approvals: [], jobs: [] });
+    });
+    const mobilePage = await mobileCtx.newPage();
+    const mobileErrors = [];
+    mobilePage.on("pageerror", (error) => mobileErrors.push(error.message));
+    await mobilePage.goto(`${local}/device/voice/usb`, { waitUntil: "domcontentloaded" });
+    await mobilePage.locator("#voice-dock").waitFor({ state: "visible", timeout: 15_000 });
+    await mobilePage.locator("#xiaozhi-usb-inspect").click();
+    await mobilePage.locator("#xiaozhi-usb-next-write").waitFor({ state: "visible", timeout: 10_000 });
+    // 滚到页面最底端后，主按钮中心必须落在小智浮条上方且可真实点击进入第 3 步（不加 force）
+    await mobilePage.evaluate(() => {
+      const main = document.querySelector(".m-main");
+      if (main) main.scrollTop = main.scrollHeight;
+    });
+    await mobilePage.waitForTimeout(120);
+    const [btnBox, dockBox] = await Promise.all([
+      mobilePage.locator("#xiaozhi-usb-next-write").boundingBox(),
+      mobilePage.locator("#voice-dock").boundingBox(),
+    ]);
+    assert.ok(btnBox && dockBox, "按钮与小智浮条均须可见");
+    assert.ok(
+      btnBox.y + btnBox.height <= dockBox.y + 1,
+      `${width}×${height} 滚到底时“下一步”底部 (${Math.round(btnBox.y + btnBox.height)}) 必须位于小智浮条顶部 (${Math.round(dockBox.y)}) 之上`,
+    );
+    await mobilePage.locator("#xiaozhi-usb-next-write").click({ timeout: 5_000 });
+    await mobilePage.locator("#xiaozhi-wifi-pass").waitFor({ state: "visible", timeout: 10_000 });
+    assert.deepEqual(mobileErrors, [], `${width}×${height} 配网第 2 步避让验证期无异常`);
+    await mobileCtx.close();
+  }
+
   console.log(`VOICE_DOCK_BROWSER_TEST=PASS posts=${posts.length} invokes=${invoked.length}`);
 } finally {
   await close();

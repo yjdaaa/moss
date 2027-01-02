@@ -71,8 +71,10 @@ test("cameraDevicesView 按在线与拍照能力排序，并跳过未允许设�
   assert.equal(view.defaultDeviceId, "cam-01");
   assert.equal(view.devices[0].canCapture, true);
   assert.equal(view.devices[1].canCapture, false);
-  assert.match(view.devices[1].disabledReason, /self\.camera\.take_photo/);
+  assert.match(view.devices[1].disabledReason, /不支持拍照/);
+  assert.doesNotMatch(view.devices[1].disabledReason, /self\.camera\.take_photo/, "界面错误提示不得裸露内部工具名");
   assert.equal(view.devices[2].canCapture, false);
+  assert.equal(view.devices[2].hasCameraTool, null, "离线小智不应误报为不支持拍照");
   assert.match(view.devices[2].disabledReason, /离线/);
 });
 

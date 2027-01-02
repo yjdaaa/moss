@@ -6,7 +6,7 @@
 - 「记忆和隐私」管理保存范围、保留时长、导出和清空。单条对话删除可在本页撤销 5 秒，离开对话页会立即提交尚未撤销的删除。
 - 「音乐、资料、联网、家居」进入相应设置。音乐选目录即保存，手填仍需确认保存。家居连接、设备白名单和备份分别进入，设备页按类型分组，可逐台或同类批量选择每次问我或直接执行，门锁、报警器和窗帘固定询问。
 - 「没反应？查一查」查看服务、缺项与地址，手动导出诊断包。「最近发生了什么」查看审批和服务事件。「高级」保留第三方 MCP、本机代理和联调入口。
-- 模型区管理五步对话流程、本地模型与声音克隆。模型内定位保留草稿，离开有未保存修改的页面先确认。USB 写入及等待报到时禁止离开。
+- 「用什么模型」（ModelPage）管理五步对话流程、本地模型与声音克隆。模型内定位保留草稿，离开有未保存修改的页面先确认。USB 写入及等待报到时禁止离开。
 
 ## 行为与守护测试
 
@@ -21,10 +21,10 @@
 | A5 | SettingsHome、AppShell | targetedFixes、uiPolishB、app-update。部分，未实测加工中更新 |
 | A6 | AppShell、AppDialog、DialogEstop | dialog-estop、渲染。部分，未逐一打开所有小智弹层 |
 | A7 | useVoiceSettings、SettingsPages | 中心变更清单、取消和切换 |
-| A8 | DisplayPages、VoiceWakeWordCard、devicePush、voiceApi | 中心逐台取消及固件取消焦点、devicePush、alertSignals |
+| A8 | DisplayPages（WakePage、FirmwarePage）、devicePush、voiceApi | 中心逐台取消及固件取消焦点、devicePush、alertSignals |
 | A9 | XiaozhiUsbProvisionCard、voiceLeave、useAppRouter | usbProvisionModal、中心写前作废、写后报到及返回拦截。无实板 |
-| A10 | HardwarePages、BuiltinDevicesPanel、VoiceDeviceAllowModal | 中心反向开关和撤销移除取消、voice-device-allow |
-| A11 | DisplayPages、BuiltinScreenPreview | 中心自动保持的开关与确认 |
+| A10 | HardwarePages（DevicesPage、DevicePage）、VoiceDeviceAllowModal | 中心反向开关和撤销移除取消、voice-device-allow |
+| A11 | DisplayPages（FacePage）、useScreenStyle | 中心自动保持的开关与确认 |
 | A12 | VoiceHomeCard、VoiceHomeApprovalCard | voice-home、homeSettingsRules、中心离页清令牌。部分，未实测家居审批 |
 | A13 | ExtensionPages、VoiceAgentCard、VoiceMcpCard | 中心代理默认关闭、严格模式及停止，voiceMcp |
 | A14 | VoiceSpeakerCard | voice-speaker 采集、取消、标定与按人记忆，部分，未逐个验证删除对话框 |
@@ -40,7 +40,7 @@
 | C1 | sourceSwitch、InlineSlotConfigurator | ai-source-switch、ai-config-honesty |
 | C2 | SettingsPages、voiceState/settings、localGroupPatch | 中心官方接入、MQTT 和模型独立保存、voiceState |
 | C3 | useBuiltinStatus、InlineSlotConfigurator | 中心、ai-source-switch。部分，未穷举同帧双击 |
-| C4 | useBuiltinStatus、VoicePage、VoiceWakeWordCard、VoiceFirmwareCard、VoiceHomeApprovalCard、VoiceAgentCard | 中心旧轮询、voiceDiagnostics、voice-home。部分，未穷举并发返回顺序 |
+| C4 | useBuiltinStatus、VoicePage、DisplayPages（WakePage、FirmwarePage）、VoiceHomeApprovalCard、VoiceAgentCard | 中心旧轮询、voiceDiagnostics、voice-home。部分，未穷举并发返回顺序 |
 | C5 | LiveDebugTraces、useUndoableDelete | 中心搜索、翻页、删除和撤销、chatLogHistory。部分，卸载提交沿用原 hook |
 | C6 | LiveDebugTraces、PrivacyPages、chatLogHistory | 中心缩短保留前导出与确认、chatLogHistory |
 | C7 | LiveDebugTraces、PrivacyPages | 中心过程记录确认和磁盘提示 |

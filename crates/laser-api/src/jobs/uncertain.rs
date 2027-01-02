@@ -73,6 +73,7 @@ impl DeadLinks {
 /// 已退出活动发送但尚未确认物理停稳的任务记录：允许为重连/探测先行释放底层串口句柄，
 /// 同时持续保留 `job_id`、`target` 与 `spec`，直到新作业通过 Idle 预检启动或操作者显式确认停稳。
 pub struct UncertainJob {
+    pub(crate) generation: AlertGeneration,
     pub workflow_id: String,
     pub mode: &'static str,
     pub target: String,
@@ -198,6 +199,7 @@ impl UncertainJob {
             discarded.add(TransportRef::capture(&job.transport));
         }
         std::sync::Arc::new(Self {
+            generation: Default::default(),
             workflow_id: job.workflow_id.clone(),
             mode: job.mode,
             target: job.target.clone(),
@@ -251,6 +253,7 @@ impl UncertainJob {
                 guard.insert(
                     self.target.clone(),
                     ManualAirOffAlert {
+                        generation: Default::default(),
                         job_id: self.workflow_id.clone(),
                         target: self.target.clone(),
                         hint: MANUAL_AIR_OFF_HINT.into(),

@@ -75,7 +75,7 @@ try {
     await page.waitForFunction(()=>!document.querySelector('#voice-mcp-form'));
     assert.deepEqual(calls.filter(c=>c.command==='voice_mcp_save')[1].args.input.secrets,{});
     await page.getByLabel('notes__read 权限',{exact:true}).selectOption('allow');
-    await page.waitForFunction(()=>document.querySelector('select[aria-label="notes__read 权限"]')?.value==='allow');
+    await page.waitForFunction(()=>document.querySelector('button[aria-label="notes__read 权限"]')?.value==='allow');
     const httpAllowDialog=dialogs.at(-1)||'';
     assert.ok(httpAllowDialog.includes('免批准')&&httpAllowDialog.includes('只读')&&httpAllowDialog.includes('服务会重新连接'));
     assert.ok(!httpAllowDialog.includes('本机程序会重启'),'Streamable HTTP 服务切权限不应提示本机程序重启');
@@ -87,7 +87,7 @@ try {
     assert.equal(await page.getByLabel('notes__read 权限',{exact:true}).inputValue(),'allow','停用服务时下拉框应保持展示已保存的权限');
     assert.ok(await page.locator('#voice-mcp-server-notes').innerText().then(t=>t.includes('服务已停用')));
     await page.getByLabel('notes__read 权限',{exact:true}).selectOption('ask');
-    await page.waitForFunction(()=>document.querySelector('select[aria-label="notes__read 权限"]')?.value==='ask');
+    await page.waitForFunction(()=>document.querySelector('button[aria-label="notes__read 权限"]')?.value==='ask');
     const disabledDialog=dialogs.at(-1)||'';
     assert.ok(disabledDialog.includes('服务当前已停用'));
     assert.ok(!disabledDialog.includes('服务会重新连接')&&!disabledDialog.includes('本机程序会重启'));
@@ -105,7 +105,7 @@ try {
     await page.locator('#voice-mcp-save').click();
     await page.locator('#voice-mcp-server-localtool').waitFor();
     await page.getByLabel('localtool__read 权限',{exact:true}).selectOption('disabled');
-    await page.waitForFunction(()=>document.querySelector('select[aria-label="localtool__read 权限"]')?.value==='disabled');
+    await page.waitForFunction(()=>document.querySelector('button[aria-label="localtool__read 权限"]')?.value==='disabled');
     const stdioDialog=dialogs.at(-1)||'';
     assert.ok(stdioDialog.includes('服务会重新连接')&&stdioDialog.includes('本机程序会重启'));
     await page.locator('#voice-mcp-server-localtool').getByRole('button',{name:'移除',exact:true}).click();

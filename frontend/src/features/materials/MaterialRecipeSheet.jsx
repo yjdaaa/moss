@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { RotateCcw, Sparkles } from "lucide-react";
+import { History, RotateCcw } from "lucide-react";
 import { findMachineMaterialEntry } from "../../shared/materials/machineMaterials.js";
 import {
   LIBRARY_NOT_READY_REASON,
@@ -212,8 +212,7 @@ export function MaterialRecipeSheet({
         ) : null}
 
         <Group
-          label={`${thicknessChipLabel(thicknessKey)} · ${purposeMeta.description}`}
-          note={!readOnly && hasAnyRec ? "拖到推荐值附近会轻轻吸住" : undefined}
+          label={`${isSurface ? "不分厚度（只刻表面）" : thicknessChipLabel(thicknessKey)} · ${purposeMeta.description}`}
         >
           <CardBlock className="m-mat-stack">
             <RecipeSlider
@@ -251,6 +250,9 @@ export function MaterialRecipeSheet({
               }}
               data-testid="recipe-speed-range"
             />
+            {!readOnly && hasAnyRec ? (
+              <p className="m-mat-inline-note">拖到推荐值附近会轻轻吸住</p>
+            ) : null}
           </CardBlock>
 
           <Row
@@ -377,7 +379,7 @@ export function MaterialRecipeSheet({
         {!readOnly ? (
           <Group>
             <Row
-              leading={<Sparkles size={17} aria-hidden="true" />}
+              leading={<History size={17} aria-hidden="true" />}
               title="用上次刻的参数"
               subtitle="从最近一次雕刻任务里提取真实功率和速度"
               chevron
@@ -473,7 +475,7 @@ export function MaterialRecipeSheet({
                       onClick={() => void handleSave(true)}
                       data-testid="recipe-save-surface-btn"
                     >
-                      另存为表面通用条目
+                      另存为不分厚度（只刻表面）
                     </Button>
                   ) : null}
                 </>

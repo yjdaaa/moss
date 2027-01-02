@@ -10,10 +10,18 @@ function powerTone(pct) {
 export function RequestDetails({ prefix, workflow = true, details, previewUrl, summary, target, children }) {
   const pct = typeof details?.powerPercent === "number" ? Math.round(details.powerPercent) : null;
   const powerLabel = details?.power ? `功率 ${details.power}` : null;
+  const powerTitle = details?.powerRaw
+    ? `功率 ${details.power}（原始 ${details.powerRaw}）`
+    : details?.power || undefined;
   return (
     <>
       {workflow && (
-        <div className="m-request-picture" data-testid={`${prefix}-picture`} data-invert={Boolean(details?.previewInvert)}>
+        <div
+          className="m-request-picture"
+          data-testid={`${prefix}-picture`}
+          data-invert={Boolean(details?.previewInvert)}
+          data-has-preview={Boolean(previewUrl)}
+        >
           {previewUrl ? <img src={previewUrl} alt="刀路预览" /> :
             <span>{!details ? "正在读取预览…" : "暂无预览图"}</span>}
         </div>
@@ -38,7 +46,7 @@ export function RequestDetails({ prefix, workflow = true, details, previewUrl, s
                 ))}
               </div>
             ) : (
-              <div className="m-request-params" title={details?.power || undefined}>
+              <div className="m-request-params" title={powerTitle}>
                 <span>{[powerLabel, details?.feed, details?.passes].filter(Boolean).join(" · ") || "未知"}</span>
                 {pct !== null && (
                   <span className="m-power-meter" data-tone={powerTone(pct)} role="img" aria-label={`功率 ${pct}%`}>

@@ -182,11 +182,13 @@ export function cameraDevicesView(builtinStatus) {
         ? session.device_mcp_enabled
         : (toolListReady || helloObj?.mcp !== false)
     );
-    const hasCameraTool = !mcpSupported
-      ? false
-      : toolListReady
-        ? tools.includes("self.camera.take_photo")
-        : null;
+    const hasCameraTool = !online
+      ? null
+      : !mcpSupported
+        ? false
+        : toolListReady
+          ? tools.includes("self.camera.take_photo")
+          : null;
     // 后端在 device_tools_ready=false（hasCameraTool===null）时允许手动抓拍并自动重发 tools/list 自愈（device.rs），
     // 因此仅在确认不支持拍照（hasCameraTool===false）或未开启远程控制时禁用抓拍
     const canCapture = Boolean(
@@ -202,7 +204,7 @@ export function cameraDevicesView(builtinStatus) {
     } else if (!mcpSupported) {
       disabledReason = "设备固件未开启远程控制能力";
     } else if (hasCameraTool === false) {
-      disabledReason = "该设备固件不支持拍照功能（未上报 self.camera.take_photo）";
+      disabledReason = "该设备固件不支持拍照功能";
     }
     const sessionState = session?.state || null;
     devices.push({
@@ -325,7 +327,7 @@ export function cameraEffectiveCaptureState({ linkMode = "builtin", running = fa
       sessionStateLabel: effectiveSessionStateLabel,
       hasCameraTool: false,
       canCapture: false,
-      disabledReason: "该设备固件不支持拍照功能（未上报 self.camera.take_photo）",
+      disabledReason: "该设备固件不支持拍照功能",
     };
   }
   return {
@@ -359,7 +361,7 @@ export function shouldAutoCaptureNext({
     return { allow: false, pausedReason: "设备刚刚离线，等待重连…" };
   }
   if (frameView?.has_camera_tool === false) {
-    return { allow: false, pausedReason: "该设备固件不支持拍照功能（未上报 self.camera.take_photo）" };
+    return { allow: false, pausedReason: "该设备固件不支持拍照功能" };
   }
   if (captureState) {
     if (!captureState.canCapture) {
@@ -698,7 +700,7 @@ export function usbCameraErrorText(err) {
     return "摄像头不支持当前视频参数，请重试或切换其他摄像头。";
   }
   if (name === "AbortError") {
-    return "打开摄像头过程被中断，请重新点击「开始预览」。";
+    return "打开摄像头过程被中断，请重新点击「打开摄像头」。";
   }
   const msg = String(err?.message || "").trim();
   return msg ? `打开本机摄像头失败：${msg}` : "打开本机摄像头失败，请检查设备连接后重试。";

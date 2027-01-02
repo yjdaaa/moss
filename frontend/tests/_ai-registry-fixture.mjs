@@ -555,12 +555,10 @@ export async function openRegistryFixture({ viewport = { width: 1280, height: 90
     const h = React.createElement;
     const { BuiltinModelGroups } = await import("/src/features/voice/builtin/BuiltinModelGroups.jsx");
     const { LocalModelsGroup } = await import("/src/features/voice/builtin/LocalModelsGroup.jsx");
-    const { BuiltinJevGroup } = await import("/src/features/voice/builtin/BuiltinJevGroup.jsx");
     const { SchemeCardsSection } = await import("/src/features/voice/builtin/SchemeCardsSection.jsx");
     const { useBuiltinStatus } = await import("/src/features/voice/builtin/useBuiltinStatus.js");
     const { InlineSlotConfigurator } = await import("/src/shared/ai/components/InlineSlotConfigurator.jsx");
     const { VoiceGroup } = await import("/src/ui/VoiceLayout.jsx");
-    const { default: VoiceVisionCard } = await import("/src/features/voice/VoiceVisionCard.jsx");
     const { AppDialogHost } = await import("/src/ui/AppDialog.jsx");
     const { KeyManagerDrawer } = await import("/src/shared/ai/components/KeyManagerDrawer.jsx");
     function Harness() {
@@ -568,14 +566,12 @@ export async function openRegistryFixture({ viewport = { width: 1280, height: 90
       if (!builtin.status) return null;
       return h("main", { style: { maxWidth: 880, margin: "0 auto", padding: 16, display: "grid", gap: 12 } },
         h(BuiltinModelGroups, { builtin }),
-        h(VoiceVisionCard, { status: builtin.status, onStatus: builtin.setStatus }),
         mountLocalModels && h(LocalModelsGroup, { builtin }),
         h(VoiceGroup, { id: "fixture-draw", title: "画板生图", persistFold: false },
           h(InlineSlotConfigurator, { slotId: "draw_image" })),
         h(VoiceGroup, { id: "fixture-draw-edit", title: "画板改图", persistFold: false },
           h(InlineSlotConfigurator, { slotId: "draw_image", forEdit: true })),
-        h(BuiltinJevGroup, { builtin }),
-        h(SchemeCardsSection, { builtin }),
+        !mountLocalModels && h(SchemeCardsSection, { builtin }),
         h(KeyManagerDrawer),
         h(AppDialogHost));
     }
@@ -589,7 +585,8 @@ export async function openRegistryFixture({ viewport = { width: 1280, height: 90
 /** 展开某张卡片，返回它的分组容器。 */
 export async function openGroup(page, section) {
   const group = page.locator(`#voice-group-${section}`);
-  await group.locator("> [data-voice-group-header]").click();
+  const header = group.locator("> [data-voice-group-header]");
+  if (await header.getAttribute("aria-expanded") !== "true") await header.click();
   return group;
 }
 

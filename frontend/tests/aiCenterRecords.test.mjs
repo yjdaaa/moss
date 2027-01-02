@@ -169,10 +169,15 @@ test("AI 任务记录：仅保留 AI 来源任务，识别未知态并支持按�
   assert.doesNotMatch(wfRows[0].detailNote, /192\.168\.1\.99/);
   assert.match(wfRows[0].detailNote, /<device-ip>/);
 
+  const rawHome = "家居动作 /api/services/light/turn_on → light.desk，等待电脑批准";
+  const [home] = normalizeAiApprovalRecords([{ approval_id: "desk", kind: "home_control", summary: rawHome }]);
+  assert.equal(home.title, "控制家居设备");
+  assert.equal(home.fullSummary, rawHome);
   const aprRows = normalizeAiApprovalRecords(approvals);
   assert.deepEqual(aprRows.map((r) => r.rawId), ["apr-1", "apr-2", "apr-3"]);
   assert.equal(aprRows[0].status.label, "待批准");
-  assert.match(aprRows[1].detailNote, /控制器忙（错误码 controller_busy）/);
+  assert.equal(aprRows[1].detailNote, "控制器忙");
+  assert.equal(aprRows[1].errorCode, "controller_busy");
   assert.equal(aprRows[2].status.label, "结果未知");
   assert.equal(aprRows[2].status.tone, "warn");
 

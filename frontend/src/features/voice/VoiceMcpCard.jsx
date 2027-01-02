@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronRight, Plus, Save, X, RefreshCw, Trash2 } from "lucide-react";
-import { Button, Check, Field, Pill, Warn } from "../../ui/index.js";
+import { Button, Check, Field, LinkButton, PickerSelect, Pill, Warn } from "../../ui/index.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import { savedNoteText, voiceErrorText, VOICE_POLL_MS } from "../../shared/voice/voiceState.js";
 import { showConfirm } from "../../ui/appDialog.js";
@@ -25,6 +25,7 @@ const AUDIT = {
 
 export function VoiceMcpCard({ defaultOpen = true, active = true }) {
   const [status, setStatus] = useState(null);
+  const [retry, setRetry] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -60,7 +61,7 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
     };
     if (pollActive || !status) void poll(false);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [pollActive]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pollActive, retry]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const act = async (work) => {
     if (busyRef.current) return false;
@@ -124,10 +125,13 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
   const audit = Array.isArray(status?.audit) ? status.audit : [];
   const maxServers = Number.isInteger(status?.max_servers) ? status.max_servers : 8;
   const formChanged = Boolean(form && editing && JSON.stringify(form) !== editing.pristine);
-  const summary = !status ? "读取中…" : servers.length ? `${servers.length} 个服务 · ${servers.filter((item) => item.config.enabled).length} 个启用` : "未添加";
+  if (!status) return error
+    ? <Warn tone="error" role="alert" action={<LinkButton onClick={() => setRetry((n) => n + 1)}>重试</LinkButton>}>读取外部工具失败 · {error}</Warn>
+    : <p role="status">正在读取外部工具…</p>;
+  const summary = servers.length ? `${servers.length} 个服务 · ${servers.filter((item) => item.config.enabled).length} 个启用` : "未添加";
 
   return (
-    <VoiceGroup id="mcp" title="第三方 MCP 工具" summary={summary} dirty={formChanged} defaultOpen={defaultOpen}>
+    <VoiceGroup id="mcp" title="第三方 MCP 工具" summary={summary} dirty={formChanged} defaultOpen={defaultOpen || servers.some((item) => item.config.enabled)}>
       <div id="voice-mcp-card" className="m-vc-stack">
         <p className="m-vc-muted">
           连接 MOSS 之外独立运行的外部工具服务，可随时添加或移除（与「MOSS 内置工具」不同）。服务默认停用，工具默认每次审批；密钥请填在下方凭据栏，勿写进地址或参数。
@@ -139,7 +143,7 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
             size="sm"
             variant="sec"
             icon={<Plus size={14} />}
-            disabled={busy || !status || Boolean(form) || servers.length >= maxServers}
+            disabled={busy || Boolean(form) || servers.length >= maxServers}
             onClick={() => { setNote(""); edit(null); }}
             id="voice-mcp-add"
           >
@@ -162,16 +166,17 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
               />
               <div className="m-vc-field-group">
                 <label htmlFor="voice-mcp-type" className="m-vc-field-label">连接方式</label>
-                <select
+                <PickerSelect
                   id="voice-mcp-type"
-                  className="m-vc-select"
+                  title="连接方式"
                   value={form.type}
                   disabled={busy}
-                  onChange={(e) => setForm((old) => ({ ...old, type: e.target.value, credentials: [], policies: {} }))}
-                >
-                  <option value="streamable_http">Streamable HTTP</option>
-                  <option value="stdio">本机程序（stdio）</option>
-                </select>
+                  options={[
+                    { value: "streamable_http", label: "网络服务（Streamable HTTP）" },
+                    { value: "stdio", label: "本机程序（stdio）" },
+                  ]}
+                  onSelect={(next) => setForm((old) => ({ ...old, type: next, credentials: [], policies: {} }))}
+                />
               </div>
             </div>
             {form.type === "stdio" ? (
@@ -187,7 +192,7 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
                   id="voice-mcp-args"
                   type="textarea"
                   rows={3}
-                  label="启动参数（JSON 字符串数组）"
+                  label="启动参数（用 JSON 数组列出每个参数）"
                   inputClassName="m-mono"
                   value={form.args}
                   onChange={(val) => change("args", val)}
@@ -256,8 +261,7 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
           </div>
         )}
 
-        {!status && !error && <p className="m-vc-muted">正在读取第三方服务…</p>}
-        {status && servers.length === 0 && <p className="m-vc-muted">尚未添加第三方 MCP 服务。</p>}
+        {servers.length === 0 && <p className="m-vc-muted">尚未添加第三方 MCP 服务。</p>}
 
         {servers.map((record) => {
           const config = record.config;
@@ -305,17 +309,14 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
                           </div>
                         </div>
                         <div className="m-vc-tool-ctrl">
-                          <select
-                            className="m-vc-select"
+                          <PickerSelect
+                            title={`${tool.name} 权限`}
+                            ariaLabel={`${tool.name} 权限`}
                             value={savedPolicy}
                             disabled={busy || Boolean(form)}
-                            aria-label={`${tool.name} 权限`}
-                            onChange={(e) => policy(record, tool, e.target.value)}
-                          >
-                            {Object.entries(MCP_POLICIES).map(([k, label]) => (
-                              <option value={k} key={k}>{label}</option>
-                            ))}
-                          </select>
+                            options={Object.entries(MCP_POLICIES).map(([k, label]) => ({ value: k, label }))}
+                            onSelect={(next) => policy(record, tool, next)}
+                          />
                           {!config.enabled && <div className="m-vc-muted">服务已停用</div>}
                         </div>
                       </div>

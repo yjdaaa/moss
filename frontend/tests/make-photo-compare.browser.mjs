@@ -903,7 +903,7 @@ try {
       if (shotDir) {
         await page.screenshot({ path: path.join(shotDir, `1440x900-text-${theme}.png`), animations: "disabled" });
       }
-      await page.getByRole("radiogroup", { name: "文字样式" }).getByRole("radio", { name: "填实" }).click();
+      await page.getByRole("radiogroup", { name: "文字样式" }).getByRole("radio", { name: "填满" }).click();
       await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
       await checkDesktopFit(`1440×900 ${theme} 写字-填实`);
 

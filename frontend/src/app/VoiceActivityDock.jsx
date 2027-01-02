@@ -1,8 +1,8 @@
 import { useVoiceBuiltin } from "../features/voice/VoiceRuntimeProvider.jsx";
 import { Button, Dot, IconButton, ProgressBar } from "../ui/index.js";
 import "../features/run/notices.css";
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, Mic, ShieldAlert, Sparkles } from "lucide-react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ChevronDown, Eye, Mic, ShieldAlert } from "lucide-react";
 import { createPollRunner } from "../shared/lib/pollGuard.js";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../shared/voice/voiceApi.js";
 import {
@@ -110,6 +110,7 @@ export function VoiceActivityDock({
     });
   }, []);
 
+  const dockRef = useRef(null);
   const view = voiceDockView({
     voiceEnabled,
     voiceStatus,
@@ -121,12 +122,58 @@ export function VoiceActivityDock({
     approvalWaiting,
     now: Date.now(),
   });
+
+  // 实时把可见小智浮条相对主内容区底边占据的高度写进 --m-voice-dock-safe-bottom，
+  // 让全站页面滚到底时主按钮与吸底操作条都能完整露在浮条上方、点得到（G-01）。
+  useLayoutEffect(() => {
+    if (typeof document === "undefined") return undefined;
+    const root = document.documentElement;
+    if (!view.visible) {
+      root.style.setProperty("--m-voice-dock-safe-bottom", "0px");
+      return undefined;
+    }
+    const el = dockRef.current;
+    if (!el) return undefined;
+    let rafId = 0;
+    const sync = () => {
+      rafId = 0;
+      const rect = el.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0)) {
+        root.style.setProperty("--m-voice-dock-safe-bottom", "0px");
+        return;
+      }
+      const mainRect = document.querySelector(".m-main")?.getBoundingClientRect?.();
+      const bottomEdge = mainRect && mainRect.height > 0 ? mainRect.bottom : window.innerHeight;
+      const overlap = Math.max(0, bottomEdge - rect.top);
+      const safePx = overlap > 0 ? Math.ceil(overlap + 16) : 0;
+      root.style.setProperty("--m-voice-dock-safe-bottom", `${safePx}px`);
+    };
+    const schedule = () => {
+      if (rafId) return;
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        rafId = window.requestAnimationFrame(sync);
+      } else {
+        sync();
+      }
+    };
+    sync();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+    observer?.observe(el);
+    window.addEventListener("resize", schedule);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+      window.removeEventListener("resize", schedule);
+      root.style.setProperty("--m-voice-dock-safe-bottom", "0px");
+    };
+  }, [view.visible, collapsed, view.tool?.text, view.job?.text, view.previewText, view.approvalText]);
+
   if (!view.visible) return null;
   const phase = view.voice?.phase || "none";
 
   if (collapsed) {
     return (
-      <aside className="m-activity" id="voice-dock-pill" data-phase={phase} data-attention={view.attention}>
+      <aside ref={dockRef} className="m-activity" id="voice-dock-pill" data-phase={phase} data-attention={view.attention}>
         <Button id="voice-dock-pill-open" variant="ghost" onClick={toggle} title="展开小智雕刻同步" icon={<Mic />}>
           <span id="voice-dock-pill-text">{run?.stale && view.job ? "小智 · 任务状态未知" : view.pillText}</span>
         </Button>
@@ -134,7 +181,7 @@ export function VoiceActivityDock({
     );
   }
   return (
-    <section className="m-activity" id="voice-dock" aria-label="小智雕刻同步" data-phase={phase}>
+    <section ref={dockRef} className="m-activity" id="voice-dock" aria-label="小智雕刻同步" data-phase={phase}>
       <div className="m-activity-head">
         <Mic size={18} aria-hidden="true" /><b>小智</b>
         {view.voice && <span id="voice-dock-voice">
@@ -150,7 +197,7 @@ export function VoiceActivityDock({
         </Button>
       )}
       {view.previewText && (
-        <Button icon={<Sparkles />} id="voice-dock-preview" onClick={() => typeof onOpenPreview === "function" && onOpenPreview()}>
+        <Button icon={<Eye />} id="voice-dock-preview" onClick={() => typeof onOpenPreview === "function" && onOpenPreview()}>
           {view.previewText} · 查看
         </Button>
       )}

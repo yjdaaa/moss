@@ -6,7 +6,7 @@ import { isAudioCppTtsModel, isSpeechTtsModel } from "./localModels.js";
 import { formatVoiceSeconds } from "./diagnostics.js";
 
 /** 全链路试跑“首音频”估算的鼠标悬停提示。 */
-export const CHAIN_FIRST_AUDIO_HINT = "识别 + 想出第一句 + 合成第一段 的大概用时";
+export const CHAIN_FIRST_AUDIO_HINT = "识别 + 想出第一句 + 合成第一段的大概用时";
 // 云端环节只报告模型配置就绪性，实际推理留给整链试跑。
 export function pipelineTestPlan(status) {
   const helperFound = status?.local?.helper_found !== false;

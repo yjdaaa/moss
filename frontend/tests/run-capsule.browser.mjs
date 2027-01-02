@@ -467,7 +467,7 @@ try {
       viewport: { width: 1440, height: 900 },
       theme: "light",
       jobs: [],
-      airOff: [{ job_id: "job-air", target: "192.0.2.10:23", manual_air_off_hint: "请检查并关闭吹气泵" }],
+      airOff: [{ confirm_token: "air", job_id: "job-air", target: "192.0.2.10:23", manual_air_off_hint: "请检查并关闭吹气泵" }],
       handler(reqPath, body, state) {
         if (reqPath === "/api/jobs/acknowledge-stop") {
           state.airOff = [];
@@ -486,16 +486,17 @@ try {
     try {
       await page.emulateMedia({ reducedMotion: "no-preference" });
       await open("/");
-      await page.locator("#job-air-off-ack-0").waitFor({ state: "visible" });
-      await page.waitForFunction(() => !document.getElementById("job-progress-dock")?.classList.contains("is-capsule-morphing"));
-      await assertEstopAndBounds(page, "电脑必须关气泵");
-      assert.equal(await page.locator("#job-progress-minimize").count(), 0, "必须关气泵时不得显示收起按钮");
+      const emergencyBar = page.locator("#emergency-alert-bar");
+      await emergencyBar.waitFor({ state: "visible" });
+      assert.equal(await page.locator("#job-progress-dock").count(), 0, "气泵提醒改由顶部红条显示，任务面板不再自动弹开盖住导航");
+      assert.equal(await emergencyBar.locator('[aria-label="关闭"], [data-testid="alert-close"]').count(), 0, "必须关气泵时红条不得显示关闭按钮");
       await page.keyboard.press("Escape");
       await page.mouse.click(40, 400);
-      assert.equal(await page.locator("#job-progress-dock").count(), 1, "必须关气泵时 Esc 与遮罩点击都不可收起");
+      assert.equal(await emergencyBar.isVisible(), true, "必须关气泵时 Esc 与点击空白处都不可关闭顶部红条");
       await saveShot(page, "desk-airoff-light.png");
-      await page.locator("#job-air-off-ack-0").click();
-      await page.locator("#job-air-off-ack-0").waitFor({ state: "detached" });
+      await page.getByTestId("emergency-primary-action").click();
+      await page.getByTestId("app-dialog").locator('[data-dialog-action="confirm"]').click();
+      await emergencyBar.waitFor({ state: "detached" });
 
       // 空跑：显示“空跑，不出光”，不压顶栏空跑胶囊与急停
       st.jobs = [JOB_A];

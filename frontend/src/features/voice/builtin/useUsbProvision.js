@@ -274,7 +274,6 @@ export function useUsbProvision({ serviceStatus, onSetStatus }) {
       otaTouchedRef.current = true;
       setInspectData(res);
       setDraft(createDraftFromInspect(res, serviceStatusRef.current));
-      setNoticeText("已读取小智板子当前配置（原 Wi-Fi 密码不回显）。");
       if (isRecognizedXiaozhiInspect(res)) {
         setStep(1);
       }
@@ -635,7 +634,7 @@ export function useUsbProvision({ serviceStatus, onSetStatus }) {
   };
 
   return {
-    step, setStep, advancedOpen, setAdvancedOpen, ports, laserBusy, selectedPort, selectPort,
+    step, setStep: (next) => { setNoticeText(""); setStep(next); }, advancedOpen, setAdvancedOpen, ports, laserBusy, selectedPort, selectPort,
     busy, busyElapsedSec, errText, noticeText, inspectData, draft, pendingWrite, setPendingWrite,
     startingService, lastWifi, wifiBusy, wifiNotice, wifiScan, setWifiScan, ssidInputRef,
     lastWifiActionRef, cardRef, portSelectRef, otaTouchedRef, resetBoardDraft, loadPorts,

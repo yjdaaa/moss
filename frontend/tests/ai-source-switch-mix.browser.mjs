@@ -19,6 +19,7 @@ const rebindDuringSave = async (page, state, section, slot, providerId, modelId)
   const hold = holdSave(state);
   const saves = state.localSaves.length;
   await waitShownScope(page, slot);
+  await openGroup(page, `builtin-model-${section}`);
   await page.locator(`#voice-builtin-mix-select-${section}`).selectOption("cloud");
   await hold.wait(page);
   state.registry.slots[slot] = bind(state.registry, providerId, modelId);
@@ -32,6 +33,7 @@ await scenario("混搭栏识别：点击和保存之间改了绑定就不写", (
   state.registry.slots.voice_asr = bind(state.registry, "p_deepgram", "nova-3");
   state.local.asr = true;
 }, async ({ page, state }) => {
+  await openGroup(page, `builtin-model-asr`);
   await page.locator("#voice-builtin-mix-select-asr").waitFor();
   const saves = await rebindDuringSave(page, state, "asr", "voice_asr", "p_assembly", "universal-streaming-multilingual");
   assert.equal(state.local.asr, true, "点击和保存之间绑定被改过，不能把识别切到云端");
@@ -43,6 +45,7 @@ await scenario("混搭栏合成：点击和保存之间改了绑定就不写", (
   state.local.tts = true;
   state.local.tts_model = "kokoro";
 }, async ({ page, state }) => {
+  await openGroup(page, `builtin-model-tts`);
   await page.locator("#voice-builtin-mix-select-tts").waitFor();
   const saves = await rebindDuringSave(page, state, "tts", "voice_tts", "p_deepgram", "aura-2-thalia-en");
   assert.equal(state.local.tts, true, "点击和保存之间绑定被改过，不能把合成切到云端");
@@ -53,6 +56,7 @@ await scenario("混搭栏合成：点击和保存之间改了绑定就不写", (
 await scenario("混搭栏决策：点击和保存之间改了绑定就不写", (state) => {
   state.registry.slots.voice_jev = bind(state.registry, "p_custom", "jev-latest");
 }, async ({ page, state }) => {
+  await openGroup(page, `builtin-model-jev`);
   await page.locator("#voice-builtin-mix-select-jev").waitFor();
   const saves = await rebindDuringSave(page, state, "jev", "voice_jev", "p_deepgram", "jev-latest");
   assert.equal(Boolean(state.local.jev_filter_enabled), false, "点击和保存之间绑定被改过，不能把决策切到云端");
@@ -65,6 +69,7 @@ await scenario("混搭栏识别：绑定没变时切云端带上核对", (state)
   state.local.asr = true;
 }, async ({ page, state }) => {
   await waitShownScope(page, "voice_asr");
+  await openGroup(page, `builtin-model-asr`);
   await page.locator("#voice-builtin-mix-select-asr").selectOption("cloud");
   await mixStatus(page).filter({ hasText: "已切换为云端模型" }).waitFor();
   assert.deepEqual(
@@ -80,6 +85,7 @@ await scenario("混搭栏合成：绑定没变时切云端带上核对", (state)
   state.local.tts_model = "kokoro";
 }, async ({ page, state }) => {
   await waitShownScope(page, "voice_tts");
+  await openGroup(page, `builtin-model-tts`);
   await page.locator("#voice-builtin-mix-select-tts").selectOption("cloud");
   await mixStatus(page).filter({ hasText: "已切换为云端模型" }).waitFor();
   assert.deepEqual(
@@ -94,6 +100,7 @@ await scenario("混搭栏决策：绑定没变时切云端带上核对", (state)
   state.registry.slots.voice_jev = bind(state.registry, "p_custom", "jev-latest");
 }, async ({ page, state }) => {
   await waitShownScope(page, "voice_jev");
+  await openGroup(page, `builtin-model-jev`);
   await page.locator("#voice-builtin-mix-select-jev").selectOption("cloud");
   await mixStatus(page).filter({ hasText: "已切换为云端模型" }).waitFor();
   assert.deepEqual(state.localSaves.at(-1), {
@@ -209,6 +216,7 @@ const waitForOutcome = async (locator, beforeNote) => {
 const expectCloudSwitch = async (page, state, section, want) => {
   const beforeAttempts = state.localSaveAttempts.length;
   const beforeNote = await readNote(mixStatus(page));
+  await openGroup(page, `builtin-model-${section}`);
   await page.locator(`#voice-builtin-mix-select-${section}`).selectOption("cloud");
   const note = await waitForOutcome(mixStatus(page), beforeNote);
   const sentNow = state.localSaveAttempts.length > beforeAttempts ? state.localSaveAttempts.at(-1) : null;
@@ -241,6 +249,7 @@ const conflictThenReselect = async (page, state, section, next) => {
   const hold = holdSave(state);
   const saves = state.localSaves.length;
   try {
+    await openGroup(page, `builtin-model-${section}`);
     await page.locator(`#voice-builtin-mix-select-${section}`).selectOption("cloud");
     await hold.wait(page);
     state.registry.slots[slot] = bind(state.registry, next.providerId, next.modelId);
@@ -248,7 +257,9 @@ const conflictThenReselect = async (page, state, section, next) => {
     hold.release();
     await mixStatus(page).filter({ hasText: "没有切换" }).waitFor();
     assert.equal(state.localSaves.length, saves, `${section} 第一次被拦下不能写入`);
-    await page.locator(`#voice-builtin-mix-select-${section} option[value="cloud"]`, { hasText: next.name }).waitFor({ state: "attached" });
+    await page.locator(`#voice-builtin-mix-select-${section}`).click();
+    await page.locator('[data-modal-layer="picker"] [role="option"][data-option-value="cloud"]', { hasText: next.name }).waitFor();
+    await page.keyboard.press("Escape");
     await expectCloudSwitch(page, state, section, cloudTarget(state, section, next.providerId, next.modelId));
   } finally {
     hold.release();
@@ -256,6 +267,7 @@ const conflictThenReselect = async (page, state, section, next) => {
 };
 
 await scenario("轮询更新到新绑定后，混搭栏仍能切云端", readyLocal, async ({ page, state }) => {
+  await openGroup(page, `builtin-model-asr`);
   await page.locator("#voice-builtin-mix-select-asr").waitFor();
   await waitShownScope(page, "voice_asr");
   await waitShownScope(page, "voice_tts");
@@ -264,8 +276,13 @@ await scenario("轮询更新到新绑定后，混搭栏仍能切云端", readyLo
   state.registry.slots.voice_tts = bind(state.registry, "p_deepgram", "aura-2-thalia-en");
   state.registry.slots.voice_jev = bind(state.registry, "p_assembly", "jev-latest");
   state.registry.registry_revision += 1;
-  await page.locator('#voice-builtin-mix-select-asr option[value="cloud"]', { hasText: "AssemblyAI" }).waitFor({ state: "attached", timeout: 8000 });
-  await page.locator('#voice-builtin-mix-select-tts option[value="cloud"]', { hasText: "Deepgram" }).waitFor({ state: "attached", timeout: 8000 });
+  await page.locator("#voice-builtin-mix-select-asr").click();
+  await page.locator('[data-modal-layer="picker"] [role="option"][data-option-value="cloud"]', { hasText: "AssemblyAI" }).waitFor({ timeout: 8000 });
+  await page.keyboard.press("Escape");
+  await openGroup(page, "builtin-model-tts");
+  await page.locator("#voice-builtin-mix-select-tts").click();
+  await page.locator('[data-modal-layer="picker"] [role="option"][data-option-value="cloud"]', { hasText: "Deepgram" }).waitFor({ timeout: 8000 });
+  await page.keyboard.press("Escape");
   const snap = await page.evaluate(async () => {
     const { getAiRegistryState } = await import("/src/shared/ai/aiRegistryStore.js");
     return getAiRegistryState().snapshot?.slots?.voice_asr?.provider_id ?? null;
@@ -293,6 +310,7 @@ await scenario("首次读账本失败后，混搭栏仍能切云端", (state) =>
   state.refreshFails = true;
   readyLocal(state);
 }, async ({ page, state }) => {
+  await openGroup(page, `builtin-model-asr`);
   await page.locator("#voice-builtin-mix-select-asr").waitFor();
   const snap = await page.evaluate(async () => {
     const { getAiRegistryState } = await import("/src/shared/ai/aiRegistryStore.js");

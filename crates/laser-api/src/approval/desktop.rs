@@ -111,6 +111,7 @@ pub(crate) fn safe_action_digest_facts(object: &Map<String, Value>) -> Map<Strin
         "power",
         "job_id",
         "override_job_id",
+        "unlock_token",
     ] {
         if let Some(value) = object.get(key).filter(|value| !value.is_null()) {
             facts.insert(key.into(), value.clone());

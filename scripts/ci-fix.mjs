@@ -76,7 +76,7 @@ function runBrowser(files, { count, seconds }) {
   while (count === null ? round < 2 || Date.now() < deadline : round < count) {
     round += 1;
     console.log(`\n==> 浏览器测试第 ${round} 轮`);
-    const { status } = spawnSync(process.execPath, ["scripts/test-frontend-browser.mjs", ...files], { cwd: REPO_ROOT, stdio: "inherit" });
+    const { status } = spawnSync(process.execPath, ["scripts/test-frontend-browser.mjs", "--no-retry", ...files], { cwd: REPO_ROOT, stdio: "inherit" });
     if (status !== 0) return false;
   }
   console.log(`浏览器测试连续 ${round} 轮通过`);

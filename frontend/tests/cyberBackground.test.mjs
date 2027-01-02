@@ -29,14 +29,14 @@ test("small controls and scrolling cards do not stack backdrop-filter layers and
   };
   const controls = fs.readFileSync(path.join(SRC_DIR, "ui/controls.css"), "utf8");
   const twin = fs.readFileSync(path.join(SRC_DIR, "features/twin/TwinSheet.css"), "utf8");
-  const tools = fs.readFileSync(path.join(SRC_DIR, "ui/pages/tools.css"), "utf8");
+  const overlays = fs.readFileSync(path.join(SRC_DIR, "ui/overlays.css"), "utf8");
   for (const [css, selector] of [
     [controls, ".m-btn"],
     [controls, ".m-iconbtn"],
     [twin, ".m-twin-card"],
     [twin, ".m-twin-readout"],
     [twin, ".m-twin-hud-collapse-btn"],
-    [tools, ".m-ui.m-select-menu"],
+    [overlays, ".m-picker-btn"],
   ]) {
     assert.doesNotMatch(ruleBody(css, selector), /backdrop-filter\s*:/, `${selector} 不单独做毛玻璃`);
   }

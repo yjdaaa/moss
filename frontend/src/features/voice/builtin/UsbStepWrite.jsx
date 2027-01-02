@@ -1,6 +1,6 @@
 import React from "react";
 import { AlertTriangle, CheckCircle2, Play, RefreshCw } from "lucide-react";
-import { Button, CardBlock, Check, Chip, Disclosure, Field, Group, LinkButton, Row, Spinner, Warn } from "../../../ui/index.js";
+import { Button, CardBlock, Check, Chip, Disclosure, Field, Group, LinkButton, PickerSelect, Row, Spinner, Warn } from "../../../ui/index.js";
 import {
   MAX_TX_POWER_OPTIONS,
   isRevokedInMoss,
@@ -49,7 +49,7 @@ export function UsbStepWrite({ usb, serviceStatus }) {
 
   return (
     <>
-      <Group label="第 3 步 · 填密码并写入小智">
+      <Group>
         <Row
           title={draft.newSsid.trim() ? `Wi-Fi：${draft.newSsid}` : "不新增 Wi-Fi"}
           subtitle={draft.newSsid.trim() ? "密码只写进小智，不会落盘保存" : "仅更新已保存 Wi-Fi 顺序或本机语音地址"}
@@ -143,17 +143,14 @@ export function UsbStepWrite({ usb, serviceStatus }) {
 
             <div className="m-usb-block">
               <label htmlFor="xiaozhi-max-tx-power" className="m-usb-field-label">最大发射功率</label>
-              <select
+              <PickerSelect
                 id="xiaozhi-max-tx-power"
-                className="m-usb-select"
-                value={draft.maxTxPower}
+                title="最大发射功率"
+                value={String(draft.maxTxPower)}
                 disabled={Boolean(busy)}
-                onChange={(e) => updateDraft((prev) => ({ ...prev, maxTxPower: Number(e.target.value) }))}
-              >
-                {MAX_TX_POWER_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-              </select>
+                options={MAX_TX_POWER_OPTIONS.map((opt) => ({ value: String(opt.value), label: opt.label }))}
+                onSelect={(next) => updateDraft((prev) => ({ ...prev, maxTxPower: Number(next) }))}
+              />
             </div>
 
             <Check
@@ -248,7 +245,7 @@ export function UsbStepWrite({ usb, serviceStatus }) {
               disabled={Boolean(busy) || !inspectData || !recognizedXiaozhi || usb.laserBusy}
               onClick={requestWrite}
             >
-              {busy === "write" ? "正在写入板子 Flash…" : "连接 / 写入板子"}
+              {busy === "write" ? "正在写入板子 Flash…" : "写入板子"}
             </Button>
           </div>
         </>
@@ -261,7 +258,7 @@ export function UsbStepWrite({ usb, serviceStatus }) {
 export function UsbStepDone({ usb }) {
   const { noticeText, checkinView, startingService, startBuiltinService, retryCheckin, resetBoardDraft, setStep } = usb;
   return (
-    <Group label="第 4 步 · 等待小智重启报到">
+    <Group>
       <CardBlock className="m-usb-block">
         {noticeText && (
           <Warn tone="info" role="status" title="配置已写入">

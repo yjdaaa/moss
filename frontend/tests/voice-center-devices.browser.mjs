@@ -1,7 +1,7 @@
 // 内置模式下的权限、诊断、设备和窄屏布局。独立运行，不依赖模型配置分组先跑。
 import assert from "node:assert/strict";
 import path from "node:path";
-import { openTestEnv } from "./_harness.mjs";
+import { openTestEnv, readPickerMenu } from "./_harness.mjs";
 import { bindLocalLlm, openVoiceCenter } from "./_voice-center-fixture.mjs";
 
 const env = await openTestEnv();
@@ -10,7 +10,7 @@ try {
   const {
     context, page, calls, errors, exportedFiles, chatLogExportRequests, flushUi, waitUntil,
     state, handlers, last, confirmDialog, openVoice, openAdvanced, openGroup, surface,
-    row, onPage, home, visit, back, cancel, openFold, shot,
+    row, onPage, home, visit, back, cancel, shot,
   } = await openVoiceCenter(env, true);
   handlers.voice_set_mode({ mode: "builtin" });
   bindLocalLlm(state);
@@ -136,7 +136,12 @@ try {
   await page.locator("#voice-agent-save").click();
   await agentGroup.locator("[role=status]").filter({ hasText: "已保存Agent 设置" }).waitFor();
   assert.equal(last("voice_agent_save").args.input.enabled, false, "可以再关掉");
-  await visit("tools/strict", "刻东西、查材料、看图", "严格模式");
+  await visit("tools", "刻东西、查材料、看图");
+  assert.equal(await surface.locator("#voice-strict-state").count(), 1);
+  await page.goto(new URL("/device/voice/tools/strict", local).href);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await onPage("tools/strict");
+  await surface.locator("#voice-strict-state").waitFor();
   const strictToggle = surface.getByRole("switch", { name: "严格模式" });
   assert.equal(await strictToggle.isChecked(), true);
   await strictToggle.click();
@@ -147,7 +152,7 @@ try {
     await strictToggle.click();
     await confirmDialog(verb);
     await page.getByTestId("app-dialog").getByRole("button", { name: "确定", exact: true }).click();
-    await surface.locator('[aria-checked="' + (verb === "开启") + '"]').waitFor();
+    await surface.locator('#voice-strict-state[aria-checked="' + (verb === "开启") + '"]').waitFor();
   }
   assert.deepEqual(strictCalls().slice(strictBefore).map(c => c.args.enabled), [true, false, true]);
   await visit("music", "音乐、资料、联网、家居", "本机音乐");
@@ -165,7 +170,7 @@ try {
   assert.equal(await surface.locator("#context-memory-switch").isChecked(), false);
   await row("记住了什么").click();
   await onPage("priv/memory");
-  await surface.getByRole("heading", { name: "对话记忆" }).waitFor();
+  await surface.locator('[aria-label="对话记忆"]').waitFor();
   await back();
   await onPage("priv");
   assert.equal(await surface.locator("[aria-label=对话记忆]").count(), 0);
@@ -564,7 +569,9 @@ try {
     ["激光雕刻", "MOSS 软件", "小智", "小智", "小智"],
   );
   assert.match(await page.locator("#voice-events-source-laser").innerText(), /激光雕刻 1 · 问题 1/);
+  const beforeFilters = await page.evaluate(() => history.length);
   await page.locator("#voice-events-source-laser").click();
+  assert.equal(new URL(page.url()).searchParams.get("source"), "laser");
   assert.equal(await eventsCard.locator(".m-voice-event").count(), 1, "只看激光雕刻");
   assert.match(await eventsCard.locator(".m-voice-event").innerText(), /激光雕刻[\s\S]*加工失败：wf-9，停在第 88\/400 行[\s\S]*怎么办：图形超出了机器行程/);
   await page.locator("#voice-events-source-moss").click();
@@ -578,6 +585,8 @@ try {
   await errorEvent.getByText("服务方原话：Incorrect API key provided").waitFor();
   assert.match(await eventsCard.locator('.m-voice-event[data-level="warn"][data-source="xiaozhi"]').innerText(), /怎么办：检查设备供电和 Wi-Fi/, "没有自带建议时用分类的大白话建议");
   await page.locator("#voice-events-only-problems").click();
+  assert.equal(new URL(page.url()).searchParams.get("problems"), "1");
+  assert.equal(await page.evaluate(() => history.length), beforeFilters);
   assert.equal(await eventsCard.locator(".m-voice-event").count(), 4, "只看错误和警告（三类来源都算）");
   await page.locator("#voice-events-only-problems").click();
   await page.locator("#voice-diagnostics-export").click();
@@ -587,8 +596,24 @@ try {
   assert.match(await page.locator("#voice-turn-timings").innerText(), /第 2 轮 · 没识别出文字，已忽略 · fake-asr · 设备 aa:bb:cc:11:22:33/);
   assert.equal(await page.locator("#voice-live-debug").getByText(/0ms|100% 生效/).count(), 0, "不再出现未测量的 0ms / 100% 说法");
   // 8b. n51 / n81：记录与诊断 -> 持久化对话记录与排障（默认开启、重启保留，支持关键词筛选、划词追加纠偏与确认清空）
-  await surface.locator("#voice-live-debug").waitFor(); await openFold("voice-chat-log-manage");
+  const historySettings = async () => {
+    await page.locator("#voice-chat-log-manage").click();
+    await onPage("priv");
+    await page.locator("#voice-history-settings").waitFor();
+  };
+  const historyList = async () => {
+    await row("查看对话记录").click();
+    await onPage("chat");
+    await page.locator("#voice-live-debug").waitFor();
+    assert.equal(await page.locator("#voice-debug-trace-switch").count(), 0);
+  };
+  const openExports = async () => {
+    await page.getByText("导出和清空", { exact: true }).click();
+    await page.locator("#voice-chat-log-export-json").waitFor();
+  };
+  await surface.locator("#voice-live-debug").waitFor(); await historySettings();
   assert.equal(await page.locator("#voice-debug-trace-switch").isChecked(), true, "语音对话记录默认开启");
+  await historyList();
   await page.locator("#voice-live-debug").getByText("帮我切椴木书签").waitFor();
   await page.locator("#voice-live-debug").getByText("屏幕已播：").waitFor();
   await page.locator("#voice-chat-log-search").fill("不存在的关键词");
@@ -622,7 +647,7 @@ try {
   assert.equal(state.builtin.regression.total_cases, 1, "选择保留在回归集时计数不变");
   // n152 / n153：不选类型只写原话也能保存——“小智不出声”自动归到「没出声 / 没回应」并要求应答
   const editor = page.locator("#voice-live-debug [data-issue-editor]");
-  const shouldReplySel = page.locator('#voice-live-debug [data-issue-editor] select[aria-label="这句是否应该回答"]');
+  const shouldReplySel = page.locator('#voice-live-debug [data-issue-editor] button[aria-label="这句是否应该回答"]');
   const latencyInput = page.locator('#voice-live-debug [data-issue-editor] input[aria-label="时延上限毫秒"]');
   await page.locator('#voice-live-debug button[data-action="mark-issue"]').first().click();
   await editor.locator('input[aria-label="期望说明"]').fill("小智不出声");
@@ -675,18 +700,29 @@ try {
   await openVoice();
   await page.locator("#voice-mode-card").waitFor();
   await visit("chat", "记忆和隐私", "查看对话记录");
-  await surface.locator("#voice-live-debug").waitFor(); await openFold("voice-chat-log-manage");
+  await surface.locator("#voice-live-debug").waitFor(); await historySettings();
   // 8b-3. n213：对话记录永久保存、保留时长、统计行、单条删除可撤销、缩短保留前确认并可先导出、导出 JSON / Markdown、清空二次确认
   const chatLogOldRow = (id, at_ms, text) => ({ id, at_ms, date: "2026-11-10", has_audio: false, device_id: "aa:bb:cc:11:22:33", session_id: `s-old-${id}`, turn: 1, at: Math.floor(at_ms / 1000), raw_asr: text, corrected_asr: text, tools: [], reply: "旧回复。", spoken: "旧回复。", outcome: "done" });
   state.builtin.debug_traces.push(chatLogOldRow(11, 1_789_000_000_000, "很久以前的一句"), chatLogOldRow(12, 1_788_000_000_000, "更早的一句"));
-  await page.locator("#voice-debug-trace-switch:enabled:checked").waitFor({ state: "attached" });
-  await page.locator("#voice-debug-trace-switch").uncheck();
-  await page.locator("#voice-debug-trace-switch").check();
-  await page.locator("#voice-live-debug").getByText("很久以前的一句").waitFor();
+  // Switch 是 role=switch 按钮，CSS :checked 匹配不到；关、开都要等保存落定后再动下一次。
+  const traceSwitch = page.locator("#voice-debug-trace-switch");
+  await page.locator('#voice-debug-trace-switch:enabled[aria-checked="true"]').waitFor({ state: "attached" });
+  const callsBefore = calls.length;
+  const traceSaves = () => calls.slice(callsBefore).filter((c) => c.command === "voice_local_save");
+  await traceSwitch.uncheck();
+  await waitUntil(() => traceSaves().some((c) => c.args?.settings?.chat_log_enabled === false));
+  await page.locator('#voice-debug-trace-switch:enabled[aria-checked="false"]').waitFor({ state: "attached" });
+  await traceSwitch.check();
+  await waitUntil(() => traceSaves().some((c) => c.args?.settings?.chat_log_enabled === true));
+  await page.locator('#voice-debug-trace-switch:enabled[aria-checked="true"]').waitFor({ state: "attached" });
   await page.clock.fastForward(30_100);
   await page.locator("#voice-chat-log-stats").getByText(/共 3 条 · 占 .+ · 最早 20\d\d-\d\d-\d\d/).waitFor();
   assert.equal(await page.locator("#voice-chat-log-retention").inputValue(), "0", "保留时长默认永久");
-  assert.deepEqual(await page.locator("#voice-chat-log-retention option").allInnerTexts(), ["永久", "1 年", "90 天", "30 天"]);
+  assert.ok(await page.locator('#voice-history-settings').evaluate((el) => parseFloat(getComputedStyle(el).marginTop) > 0), "分组标题与上一组留有间距");
+  assert.match(await page.locator("#voice-chat-log-stats").innerText(), /最早 20\d\d-\d\d-\d\d。其中文字约 .+，过程记录与录音 .+（2 天）。$/);
+  assert.deepEqual((await readPickerMenu(page.locator("#voice-chat-log-retention"))).map((item) => item.label), ["永久", "1 年", "90 天", "30 天"]);
+  await historyList();
+  await page.locator("#voice-live-debug").getByText("很久以前的一句").waitFor();
   assert.equal(await page.locator("#voice-live-debug").getByText(/本机最多保留最近 500 条/).count(), 0, "不再有 500 条上限的说法");
   assert.ok(calls.some((c) => c.command === "voice_asr_corpus_manage" && c.args?.input?.action === "chat_log_list"), "列表由后端分页读取");
   // 单条删除：先隐藏并显示“已删除 · 撤销”，5 秒后才调用删除接口；撤销的不调用
@@ -707,6 +743,7 @@ try {
   assert.equal(state.builtin.debug_traces.length, 2);
   // 缩短保留时长：先写明条数与大小，可先导出；取消不保存
   state.mockWouldDelete = { 30: { retention_days: 30, count: 1, approx_bytes: 2048, trace_days: 1, trace_bytes: 2 * 1024 * 1024 } };
+  await historySettings();
   const retention = page.locator("#voice-chat-log-retention");
   await retention.selectOption("30");
   const appDialog = page.getByTestId("app-dialog");
@@ -726,13 +763,13 @@ try {
   // 确认删除：带确认标记保存，旧记录立即消失
   await retention.selectOption("30");
   await appDialog.getByRole("button", { name: "删除 1 条并保存" }).click();
-  await page.locator("#voice-live-debug").getByText(/已改为只保留最近 30 天，旧记录已删除/).waitFor();
+  await page.locator("#voice-history-settings").getByText(/已改为只保留最近 30 天，旧记录已删除/).waitFor();
   assert.deepEqual(last("voice_local_save").args.settings, { chat_log_retention_days: 30, chat_log_retention_confirmed: true });
-  assert.equal(await page.locator("#voice-live-debug").getByText("更早的一句").count(), 0);
+  assert.equal(state.builtin.debug_traces.some((item) => item.id === 12), false);
   assert.equal(await retention.inputValue(), "30");
   // 放宽（改回永久）不删东西，不弹确认
   await retention.selectOption("0");
-  await page.locator("#voice-live-debug").getByText(/已改为永久保存/).waitFor();
+  await page.locator("#voice-history-settings").getByText(/已改为永久保存/).waitFor();
   assert.deepEqual(last("voice_local_save").args.settings, { chat_log_retention_days: 0, chat_log_retention_confirmed: false });
   // 只有录音与过程记录要删（没有对话文字）：导出里没有它们，不给“先导出”，文案也不暗示导出能留底
   state.mockWouldDelete = { 90: { retention_days: 90, count: 0, approx_bytes: 0, trace_days: 2, trace_bytes: 4 * 1024 * 1024 } };
@@ -752,14 +789,18 @@ try {
   state.mockWouldDelete = {};
   // 导出 Markdown 与按搜索导出 JSON
   chatLogExportRequests.length = 0;
+  await openExports();
   await page.locator("#voice-chat-log-export-md").click();
-  await page.locator("#voice-live-debug").getByText(/已导出 1 条对话记录，文件名 moss-chat-log-20261205-090000\.md/).waitFor();
+  await page.locator("#voice-history-settings").getByText(/已导出 1 条对话记录，文件名 moss-chat-log-20261205-090000\.md/).waitFor();
   assert.deepEqual(chatLogExportRequests[0], { format: "markdown", query: "", device_ids: [] });
+  await historyList();
   await page.locator("#voice-chat-log-search").fill("椴木");
   await page.clock.fastForward(260);
   await page.locator("#voice-live-debug").getByText(/找到 1 条/).waitFor();
+  await historySettings();
+  await openExports();
   await page.locator("#voice-chat-log-export-json").click();
-  await page.locator("#voice-live-debug").getByText(/已导出 1 条对话记录（当前搜索结果），文件名 moss-chat-log-20261205-090000\.json/).waitFor();
+  await page.locator("#voice-history-settings").getByText(/已导出 1 条对话记录（当前搜索结果），文件名 moss-chat-log-20261205-090000\.json/).waitFor();
   assert.equal(chatLogExportRequests[1].format, "json");
   assert.equal(chatLogExportRequests[1].query, "椴木", "导出的是当前搜索结果");
   assert.equal(exportedFiles.length, 0);
@@ -768,12 +809,15 @@ try {
   await page.locator("#voice-chat-log-export-json").click();
   await page.waitForFunction(() => !document.querySelector("#voice-chat-log-export-json")?.disabled);
   assert.equal(chatLogExportRequests.length, 3);
-  assert.equal(await page.locator("#voice-live-debug").getByText(/已导出 1 条对话记录（当前搜索结果），文件名/).count(), 0, "取消后不再显示已导出");
+  assert.equal(await page.locator("#voice-history-settings").getByText(/已导出 1 条对话记录（当前搜索结果），文件名/).count(), 0, "取消后不再显示已导出");
   state.mockExportCancel = false;
+  await historyList();
   await page.locator("#voice-chat-log-search").fill("");
   await page.clock.fastForward(260);
   await page.locator("#voice-live-debug [data-chat-trace-card]").first().waitFor();
   // 清空：二次确认写明条数与“不删过程记录与录音”，默认焦点在取消
+  await historySettings();
+  await openExports();
   await page.locator("#voice-debug-trace-clear").click();
   await appDialog.getByText(/将删除本机全部 1 条对话记录，不能恢复/).waitFor();
   await appDialog.getByText(/不会删除过程记录与录音/).waitFor();
@@ -784,17 +828,17 @@ try {
   // 低磁盘提示与单独清空过程记录与录音
   state.builtin.process_trace_low_disk = true;
   state.mockTraceBytes = 3 * 1024 * 1024;
-  await page.locator("#voice-process-trace-switch").uncheck();
-  await page.locator("#voice-process-trace-switch").check();
+  await page.locator("#voice-process-trace-switch").click();
+  await page.locator("#voice-process-trace-switch").click();
   await page.locator("#voice-trace-low-disk").getByText("磁盘剩余不足 5 GB，已暂停保存录音").waitFor();
   await page.locator("#voice-trace-clear").click();
   await appDialog.getByText(/将删除 2 天的过程记录与录音（约 3\.0 MB）.*对话文字记录不受影响/s).waitFor();
   await appDialog.getByRole("button", { name: "清空过程记录与录音" }).click();
-  await page.locator("#voice-live-debug").getByText(/已清空过程记录与录音/).waitFor();
+  await page.locator("#voice-history-settings").getByText(/已清空过程记录与录音/).waitFor();
   assert.ok(calls.some((c) => c.args?.input?.action === "chat_log_clear_process_trace"));
   assert.equal(await page.locator("#voice-trace-clear").count(), 0, "清空后按钮消失");
   state.builtin.process_trace_low_disk = false;
-  await page.locator("#voice-debug-trace-switch").uncheck();
+  await page.locator("#voice-debug-trace-switch").click();
   assert.equal(state.builtin.debug_enabled, false, "关闭开关暂停记录新对话");
   assert.equal(state.builtin.debug_traces.length, 1, "关闭开关不误删已落盘历史记录");
   // n158 / n173：本应出声（audio_expected === true）但 0 帧播出（spoken 为空）时标出「实际播报：未播出声音」；
@@ -841,7 +885,8 @@ try {
       outcome: "done",
     },
   ];
-  await page.locator("#voice-debug-trace-switch").check();
+  await page.locator("#voice-debug-trace-switch").click();
+  await historyList();
   await page.locator("#voice-live-debug").getByText("合成失败未出声").waitFor();
   await page.locator("#voice-live-debug [data-unspoken-warning]").getByText("未播出声音").waitFor();
   assert.equal(await page.locator("#voice-live-debug [data-unspoken-warning]").count(), 1, "仅本应出声轮次标出未播出声音，静音待机与旧记录不误标");
@@ -872,8 +917,9 @@ try {
     outcome: "done",
     audio_expected: true,
   }));
-  await page.locator("#voice-debug-trace-switch").uncheck();
-  await page.locator("#voice-debug-trace-switch").check();
+  await historySettings();
+  await page.locator("#voice-debug-trace-switch").click();
+  await page.locator("#voice-debug-trace-switch").click();
   await visit("events", "最近发生了什么");
   await page.locator("#voice-events-show-more").waitFor();
   assert.equal(await eventsCard.locator(".m-voice-event").count(), 30, "事件超过 30 条时首屏先渲染 30 条");
@@ -898,8 +944,8 @@ try {
   await page.waitForFunction((n) => document.querySelectorAll("#voice-live-debug [data-chat-trace-card]").length === n, 95, { timeout: 5000 });
   state.builtin.events = savedEvents;
   state.builtin.debug_traces = savedTraces;
-  await openFold("voice-chat-log-manage"); await page.locator("#voice-debug-trace-switch").uncheck();
-  await page.locator("#voice-debug-trace-switch").check();
+  await historySettings(); await page.locator("#voice-debug-trace-switch").click();
+  await page.locator("#voice-debug-trace-switch").click();
 
   await visit("help", "没反应");
   assert.ok(await page.locator("#voice-builtin-card").isVisible());
@@ -910,7 +956,9 @@ try {
   const mqttSwitch = page.locator("#voice-builtin-mqtt-enabled");
   await mqttSwitch.waitFor();
   assert.equal(await mqttSwitch.isChecked(), false, "常连模式默认关");
+  assert.equal(await page.locator("#voice-builtin-mqtt-port").count(), 0);
   await mqttSwitch.click();
+  assert.ok(await page.locator("#voice-builtin-udp-port").isVisible());
   await page.locator("#voice-settings-save-builtinMqtt").click();
   await mqttGroup.getByText(/小智要再重启一次/).waitFor();
   assert.deepEqual(last("voice_save_settings").args.settings, { builtin_mqtt_enabled: true, builtin_mqtt_port: 1883, builtin_udp_port: 8888 });
@@ -1148,7 +1196,7 @@ try {
   const botCard = surface;
   await botCard.locator("[data-pose] img").first().waitFor();
   assert.equal(await botCard.locator("img").count(), 12, "展示 12 个全屏场景的缩小动图");
-  await botCard.getByText("太空舱雕刻表盘").waitFor();
+  await botCard.locator("#voice-push-bot-engrave").getByText("雕刻", { exact: true }).waitFor();
   assert.match(await botCard.locator('[data-pose="engrave"] img').getAttribute("src"), /#engrave-moss$/);
   await page.locator("#voice-card-style-goggle_bot").click();
   await botCard.getByText("戴护目镜雕刻").waitFor();
@@ -1159,7 +1207,7 @@ try {
   await page.locator("#voice-bot-showcase-notice").getByText(/戴护目镜雕刻/).waitFor();
   assert.deepEqual(last("voice_device_request").args, { deviceId: "aa:bb:cc:11:22:33", request: "push_bot_pose", value: { pose: "engrave", style: "goggle_bot" } });
   await page.locator("#voice-card-style-moss_hud").click();
-  await botCard.getByText("太空舱雕刻表盘").waitFor();
+  await botCard.locator("#voice-push-bot-engrave").getByText("雕刻", { exact: true }).waitFor();
   assert.deepEqual(last("voice_device_request").args, { deviceId: "aa:bb:cc:11:22:33", request: "push_bot_pose", value: { pose: "engrave", style: "moss_hud" } });
   // 2026-11-09 自动保持全屏画风：默认关，开启时确认一次；没开常连模式时提示一起打开
   const autoKeep = botCard.locator("#voice-screen-pack-auto-keep");
@@ -1196,9 +1244,9 @@ try {
   await visit("wake", "唤醒词");
   const wakeGroup = surface;
   await wakeGroup.locator("#voice-wakeword-advanced").waitFor();
-  assert.equal(await row("自己写一个").getAttribute("aria-expanded"), "false");
+  assert.equal(await row("自己写一个与灵敏度").getAttribute("aria-expanded"), "false");
   await row("屏幕画风").getByText("同时刷入").waitFor();
-  await row("自己写一个").click();
+  await row("自己写一个与灵敏度").click();
   assert.equal(await wakeGroup.locator("#voice-wakeword-text").inputValue(), "你好小智", "唤醒词卡在主窗口就地读取当前唤醒词");
   // 2026-11-23 改显示文字拼音自动跟随；手动改过不覆盖，可按文字重新生成
   const wakeText = wakeGroup.locator("#voice-wakeword-text");
@@ -1252,7 +1300,7 @@ try {
   await row("唤醒词").click();
   await onPage("wake");
   const rowWakeBtn = page.locator("#voice-wakeword-apply");
-  assert.equal(await row("自己写一个").getAttribute("aria-expanded"), "true");
+  assert.equal(await row("自己写一个与灵敏度").getAttribute("aria-expanded"), "true");
   await wakeText.fill("你好小乐乐乐");
   await back();
   await cancel();
@@ -1301,8 +1349,8 @@ try {
   const fwPollBeforeHiddenTab = calls.filter((c) => c.command === "voice_firmware_status").length;
   await page.clock.fastForward(5_600);
   await flushUi();
-  assert.equal(calls.filter((c) => c.command === "voice_wakeword_status").length, wakePollBeforeHiddenTab, "切到其他标签后 DevicePushPanel 不再轮询唤醒词状态");
-  assert.equal(calls.filter((c) => c.command === "voice_firmware_status").length, fwPollBeforeHiddenTab, "切到其他标签后 DevicePushPanel 不再轮询固件状态");
+  assert.equal(calls.filter((c) => c.command === "voice_wakeword_status").length, wakePollBeforeHiddenTab, "切到其他标签后 设备子页不再轮询唤醒词状态");
+  assert.equal(calls.filter((c) => c.command === "voice_firmware_status").length, fwPollBeforeHiddenTab, "切到其他标签后 设备子页不再轮询固件状态");
 
   await home();
   for (const width of [820, 375]) {

@@ -1,6 +1,6 @@
 import React from "react";
 import { RefreshCw, Usb } from "lucide-react";
-import { Button, CardBlock, Group, Pill, Spinner, Warn } from "../../../ui/index.js";
+import { Button, CardBlock, Group, PickerSelect, Pill, Spinner, Warn } from "../../../ui/index.js";
 import { needsBoardIdentityWarning, usbOperationStageHint } from "./usbProvisionModel.js";
 import { DEVICE_STATUS_LABELS } from "./useUsbProvision.js";
 
@@ -16,38 +16,31 @@ export function UsbStepBoard({ usb }) {
   return (
     <>
       <Group
-        label="第 1 步 · 插上 USB 线并读取小智"
         note="自动跳过激光机串口；写入前先备份原配置并保留校准参数，写完自动回读校验，失败会恢复原样。读取会让板子重启一下。"
       >
         <CardBlock className="m-usb-block" data-usb-step-panel="board">
           <div className="m-usb-port-row">
-            <select
+            <PickerSelect
               ref={portSelectRef}
               id="xiaozhi-usb-port-select"
               className="m-usb-select"
-              aria-label="USB 串口"
+              ariaLabel="USB 串口"
+              title="USB 串口"
               value={selectedPort}
               disabled={Boolean(busy) || ports.length === 0}
-              onChange={(e) => selectPort(e.target.value)}
-            >
-              {ports.length === 0 ? (
-                <option value="">
-                  {busy === "ports" ? "正在扫描 USB 串口…" : "未检测到可用 USB 串口"}
-                </option>
-              ) : (
-                ports.map((item) => (
-                  <option
-                    key={item.port_name}
-                    value={item.port_name}
-                    disabled={item.is_laser_port}
-                  >
-                    {item.port_name}
-                    {item.description ? ` — ${item.description}` : ""}
-                    {item.is_laser_port ? " [激光端口·已保护]" : ""}
-                  </option>
-                ))
-              )}
-            </select>
+              placeholder={busy === "ports" ? "正在扫描 USB 串口…" : "未检测到可用 USB 串口"}
+              options={ports.length === 0
+                ? [{
+                  value: "",
+                  label: busy === "ports" ? "正在扫描 USB 串口…" : "未检测到可用 USB 串口",
+                }]
+                : ports.map((item) => ({
+                  value: item.port_name,
+                  disabled: item.is_laser_port,
+                  label: `${item.port_name}${item.description ? ` — ${item.description}` : ""}${item.is_laser_port ? " [激光端口·已保护]" : ""}`,
+                }))}
+              onSelect={(next) => selectPort(next)}
+            />
             <Button
               variant="sec"
               disabled={Boolean(busy)}
@@ -68,7 +61,7 @@ export function UsbStepBoard({ usb }) {
           )}
 
           {laserBusy && (
-            <Warn>激光雕刻机正在执行任务，已暂停 USB 串口配网。</Warn>
+            <Warn>雕刻机正在执行任务，已暂停 USB 串口配网。</Warn>
           )}
 
           {inspectStage && (

@@ -76,7 +76,7 @@ export function buildPageSearchEntries({
       id: "settings-ai",
       title: "AI 账号",
       subtitle: "设置 · 服务商与密钥",
-      icon: "sparkles",
+      icon: "key",
       action: "navigate",
       path: "/settings/ai",
       keywords: "密钥 key api apikey token 百炼 模型 大模型 服务商 账号 openai deepseek 千问 ai",
@@ -89,6 +89,15 @@ export function buildPageSearchEntries({
       action: "navigate",
       path: "/settings",
       keywords: "外观 主题 深色 浅色 夜间 黑色 白天 暗黑 通知 关窗口 托盘 常用 设置",
+    },
+    {
+      id: "material-lab",
+      title: "材料库与试刻",
+      subtitle: "综合测试卡、拍照读卡与参数",
+      icon: "layers",
+      action: "navigate",
+      path: "/material-lab",
+      keywords: "材料 试刻 测试卡 综合测试卡 读卡 拍照读卡 参数",
     },
     {
       id: "laser-fix",
@@ -186,7 +195,7 @@ export function buildPageSearchEntries({
     icon: "wrench",
     action: "navigate",
     path: "/settings/advanced",
-    keywords: "高级 端口 体检 通信速度 测速 空跑 测试卡 读卡 过程记录 诊断",
+    keywords: "高级 端口 体检 通信速度 测速 空跑 过程记录 诊断",
   });
 
   if (voiceEnabled) {

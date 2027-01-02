@@ -52,6 +52,7 @@ test("解析 --list、--filter、--jobs 与 --shard 参数（含等号形式）"
     listOnly: true,
     jobs: undefined,
     shard: undefined,
+    retry: true,
   });
   assert.equal(parseArgs(["--jobs", "2"]).jobs, "2");
   assert.equal(parseArgs(["-j", "6"]).jobs, "6");
@@ -62,6 +63,7 @@ test("解析 --list、--filter、--jobs 与 --shard 参数（含等号形式）"
     listOnly: false,
     jobs: "6",
     shard: "3/8",
+    retry: true,
   });
   assert.throws(() => parseArgs(["--unknown"]), /未知参数/);
   assert.throws(() => parseArgs(["--jobs"]), /并发数/);
@@ -69,6 +71,10 @@ test("解析 --list、--filter、--jobs 与 --shard 参数（含等号形式）"
   assert.throws(() => parseArgs(["--shard"]), /分片/);
   assert.throws(() => parseArgs(["--shard="]), /分片/);
   assert.throws(() => parseArgs(["--filter="]), /匹配子串/);
+});
+
+test("--no-retry 关闭 CI 上的重跑", () => {
+  assert.equal(parseArgs(["--no-retry", "camera"]).retry, false);
 });
 
 test("分片解析与 LPT 均衡装箱：严格互斥完备且头部慢测/WebGL 分散在不同分片", () => {

@@ -124,7 +124,7 @@ export async function findPrebuilt({ repo, commit, version, sidecarReady }, getJ
   return { runId: "", reasons };
 }
 
-async function githubJson(path) {
+export async function githubJson(path) {
   const token = process.env.GH_TOKEN;
   const response = await fetch(`${process.env.GITHUB_API_URL || "https://api.github.com"}${path}`, {
     headers: {
@@ -134,7 +134,7 @@ async function githubJson(path) {
     },
     signal: AbortSignal.timeout(20_000),
   });
-  if (!response.ok) throw new Error(`查询 GitHub 失败：HTTP ${response.status} ${path}`);
+  if (!response.ok) throw new Error(`查询 GitHub 失败：HTTP ${response.status} ${path}`, { cause: response });
   return response.json();
 }
 

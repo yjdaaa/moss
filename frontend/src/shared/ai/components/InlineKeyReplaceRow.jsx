@@ -34,7 +34,7 @@ export function validateRawApiKey(rawKey, { vendorId, catalog, affectedSlots = [
       ok: false,
       empty: false,
       level: "warn",
-      message: `这是 ${vendorMismatch.suggestedVendorName} 的密钥前缀，与当前所选厂商不匹配，已拦截。`,
+      message: `这是 ${vendorMismatch.suggestedVendorName} 的密钥前缀，与当前所选服务商不匹配，已拦截。`,
     };
   }
   const tokenPlanErr = dashscopeTokenPlanKeyError(trimmed, affectedSlots);
@@ -64,6 +64,7 @@ export function InlineKeyReplaceRow({
   onReplaceKey,
   onEnableProvider,
   onClearKey,
+  onDirtyChange,
 }) {
   // 草稿只属于开始编辑时的那个源站和密钥版本；目标一变就作废，不会保存到新地址
   const [draft, setDraft] = useState(null);
@@ -73,14 +74,19 @@ export function InlineKeyReplaceRow({
   const inputRef = useRef(null);
 
   useEffect(() => {
-    setDraft((current) => (current && current.target !== target ? null : current));
-  }, [target]);
+    setDraft((current) => (current && (current.target !== target || !provider?.enabled || disabled) ? null : current));
+  }, [target, provider?.enabled, disabled]);
 
   useEffect(() => {
     if (editing) {
       inputRef.current?.focus();
     }
   }, [editing]);
+
+  useEffect(() => {
+    onDirtyChange?.(Boolean(nextKey) && provider?.enabled && !disabled);
+    return () => onDirtyChange?.(false);
+  }, [onDirtyChange, nextKey, provider?.enabled, disabled]);
 
   if (!provider) return null;
 
@@ -102,7 +108,7 @@ export function InlineKeyReplaceRow({
           <span className="m-ai-grow">{provider.name} 已停用</span>
           {!disabled ? (
             <Button
-              variant="pri"
+              variant={currentSlotId ? "pri" : "sec"}
               size="sm"
               disabled={busy}
               onClick={() => onEnableProvider?.(provider)}
@@ -171,7 +177,7 @@ export function InlineKeyReplaceRow({
             }}
           />
           <Button
-            variant="pri"
+            variant={currentSlotId ? "pri" : "sec"}
             size="sm"
             busy={busy}
             disabled={busy || !keyValidation.ok || keyValidation.empty}
@@ -208,7 +214,7 @@ export function InlineKeyReplaceRow({
   const shareDisplay = flashDone
     ? "已替换，马上生效"
     : !currentSlotId
-      ? (provider.base_url || "")
+      ? ""
       : otherSlots.length > 0
         ? `和「${[...new Set(otherSlots.map((u) => u.label))].join(" / ")}」共用`
         : usedSlots.length > 0
@@ -227,9 +233,9 @@ export function InlineKeyReplaceRow({
         ) : (
           <span>{isOptionalNoKey ? "免密钥运行" : "未填密钥"}</span>
         )}
-        <span className={`m-ai-key-share${flashDone ? " is-ok" : ""}`} title={shareDisplay}>
+        {shareDisplay && <span className={`m-ai-key-share${flashDone ? " is-ok" : ""}`} title={shareDisplay}>
           {shareDisplay}
-        </span>
+        </span>}
         {!disabled && protoInfo?.allowsOptionalKey && provider.has_key && onClearKey ? (
           <LinkButton
             disabled={busy}

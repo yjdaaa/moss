@@ -68,6 +68,9 @@ MOSS 是小智 AI 生态中枢与激光数控雕刻上位机（Rust），面向 
 - 收尾某项失败、修好后，只重跑失败项（直接跑对应命令）和 `--affected`；修复本身改到了新的触发路径时再跑 `--finish`。
 - 只想验证不想更新本机程序时加 `--no-update`。`--debug` 构建只用于临时调试，不算验证证据。
 - 新建 linked worktree 先运行 `node scripts/worktree-setup.mjs` 同卷 CoW 预热构建缓存与 `frontend/dist`；linked worktree 下 `--finish` 默认加 `--build-only`（`-BuildOnly`）避免覆盖本机正式版安装，确需覆盖时显式传 `--update`。每个工作树独占 `target/.verify.lock` 并按工作树过滤并发构建进程；收尾验收用 `node scripts/verify.mjs --check-receipt` 核验 `target/verify-logs/last-verify.json` 的等级与实时工作区 SHA-256 指纹。
+- 日常开发不追 CI 全绿（2027-01-02 用户确认）：推送前以本机收尾验证为准，推送后直接做下一件事，不守着等结果，也不为了变绿反复“修一条、推一次”。CI 红了，发版前或用户要求时再集中处理：先一次列全失败项，能在本机复现的修好并验证后，合成一次推送。
+  - 不因此放宽：发版仍要求同一提交的全量 CI 通过（[`packaging-install.md`](docs/developer/packaging-install.md) §7）；不删测试、不放宽断言、不扩大自动重跑范围来换绿；已经看到急停、出光、权限相关的失败，要立即告诉用户。
+  - 报告里写明 CI 是“没看”“在跑”还是“没通过”，不写成已通过。
 
 ## 结果状态
 

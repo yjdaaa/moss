@@ -356,8 +356,8 @@ export function useChatLog({ builtin }) {
     }
   };
 
-  const exportHistory = async (format, { all = false } = {}) => {
-    const q = all ? "" : appliedQuery;
+  const exportHistory = async (format, { all = false, filter = appliedQuery } = {}) => {
+    const q = all ? "" : filter;
     setExporting(true);
     setFeedback("");
     try {

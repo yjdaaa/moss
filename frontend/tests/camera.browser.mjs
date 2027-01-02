@@ -616,19 +616,25 @@ try {
   }
   async function checkBackdrop(message) {
     await page.locator("#draw-clear-reference-chip").waitFor({ timeout: 20_000 });
-    // 状态栏优先显示「移除底图」，完整的临时性与标定警告在工艺弹层。
-    await page.locator("#draw-tab-craft-btn").click();
+    // 状态栏优先显示「移除底图」。标定警告在「预览与任务」，工艺弹层不再重复这段。
+    await page.locator("#draw-more").click();
+    await page.locator("#draw-tab-send-btn").click();
     await page.locator("#draw-panel").getByRole("status").filter({ hasText: message }).waitFor();
     await page.locator("#draw-panel-close").click();
   }
   await openCamera();
   await page.waitForFunction(
-    () =>
-      window.__USB_MOCK__.enumerateCalls >= 1
-      && document.querySelectorAll("#camera-usb-device-select option").length === 2,
+    () => window.__USB_MOCK__.enumerateCalls >= 1 && document.querySelector("#camera-usb-device-select")?.value === "cam-usb-1",
     null,
     { timeout: 5000 },
   );
+  await page.locator("#camera-usb-device-select").click();
+  await page.waitForFunction(
+    () => document.querySelectorAll('[data-modal-layer="picker"] [role="option"]').length === 2,
+    null,
+    { timeout: 5000 },
+  );
+  await page.keyboard.press("Escape");
   await flushUi();
 
   // =========================================================================
@@ -675,7 +681,9 @@ try {
   assert.equal(await page.locator("#camera-to-draw-btn").count(), 0, "未预览时不显示放进画板按钮");
   assert.equal(await page.locator("#camera-zoom-in").count(), 0, "未预览时不显示放大按钮");
   assert.equal((await page.locator("#camera-usb-toggle-btn").innerText()).trim(), "打开摄像头", "未预览时居中主按钮为打开摄像头");
-  const preStartUsbOptions = await page.locator("#camera-usb-device-select option").allTextContents();
+  await page.locator("#camera-usb-device-select").click();
+  const preStartUsbOptions = await page.locator('[data-modal-layer="picker"] [role="option"]').allTextContents();
+  await page.keyboard.press("Escape");
   assert.deepEqual(preStartUsbOptions, ["USB 激光台面镜头", "备用 USB 镜头"], "I11：启动前即应可选已授权 USB 镜头");
   assert.equal(await page.locator("#camera-usb-device-select").inputValue(), "cam-usb-1", "预枚举后受控下拉应自动对齐首项 deviceId");
 
@@ -710,7 +718,9 @@ try {
   assert.equal((await page.locator("#camera-resolution").innerText()).trim(), "320 × 240");
   assert.equal((await page.locator("#camera-source-pill").innerText()).trim(), "本机摄像头");
   assert.match((await page.locator("#camera-live-pill").innerText()).trim(), /实时预览中/);
-  const usbOptions = await page.locator("#camera-usb-device-select option").allTextContents();
+  await page.locator("#camera-usb-device-select").click();
+  const usbOptions = await page.locator('[data-modal-layer="picker"] [role="option"]').allTextContents();
+  await page.keyboard.press("Escape");
   assert.deepEqual(usbOptions, ["USB 激光台面镜头", "备用 USB 镜头"]);
 
   // 1b. 切换 USB 摄像头：必须先 stop 旧轨道再调用新设备 getUserMedia
@@ -785,11 +795,9 @@ try {
     gumCountBeforeUnplug,
     "USB 拔出后不得静默重开其他摄像头",
   );
-  await page.waitForFunction(
-    () => Array.from(document.querySelectorAll("#camera-usb-device-select option")).some((opt) => opt.disabled && /已断开/.test(opt.textContent || "")),
-    null,
-    { timeout: 5000 },
-  );
+  await page.locator("#camera-usb-device-select").click();
+  await page.locator('[data-modal-layer="picker"] [role="option"][aria-disabled="true"]').filter({ hasText: "已断开" }).waitFor({ timeout: 5000 });
+  await page.keyboard.press("Escape");
   assert.equal(await page.locator("#camera-usb-device-select").inputValue(), "cam-usb-2", "拔出后不得静默改选为 cam-usb-1");
   await page.locator("#camera-usb-device-select").selectOption("cam-usb-1");
   assert.equal(await page.locator("#camera-usb-device-select").inputValue(), "cam-usb-1", "用户显式改选剩余镜头 cam-usb-1 必须生效");
@@ -1057,12 +1065,13 @@ try {
   await page.locator("#camera-error-dismiss").click();
   await page.locator("#camera-error-box").waitFor({ state: "hidden", timeout: 5000 });
 
-  // 5c. frameMeta 率先报离线立即禁用抓拍；恢复在线重新可用
+  // 5c. frameMeta 率先报离线立即移除不可点抓拍按钮并显示离线原因；恢复在线重新可用
   await page.evaluate(() => {
     window.__CAM_STATE__.online = false;
   });
   await page.clock.fastForward(1_600);
-  await page.waitForFunction(() => document.querySelector("#camera-capture-btn")?.disabled === true, null, { timeout: 5000 });
+  await page.waitForFunction(() => document.querySelector("#camera-capture-btn") === null, null, { timeout: 5000 });
+  assert.match(await page.locator("#camera-placeholder").innerText(), /离线/);
   await page.evaluate(() => {
     window.__CAM_STATE__.online = true;
   });
@@ -1109,7 +1118,8 @@ try {
   await page.clock.fastForward(1_600);
   await flushUi();
   assert.equal(await page.locator("#camera-start-builtin-btn").count(), 0, "官方链路下不得提供绕过模式直启内置语音服务按钮");
-  assert.equal(await page.locator("#camera-capture-btn").isDisabled(), true, "官方链路下抓拍按钮禁用");
+  assert.equal(await page.locator("#camera-switch-builtin-btn").count(), 1, "官方链路下空画面提供前往切换操作");
+  assert.equal(await page.locator("#camera-capture-btn").count(), 0, "官方链路下空画面不渲染不可点的抓拍死按钮");
   const officialStats = await page.evaluate(() => ({
     framePollCount: window.__CAM_STATE__.framePollCount,
     builtinStartCount: window.__CAM_STATE__.builtinStartCount,
@@ -1159,10 +1169,13 @@ try {
   await waitUntil(() => mjpegServerState.settingsGets > mjpegGetsBeforeEnter);
   await flushUi();
 
-  // 9a. 进入「局域网视频」只读配置，绝不自动创建会话或连接摄像头
-  assert.equal(mjpegServerState.sessionCalls.length, 0, "进入局域网视频页绝不自动创建会话");
-  assert.equal(await page.evaluate(() => window.__MJPEG_MOCK__.streamCalls.length), 0, "进入局域网视频页绝不自动拉流");
-  assert.equal(await page.locator("#camera-mjpeg-toggle-btn").isDisabled(), true, "未保存地址前连接按钮禁用");
+  // 9a. 进入「网络摄像头」只读配置，绝不自动创建会话或连接；空画面缩矮且不渲染不可点的连接死按钮，保存按钮落进 900px 首屏
+  assert.equal(mjpegServerState.sessionCalls.length, 0, "进入网络摄像头页绝不自动创建会话");
+  assert.equal(await page.evaluate(() => window.__MJPEG_MOCK__.streamCalls.length), 0, "进入网络摄像头页绝不自动拉流");
+  assert.equal(await page.locator("#camera-mjpeg-toggle-btn").count(), 0, "未保存地址前空画面不渲染不可点的连接死按钮");
+  assert.equal(await page.locator("#camera-mjpeg-save-btn").isDisabled(), true, "未填地址前保存按钮禁用");
+  const saveBox9a = await page.locator("#camera-mjpeg-save-btn").boundingBox();
+  assert.ok(saveBox9a && saveBox9a.y + saveBox9a.height <= 900, `未配地址时保存按钮应在 900px 首屏可见（实测 bottom=${saveBox9a ? saveBox9a.y + saveBox9a.height : "null"}）`);
   assert.equal(await page.locator("#camera-mjpeg-share-lan").isChecked(), false, "手机分享默认关闭");
 
   // 9b. 保存局域网视频地址、勾选本次分享并连接
@@ -1178,7 +1191,7 @@ try {
   await page.locator("#camera-mjpeg-canvas").waitFor({ state: "visible", timeout: 5000 });
   await page.locator("#camera-resolution").waitFor({ state: "visible", timeout: 5000 });
   assert.equal((await page.locator("#camera-resolution").innerText()).trim(), "320 × 240");
-  assert.equal((await page.locator("#camera-source-pill").innerText()).trim(), "局域网视频");
+  assert.equal((await page.locator("#camera-source-pill").innerText()).trim(), "网络摄像头");
   assert.match((await page.locator("#camera-live-pill").innerText()).trim(), /已分享给手机/);
   assert.equal(mjpegServerState.sessionCalls.length, 1);
   assert.equal(mjpegServerState.sessionCalls[0].share_lan, true);
@@ -1432,10 +1445,11 @@ try {
   assert.equal(await page.locator("#camera-mjpeg-share-lan").isDisabled(), false, "不可重连错误后分享勾选应恢复可用");
   await page.locator("#camera-mjpeg-auto-reconnect").uncheck();
 
-  // 9h. 清除配置后连接按钮重新禁用
+  // 9h. 清除配置后连接按钮隐藏、保存按钮重新禁用
   await page.locator("#camera-mjpeg-forget-btn").click();
   await page.waitForFunction(() => document.querySelector("#camera-mjpeg-url")?.value === "", null, { timeout: 5000 });
-  assert.equal(await page.locator("#camera-mjpeg-toggle-btn").isDisabled(), true);
+  assert.equal(await page.locator("#camera-mjpeg-toggle-btn").count(), 0, "清除配置后空画面不渲染不可点的连接死按钮");
+  assert.equal(await page.locator("#camera-mjpeg-save-btn").isDisabled(), true, "清除配置后保存按钮重新禁用");
 
   // 9i. 轻量化优化回归（#2 / #4 / #5 / #7）：裸 IPv4 预设、保存并连接、断流真实原因、辅助线/缩放与小智取消等待
   await page.locator("#camera-mjpeg-url").fill("192.168.1.77");

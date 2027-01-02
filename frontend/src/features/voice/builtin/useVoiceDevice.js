@@ -7,7 +7,6 @@ import {
   allowDeviceConfirmText,
   builtinDeviceView,
   debugInjectStateView,
-  hasBuiltinDeviceHistory,
   partitionBuiltinDevices,
   removeDeviceConfirmText,
   voiceErrorText,
@@ -17,8 +16,6 @@ import {
 export function useVoiceDevice({ builtin }) {
   const { status, busy, act } = builtin;
   const [editing, setEditing] = useState({ id: "", name: "" });
-  const [expanded, setExpanded] = useState("");
-  const [pushOpen, setPushOpen] = useState("");
   const [askingMap, setAskingMap] = useState({});
   const setDeviceAsking = (deviceId, on) => {
     setAskingMap((prev) => {
@@ -42,19 +39,6 @@ export function useVoiceDevice({ builtin }) {
   const sessions = Array.isArray(status.sessions) ? status.sessions : [];
   const autoAllow = status.local?.settings?.auto_allow_devices === true;
   const debugInject = debugInjectStateView(status);
-  const pending = activeDevices.filter((device) => builtinDeviceView(device).status === "pending").length;
-  const everConnected = hasBuiltinDeviceHistory(status);
-  const summary = everConnected
-    ? [
-        `${activeDevices.length} 台`,
-        `${sessions.length} 台在线`,
-        pending ? `${pending} 台待允许` : "",
-        revokedDevices.length ? `${revokedDevices.length} 台已撤销` : "",
-      ]
-        .filter(Boolean)
-        .join(" · ")
-    : "还没有设备连接过";
-
   const toggleAutoAllow = async (on) => {
     if (on) {
       const ok = await showConfirm(
@@ -92,8 +76,6 @@ export function useVoiceDevice({ builtin }) {
       return;
     }
     const id = device.device_id;
-    if (expanded === id) setExpanded("");
-    if (pushOpen === id) setPushOpen("");
     if (editing.id === id) setEditing({ id: "", name: "" });
     const dropKey = (setter) => setter((prev) => {
       if (!(id in prev)) return prev;
@@ -218,10 +200,10 @@ export function useVoiceDevice({ builtin }) {
   };
 
   return {
-    status, busy, editing, setEditing, expanded, setExpanded, pushOpen, setPushOpen, askingMap,
+    status, busy, editing, setEditing, askingMap,
     controlDrafts, setControlDrafts, appliedControls, controlNotice, injectDrafts,
     setInjectDrafts, injectNotice, infoNotice, activeDevices, revokedDevices, sessions, autoAllow,
-    debugInject, pending, everConnected, summary, toggleAutoAllow, allow, revoke, remove,
+    debugInject, toggleAutoAllow, allow, revoke, remove,
     saveName, refreshDeviceInfo, rebootDevice, sendDeviceControl, sendDebugInjectText,
     closeBenchWindow,
   };

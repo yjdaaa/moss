@@ -10,6 +10,7 @@
 // 8. 非桌面只读端拦截：偏好设置与画板均只读，KeyManagerDrawer 仅只读提示且 0 次拉取/写入 /api/ai/providers。
 // Run: node scripts/test-frontend-browser.mjs tests/ai-providers.browser.mjs (from repo root)
 import assert from "node:assert/strict";
+import { navigate, openAccounts, checkKeyLifetime, checkDelete, checkDrawerEscape } from "./_aiAccounts.mjs";
 import { FIXTURE_SHELL_PATH, openTestPage, registerFixtureMount, waitUntil } from "./_harness.mjs";
 import { FALLBACK_AI_CATALOG } from "../src/shared/ai/aiCatalog.js";
 
@@ -254,6 +255,15 @@ try {
       return json({ success: true, result: FALLBACK_AI_CATALOG });
     }
 
+    if (url.pathname.startsWith("/api/ai/providers/") && req.method() === "DELETE") {
+      const id = url.pathname.split("/").pop();
+      assert.deepEqual(body(), { expected_registry_revision: registry.registry_revision });
+      registry.providers = registry.providers.filter((p) => p.id !== id);
+      return json({ success: true, result: { registry_revision: ++registry.registry_revision, data: { deleted_provider_id: id } } });
+    }
+    if (url.pathname.endsWith("/key/reveal") && req.method() === "POST") {
+      return json({ success: true, result: { api_key: "synthetic-revealed-value" } });
+    }
     if (url.pathname === "/api/ai/providers") {
       if (req.method() === "GET") {
         providersGetHits += 1;
@@ -896,15 +906,6 @@ try {
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
   // ── 1) 「设置 › AI 账号」呼出 KeyManagerDrawer + 未初始化禁用清理 + Esc 只关抽屉 + 离线前缀识别 ──
-  async function navigate(target, name) {
-    await target.getByRole("navigation", { name: "主导航" }).getByRole("button", { name, exact: true }).click();
-  }
-  async function openAccounts(target) {
-    await navigate(target, "设置");
-    await target.getByTestId("settings-entry-ai").click();
-    await target.locator("#settings-open-key-manager-btn").waitFor();
-    assert.equal(new URL(target.url()).pathname, "/settings/ai");
-  }
   await openAccounts(page);
   const settings = page.getByRole("main");
   assert.doesNotMatch(await settings.innerText(), /账本/, "设置不得出现「账本」黑话");
@@ -917,8 +918,8 @@ try {
   assert.equal(settingsScroll.scrollbarWidth, "auto", "WebView2 设置页不得覆盖全局滚动条宽度");
   assert.equal(settingsScroll.scrollbarColor, "auto", "WebView2 设置页不得覆盖全局滚动条颜色");
   assert.equal(settingsScroll.hitWidth, "8px", "设置页沿用全局滚动条命中区");
-  await page.locator("#settings-open-key-manager-btn").click();
-  const drawer = page.locator('[data-testid="key-manager-drawer-root"]');
+  const drawer = page.getByTestId("key-manager-page");
+  await drawer.locator(".m-ai-maintenance summary").click();
   await drawer.waitFor({ state: "visible" });
   await waitUntil(() => catalogHits >= 1, "打开抽屉应拉取 GET /api/ai-providers/catalog");
   assert.doesNotMatch((await drawer.textContent()) || "", /账本|配置版本 #/, "抽屉界面严禁出现「账本」或「配置版本 #」");
@@ -970,16 +971,11 @@ try {
     "未初始化时不得清理旧密钥",
   );
 
-  // 按 Escape 仅关闭抽屉，AI 账号页保持打开
-  await page.keyboard.press("Escape");
-  await drawer.waitFor({ state: "detached" });
-  assert.equal(await page.locator("#settings-open-key-manager-btn").isVisible(), true, "Esc 关闭抽屉时不得把底层偏好设置一起关掉");
-  await page.locator("#settings-open-key-manager-btn").click();
-  await drawer.waitFor({ state: "visible" });
+  await checkDrawerEscape(page, drawer);
 
   // 添加服务商：粘贴 OpenRouter Key 前缀纯离线高亮识别（确认前 0 次 AI 或外网请求）
-  await drawer.locator('[data-km-add-btn="true"]').click();
-  const vendorSearch = drawer.locator('input[aria-label="搜索厂商或粘贴密钥识别"]');
+  await settings.locator('[data-km-add-btn="true"]').click();
+  const vendorSearch = drawer.locator('input[aria-label="搜索服务商或粘贴密钥识别"]');
   await vendorSearch.waitFor({ state: "visible" });
   const hitsBeforePasteKey = aiOutboundHits.length;
   await vendorSearch.fill("sk-or-" + "demo123456");
@@ -992,6 +988,7 @@ try {
   await drawer.locator("[data-vcard]", { hasText: "OpenRouter" }).click();
   assert.equal(await drawer.locator("[data-connect-vendor] [data-key-input]").inputValue(), "sk-or-" + "demo123456");
   await drawer.locator("[data-connect-vendor] button", { hasText: "返回" }).click();
+  await page.getByRole("button", { name: "放弃并离开" }).click();
   await vendorSearch.fill("");
 
   // ── 2) 新增本机 Magpie（0 槽位自动绑定）、阿里云百炼（带 key_hint）、TypeSafe（0 自动付费测连 + 计费提示） ──
@@ -1005,7 +1002,7 @@ try {
   assert.deepEqual(registry.slots.draw_image, { mode: "unbound" }, "新增服务商绝不得自动绑定槽位");
 
   // 新增阿里云百炼
-  await drawer.locator('[data-km-add-btn="true"]').click();
+  await settings.locator('[data-km-add-btn="true"]').click();
   await drawer.locator("[data-vcard]", { hasText: "阿里云百炼" }).click();
   const dashForm = drawer.locator('[data-connect-vendor="dashscope"]');
   await dashForm.locator("[data-key-input]").fill("sk-ba" + "ilian9a8b");
@@ -1017,7 +1014,7 @@ try {
 
   // 新增 TypeSafe：首次免费刷新失败时明确显示内置预设，手动刷新可恢复、0 自动账号检查，检查按钮不再提示付费
   const testHitsBeforeTypeSafe = testProviderPayloads.length;
-  await drawer.locator('[data-km-add-btn="true"]').click();
+  await settings.locator('[data-km-add-btn="true"]').click();
   await drawer.locator("[data-vcard]", { hasText: "TypeSafe" }).click();
   const tsForm = drawer.locator('[data-connect-vendor="typesafe"]');
   await tsForm.locator("[data-key-input]").fill("ts-live-demo-1234");
@@ -1050,8 +1047,12 @@ try {
   assert.equal(testProviderPayloads.length, testHitsBeforeTypeSafe + manualAccountChecks);
 
   // ── 3) 原地一行换密钥（跨厂商拦截 + key_hint 刷新）+ 409 版本冲突 + 抽屉手填模型与清理旧密钥二次确认 ──
+  await p2Card.locator(".m-ai-km-card-top").click();
   await p2Card.locator("button", { hasText: "替换密钥" }).click();
   await p2Card.locator("[data-key-input]").fill("AIzaSy" + "DemoCrossVendor123");
+  await tsCard.locator(".m-ai-km-card-top").click();
+  await page.getByTestId("app-dialog").getByText("取消", { exact: true }).click();
+  assert.equal(await p2Card.locator("[data-key-input]").inputValue(), "AIzaSy" + "DemoCrossVendor123");
   assert.equal(
     await p2Card.locator("button", { hasText: "保存新密钥" }).isDisabled(),
     true,
@@ -1078,6 +1079,7 @@ try {
 
   // 展开 Magpie 查看模型 → 手工添加模型校验严格 UpsertProviderModelInput
   const p1Card = drawer.locator('[data-km-provider-id="p_1"]');
+  await p1Card.locator(".m-ai-km-card-top").click();
   await p1Card.locator("button", { hasText: "查看模型 / 改能力" }).click();
   await p1Card.locator("[data-manual-model-row] input").fill("qwen2.5-custom");
   await p1Card.locator("[data-manual-model-row] button", { hasText: "添加" }).click();
@@ -1087,6 +1089,7 @@ try {
   assert.equal("detected_capabilities" in upsertModelPayloads[0].body, false);
 
   // 清理旧密钥：必须走 showConfirm 二次确认；取消 0 请求；确认仅发 expected_registry_revision
+  await drawer.locator(".m-ai-maintenance summary").click();
   const cleanupRev = registry.registry_revision;
   await drawer.locator("#ai-km-model-catalog button", { hasText: "清理旧密钥" }).click();
   const cleanupDialog = page.locator('[data-testid="app-dialog"]');
@@ -1104,11 +1107,8 @@ try {
   assert.deepEqual(cleanupPayloads, [{ expected_registry_revision: cleanupRev }]);
   assert.equal(registry.providers[1].has_key, true, "清理旧密钥不得影响当前服务商密钥");
 
-  // 关闭抽屉，核对偏好设置中的汇总已即时更新，再关偏好设置
-  await drawer.locator('button[aria-label="关闭抽屉"]').click();
-  await drawer.waitFor({ state: "detached" });
-  assert.match((await settings.textContent()) || "", /已接入 3 家服务商/);
-  await navigate(page, "画板");
+  assert.equal(await drawer.locator("[data-km-provider-id]").count(), 3);
+  await checkKeyLifetime(page, p2Card);
 
   // ── 4) 画板「AI 生图」首屏未配置写明 + 一键「去配置」展开三通道原地选型 ──
   await page.locator("#draw-ai-generate-btn").click();
@@ -1196,10 +1196,10 @@ try {
 
   // 高级出图方式持久化到 extras.image_dialect
   await imgCfg.locator("[data-image-dialect-details] > summary").click();
-  await imgCfg.locator('select[aria-label="出图方式"]').selectOption("chat_multimodal");
+  await imgCfg.locator('[aria-label="出图方式"]').selectOption("chat_multimodal");
   await imgCfg.locator('[role="status"]', { hasText: "已更新出图方式" }).waitFor({ state: "visible" });
   assert.equal(registry.slots.draw_image?.extras?.image_dialect, "chat_multimodal");
-  assert.equal(await imgCfg.locator('select[aria-label="备用大模型"]').count(), 0, "draw_image 不应提供单层备用控件");
+  assert.equal(await imgCfg.locator('[aria-label="备用大模型"]').count(), 0, "draw_image 不应提供单层备用控件");
 
   // 改图模式：跟生图同模型时仍传生图模型，且 for_edit=true，0 次出图
   await page.locator("#draw-ai-channel-draw_edit").click();
@@ -1254,7 +1254,7 @@ try {
   assert.equal(slotPutPayloads.length, slotPutsBeforeTxt + 1, "⌘/Ctrl+Enter 使用这个模型应仅发 1 次 PUT");
   assert.equal(registry.slots.draw_text?.model_id, "qwen2.5-local");
 
-  const fbSelect = txtCfg.locator('select[aria-label="备用大模型"]');
+  const fbSelect = txtCfg.locator('[aria-label="备用大模型"]');
   assert.equal(await fbSelect.count(), 0, "备用大模型和某一家无关，详情页不显示");
   await txtCfg.locator("[data-source-back]").click();
   await fbSelect.selectOption("p_2|qwen-plus");
@@ -1340,14 +1340,14 @@ try {
   await openProvider(txtCfg, "阿里云百炼");
   await txtCfg.locator('[data-model-id="qwen-plus"][data-model-state="pending"]').waitFor({ state: "visible" });
 
-  // Minor #1 回归：有待确认草稿时返回列表、打开「添加供应商」，贴底确认条都保持可见
+  // Minor #1 回归：有待确认草稿时返回列表、打开「添加服务商」，贴底确认条都保持可见
   const pendingBarVisible = txtCfg.locator('[data-anchor-bar="draw_text"][data-anchor-state="pending"]');
   await txtCfg.locator("[data-source-back]").click();
   assert.equal(await txtCfg.getAttribute("data-source-screen"), "list");
   assert.equal(await pendingBarVisible.isVisible(), true, "返回列表时待确认条不得消失");
   await txtCfg.locator('[data-add-provider-btn="true"]').click();
   assert.equal(await txtCfg.getAttribute("data-source-screen"), "add");
-  assert.equal(await txtCfg.locator('[data-confirm-model-btn="true"]').isVisible(), true, "添加供应商时待确认条不得消失");
+  assert.equal(await txtCfg.locator('[data-confirm-model-btn="true"]').isVisible(), true, "添加服务商时待确认条不得消失");
   await openProvider(txtCfg, "阿里云百炼");
 
   // M2 回归（密钥框焦点隔离）：焦点在原地替换密钥输入框时按 ⌘/Ctrl+Enter 绝不误提交待确认模型（0 PUT），按 Esc 仅退出密钥编辑不丢模型草稿
@@ -1549,8 +1549,10 @@ try {
 
   // ── 6) 抽屉点击在用槽位胶囊（画板生图）自动关闭抽屉并打开 AI 生图对应配置区 ──
   await openAccounts(page);
-  await page.locator("#settings-open-key-manager-btn").click();
-  await drawer.waitFor({ state: "visible" });
+  const imageProvider = drawer.locator("[data-km-provider-id]").filter({ hasText: "画板生图" }).first();
+  assert.match(await imageProvider.locator(".m-ai-km-card-sub").innerText(), /画板生图/);
+  await imageProvider.locator(".m-ai-km-card-top").click();
+  assert.equal(await imageProvider.locator(".m-ai-km-card-sub").count(), 0, "展开后只用功能按钮展示用途");
   await drawer.locator('[data-km-slot-pill="clickable"]', { hasText: "画板生图" }).click();
   await drawer.waitFor({ state: "detached" });
   await page.locator('#draw-ai-inline-config [data-slot-configurator="draw_image"]').waitFor({ state: "visible" });
@@ -1558,8 +1560,8 @@ try {
   await page.locator("#draw-ai-modal").waitFor({ state: "detached" });
 
   // ── 7) 画板底部选中浮条安全红线（A06 / I11 / P1-B 全部保留） ──
-  const canvasBox = await page.locator("[data-testid=draw-stage] canvas.interactive").boundingBox();
-  await page.mouse.click(canvasBox.x + 660, canvasBox.y + 200);
+  const hit = await page.locator("[data-testid=draw-stage] canvas.interactive").evaluate((el) => { const b = el.getBoundingClientRect(), a = JSON.parse(localStorage.getItem("moss.draw.scene.v1") || "{}").appState || {}, z = Number(a.zoom?.value) || 1; return { x: b.x + (660 + (Number(a.scrollX) || 0)) * z, y: b.y + (200 + (Number(a.scrollY) || 0)) * z }; });
+  await page.mouse.click(hit.x, hit.y);
   await page.locator("#draw-ai-bar").waitFor({ state: "visible", timeout: 10_000 });
 
   async function editSelection(instruction) {
@@ -1720,11 +1722,9 @@ try {
 
   // ── 7f) 3 个语音协议回归（doubao_ws 禁 HTTP 测连、edge_tts 隐藏密钥框、gpt_sovits prompt_text 保存与切回百炼零外溢） ──
   await openAccounts(page);
-  await page.locator("#settings-open-key-manager-btn").click();
-  await drawer.waitFor({ state: "visible" });
 
   // 豆包语音：单框密钥占位、隐藏数字 APPID、抽屉卡片不渲染死掉的检查按钮并标注载入预设
-  await drawer.locator('[data-km-add-btn="true"]').click();
+  await settings.locator('[data-km-add-btn="true"]').click();
   await drawer.locator("[data-vcard]", { hasText: "豆包" }).click();
   const doubaoForm = drawer.locator('[data-connect-vendor="doubao"]');
   await doubaoForm.waitFor({ state: "visible" });
@@ -1738,11 +1738,11 @@ try {
   await doubaoCard.waitFor({ state: "visible" });
   assert.doesNotMatch((await doubaoCard.textContent()) || "", /123456/, "豆包旧 APPID:Token 绝不得在界面回显数字 APPID");
   assert.equal(await doubaoCard.locator("button", { hasText: "检查账号" }).count(), 0, "doubao_ws 不得渲染死掉的检查账号按钮");
-  assert.match((await doubaoCard.locator("[data-km-no-probe]").textContent()) || "", /无免费账号检查，请在语音中心测试模型/);
+  assert.match((await doubaoCard.locator("[data-km-no-probe]").textContent()) || "", /无免费账号检查，请在小智测试模型/);
   await doubaoCard.locator('[data-km-more="true"] > summary').click(); assert.equal(await doubaoCard.locator("button", { hasText: "载入预设" }).isVisible(), true);
 
   // Edge 朗读：免密钥不显示密钥输入框，保存后免密且禁用 HTTP 测试
-  await drawer.locator('[data-km-add-btn="true"]').click();
+  await settings.locator('[data-km-add-btn="true"]').click();
   await drawer.locator("[data-vcard]", { hasText: "Edge" }).click();
   const edgeForm = drawer.locator('[data-connect-vendor="edge_tts"]');
   await edgeForm.waitFor({ state: "visible" });
@@ -1755,10 +1755,10 @@ try {
   assert.equal(edgeCreated.key_requirement, "optional");
   assert.equal(edgeCreated.api_key, null);
   assert.equal(await edgeCard.locator("button", { hasText: "检查账号" }).count(), 0, "edge_tts 不得渲染死掉的检查账号按钮");
-  assert.match((await edgeCard.locator("[data-km-no-probe]").textContent()) || "", /无免费账号检查，请在语音中心测试模型/);
+  assert.match((await edgeCard.locator("[data-km-no-probe]").textContent()) || "", /无免费账号检查，请在小智测试模型/);
 
   // GPT-SoVITS 自建克隆：默认地址 http://127.0.0.1:9880，保存后禁用 HTTP 测试
-  await drawer.locator('[data-km-add-btn="true"]').click();
+  await settings.locator('[data-km-add-btn="true"]').click();
   await drawer.locator("[data-vcard]", { hasText: "GPT-SoVITS" }).click();
   const sovitsForm = drawer.locator('[data-connect-vendor="gpt_sovits"]');
   await sovitsForm.waitFor({ state: "visible" });
@@ -1767,7 +1767,7 @@ try {
   const sovitsCard = drawer.locator('[data-km-provider-id="p_6"]');
   await sovitsCard.waitFor({ state: "visible" });
   assert.equal(await sovitsCard.locator("button", { hasText: "检查账号" }).count(), 0, "gpt_sovits 不得渲染死掉的检查账号按钮");
-  assert.match((await sovitsCard.locator("[data-km-no-probe]").textContent()) || "", /无免费账号检查，请在语音中心测试模型/);
+  assert.match((await sovitsCard.locator("[data-km-no-probe]").textContent()) || "", /无免费账号检查，请在小智测试模型/);
 
   // Deepgram / Fish Audio / ElevenLabs / AssemblyAI：只填密钥即可保存，地址自动带出，密钥必填
   for (const [vendorId, label, baseUrl] of [
@@ -1776,7 +1776,7 @@ try {
     ["elevenlabs", "ElevenLabs", "https://api.elevenlabs.io"],
     ["assemblyai", "AssemblyAI", "wss://streaming.assemblyai.com/v3/ws"],
   ]) {
-    await drawer.locator('[data-km-add-btn="true"]').click();
+    await settings.locator('[data-km-add-btn="true"]').click();
     await drawer.locator("[data-vcard]", { hasText: label }).click();
     const form = drawer.locator(`[data-connect-vendor="${vendorId}"]`);
     await form.waitFor({ state: "visible" });
@@ -1794,8 +1794,6 @@ try {
     assert.equal(await card.locator("button", { hasText: "检查账号" }).count(), 0, `${vendorId} 不得渲染死掉的检查账号按钮`);
   }
 
-  await drawer.locator('button[aria-label="关闭抽屉"]').click();
-  await drawer.waitFor({ state: "detached" });
   await navigate(page, "画板");
 
   // 在同一有状态 mock 后端下实测 InlineSlotConfigurator(slotId="voice_tts") + BuiltinModelGroup 本地/Colab 接管态 + 设置页 Jev 草稿：
@@ -2054,7 +2052,8 @@ try {
     assert.match((await voiceField.getAttribute("placeholder")) || "", /默认音色/);
     assert.equal(await voiceTtsPage.evaluate(() => window.__voiceListCalls), undefined, "未点刷新不得读取音色");
     await ttsCfg.locator("button", { hasText: "刷新音色" }).click();
-    await ttsCfg.locator("option", { hasText: "我的音色 A" }).waitFor({ state: "attached" });
+    await voiceField.click();
+    await voiceTtsPage.locator('[data-modal-layer="picker"] [role="option"]', { hasText: "我的音色 A" }).waitFor().then(() => voiceTtsPage.keyboard.press("Escape"));
     assert.deepEqual(await voiceTtsPage.evaluate(() => window.__voiceListCalls), [{ provider_id: elevenId }]);
     await voiceField.selectOption("fixtureVoice01");
     await ttsCfg.locator('[data-slot-test-btn="true"]').click();
@@ -2743,6 +2742,7 @@ try {
     await aggPage.locator("#fixture-open-km").click();
     const aggDrawer = aggPage.locator('[data-testid="key-manager-drawer-root"]');
     await aggDrawer.waitFor({ state: "visible" });
+    await aggDrawer.locator(".m-ai-maintenance summary").click();
     assert.equal(await aggDrawer.locator('[data-testid="ai-km-catalog-meta"]').textContent(), "模型能力目录 · 2026-12-22 · 420 个模型");
     assert.equal(await aggDrawer.locator('[data-testid="ai-km-catalog-badge"]').textContent(), "内置快照");
 
@@ -2821,6 +2821,8 @@ try {
     await aggPage.close();
   }
 
+  await openAccounts(page);
+  await checkDelete(page, drawer, registry);
   assert.equal(
     testProviderPayloads.length,
     testHitsBeforeTypeSafe + manualAccountChecks,
@@ -2888,8 +2890,8 @@ try {
     await openAccounts(roPage);
     await roPage.getByRole("main").waitFor({ state: "visible" });
     assert.match((await roPage.getByRole("main").textContent()) || "", /电脑端主窗口/);
-    await roPage.locator("#settings-open-key-manager-btn").click();
-    const roDrawer = roPage.locator('[data-testid="key-manager-drawer-root"]');
+    const roDrawer = roPage.getByTestId("key-manager-page");
+    await roDrawer.locator(".m-ai-maintenance summary").click();
     await roDrawer.waitFor({ state: "visible" });
     assert.match((await roDrawer.textContent()) || "", /仅支持在电脑端主窗口修改/);
     assert.equal(await roDrawer.locator("button", { hasText: "添加服务商" }).count(), 0);
@@ -2897,8 +2899,6 @@ try {
     await roDrawer.locator("#ai-km-model-catalog").waitFor({ state: "visible" });
     assert.equal(await roDrawer.locator("#ai-km-catalog-auto-sync").isDisabled(), true, "只读态必须禁用自动更新开关");
     assert.equal(await roDrawer.locator("#ai-km-catalog-sync-btn").isDisabled(), true, "只读态必须禁用立即更新按钮");
-    await roDrawer.locator('button[aria-label="关闭抽屉"]').click();
-    await roDrawer.waitFor({ state: "detached" });
     await navigate(roPage, "画板");
 
     // 只读端 AI 生图弹窗：点「查看模型」展开三通道只读状态条，不可编辑，不挂载原地配置器

@@ -7,6 +7,7 @@ function sameLiveStatus(a, b) {
   return (
     a.raw === b.raw
     && a.state === b.state
+    && a.unlock_token === b.unlock_token
     && a.local_active === b.local_active
     && a.deferred_handshake === b.deferred_handshake
   );

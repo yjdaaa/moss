@@ -152,7 +152,7 @@ test("selection bar renders by mode", async () => {
     const vec = resolveDrawAiSelection([rect("a")], ["a"]);
     const html = render({ selection: vec, canUndo: false });
     assert.match(html, /id="draw-ai-bar-thicken"/);
-    assert.match(html, /id="draw-ai-bar-denoise"[^>]*disabled=""/, "矢量的去杂点禁用");
+    assert.doesNotMatch(html, /id="draw-ai-bar-denoise"/, "矢量不渲染仅用于位图的去杂点按钮");
     assert.match(html, /id="draw-ai-bar-cut-frame"/);
     assert.match(render({ selection: vec, canUndo: false, working: "thicken" }), /加粗线条中\.\.\./);
 });

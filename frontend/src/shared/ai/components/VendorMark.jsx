@@ -8,7 +8,6 @@ import {
   Mic,
   Plug,
   ShieldAlert,
-  Sparkles,
   Volume2,
   Zap,
 } from "lucide-react";
@@ -17,12 +16,12 @@ import "./aiModels.css";
 const VENDOR_VISUAL_META = Object.freeze({
   dashscope: { tone: "orange", Icon: Cloud },
   openrouter: { tone: "indigo", Icon: Globe },
-  openai: { tone: "green", Icon: Sparkles },
-  gemini: { tone: "blue", Icon: Sparkles },
+  openai: { tone: "green", Icon: Cloud },
+  gemini: { tone: "blue", Icon: Cloud },
   deepseek: { tone: "blue", Icon: Zap },
   moonshot: { tone: "teal", Icon: MessageSquare },
   zhipu: { tone: "blue", Icon: Layers },
-  minimax: { tone: "indigo", Icon: Sparkles },
+  minimax: { tone: "indigo", Icon: Cloud },
   volcengine: { tone: "teal", Icon: Cloud },
   xai: { tone: "indigo", Icon: Zap },
   groq: { tone: "orange", Icon: Zap },

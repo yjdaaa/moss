@@ -1,6 +1,6 @@
-import { Button, Field, Sheet } from "../../ui/index.js";
+import { Button, Field, PickerSelect, Sheet } from "../../ui/index.js";
 import React, { useState } from "react";
-import { Sparkles, Undo2, X } from "lucide-react";
+import { Pencil, Undo2, X } from "lucide-react";
 
 /**
  * 画布底部选中图形微调与就地归层条（DA-05b / DA-12，原地融入底部悬浮药丸，零画布跳动）：
@@ -44,37 +44,35 @@ export function DrawSelectionAiBar({
       {working === action ? `${label}中...` : label}
     </button>
   );
+  const layerOptions = layerAssignButtons
+    ? [
+        { value: "image", label: "图片雕刻", disabled: Boolean(layerAssignButtons.image?.disabled) },
+        { value: "engrave", label: "线条雕刻", disabled: Boolean(layerAssignButtons.engrave?.disabled) },
+        { value: "cut", label: "切割", disabled: Boolean(layerAssignButtons.cut?.disabled) },
+        ...(selectedLayerKind || layerAssignButtons.hasAssignedInSelection
+          ? [{ value: "__unassign__", label: "移出图层" }]
+          : []),
+      ]
+    : [];
   const layerPicker = layerAssignButtons && onAssignLayer && mode !== "none" ? (
-    <select
+    <PickerSelect
       id="draw-ai-bar-layer"
       className="m-draw-layer-select"
+      title="放进哪层"
+      ariaLabel="将选中图形归入图层"
+      placeholder="放进哪层…"
       value={selectedLayerKind}
       disabled={Boolean(working)}
-      aria-label="将选中图形归入图层"
-      title={layerAssignButtons.disableNotice || "直接将选中图形归入对应加工图层"}
-      onChange={(event) => {
-        const nextKind = event.target.value;
+      matchAnchorWidth={false}
+      options={layerOptions}
+      onSelect={(nextKind) => {
         if (!nextKind || nextKind === "__unassign__") {
           onUnassignSelected?.();
         } else {
           onAssignLayer(nextKind);
         }
       }}
-    >
-      <option value="">{selectedLayerKind ? "移出图层" : "放进哪层…"}</option>
-      <option value="image" disabled={Boolean(layerAssignButtons.image?.disabled)}>
-        图片雕刻
-      </option>
-      <option value="engrave" disabled={Boolean(layerAssignButtons.engrave?.disabled)}>
-        线条雕刻
-      </option>
-      <option value="cut" disabled={Boolean(layerAssignButtons.cut?.disabled)}>
-        切割
-      </option>
-      {layerAssignButtons.hasAssignedInSelection && !selectedLayerKind ? (
-        <option value="__unassign__">移出图层</option>
-      ) : null}
-    </select>
+    />
   ) : null;
   return (
     <div className="m-draw-float m-draw-selection" id="draw-ai-bar" role="toolbar" aria-label="选中图形快捷修改">
@@ -86,9 +84,9 @@ export function DrawSelectionAiBar({
       ) : null}
       {mode === "single" ? (
         <>
-          <button id="draw-edit" onClick={() => setEditing(true)}><Sparkles size={16} />说一句话改它</button>
+          <button id="draw-edit" onClick={() => setEditing(true)}><Pencil size={15} />说一句话改它</button>
           {button("thicken", "加粗线条")}
-          {button("denoise", "去杂点")}
+          {selection?.kind === "bitmap" ? button("denoise", "去杂点") : null}
           {button("cut_frame", "加切割外框")}
           {layerPicker}
           {selection?.kind !== "bitmap" && <button onClick={onStyle}>线条和遮盖</button>}

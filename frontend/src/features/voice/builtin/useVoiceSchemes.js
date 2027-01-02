@@ -1,6 +1,6 @@
 // 一键套用方案业务逻辑钩子（3 套整链快捷方案 + 4 套本地组合 + 缺模型自动下载并收尾套用）。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Cpu, Sparkles, Zap } from "lucide-react";
+import { Cpu, Cloud, Zap } from "lucide-react";
 import {
   aiProtocolInfo,
   aiProviderErrorMessage,
@@ -50,7 +50,7 @@ export const QUICK_HYBRID_PRESETS = [
     title: "本机听 · 云端想",
     shortDesc: "推荐 · 录音留本机、免费朗读",
     summary: "录音留本机 · 云端对话 · Edge 免费朗读（推荐）",
-    Icon: Sparkles,
+    Icon: Cloud,
     localTargets: { vad: "silero_vad_v6", asr: "sense_voice" },
     llmMode: "cloud",
     ttsMode: "edge",
@@ -444,6 +444,7 @@ export function useVoiceSchemes({ builtin, onApplied, downloadModel }) {
     quickBatch,
     quickBusyId,
     registryPending,
+    registryReady: Boolean(snapshot),
     quickGuide,
     setQuickGuide,
     quickFeedback,

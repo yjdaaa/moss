@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // 统一运行 frontend/tests/ 下的全部 Playwright 浏览器交互测试（*.browser.mjs 与 *.smoke.mjs）。
 // 用法：
-//   node scripts/test-frontend-browser.mjs [--jobs N] [--shard i/N] [--filter <子串>] [测试文件名...]
+//   node scripts/test-frontend-browser.mjs [--jobs N] [--shard i/N] [--no-retry] [--filter <子串>] [测试文件名...]
+// 在 GitHub Actions 上，与安全无关的失败文件最后各重跑一次，通过则放行并写不稳定标注（browser-retry.mjs）；--no-retry 关闭。
 // 环境变量：
 //   MOSS_BROWSER_JOBS=N               并发数（本地非 CI macOS 单独跑默认 6，verify/CI/非 Mac 默认 4；--jobs 优先）
 //   MOSS_BROWSER_SHARD=i/N            分片编号/总分片数（1-based，按耗时均衡装箱，--shard 优先）
@@ -13,7 +14,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { githubErrorAnnotation } from "./github-annotations.mjs";
+import { browserRetryBlock } from "./browser-retry.mjs";
+import { flakyAnnotations, githubErrorAnnotation } from "./github-annotations.mjs";
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FRONTEND_DIR = join(REPO_ROOT, "frontend");
@@ -312,6 +314,7 @@ export function parseArgs(argv) {
   let listOnly = false;
   let jobs;
   let shard;
+  let retry = true;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--filter") {
@@ -338,17 +341,19 @@ export function parseArgs(argv) {
       const val = arg.slice("--shard=".length);
       if (!val) throw new Error("--shard 需要提供分片参数 i/N");
       shard = val;
+    } else if (arg === "--no-retry") {
+      retry = false;
     } else if (arg === "--list") {
       listOnly = true;
     } else if (arg === "-h" || arg === "--help") {
-      return { help: true, filters, listOnly, jobs, shard };
+      return { help: true, filters, listOnly, jobs, shard, retry };
     } else if (arg.startsWith("-")) {
       throw new Error(`未知参数: ${arg}`);
     } else {
       filters.push(arg);
     }
   }
-  return { help: false, filters, listOnly, jobs, shard };
+  return { help: false, filters, listOnly, jobs, shard, retry };
 }
 
 /** 按上次耗时降序排列（无记录的按 fallbackMs 取值，默认 Infinity 保证新测试不被饿着），耗时相同保持原顺序。 */
@@ -456,7 +461,7 @@ async function main() {
     return;
   }
   if (opts.help) {
-    console.log("用法：node scripts/test-frontend-browser.mjs [--list] [--jobs N] [--shard i/N] [--filter <子串>] [文件名...]");
+    console.log("用法：node scripts/test-frontend-browser.mjs [--list] [--jobs N] [--shard i/N] [--no-retry] [--filter <子串>] [文件名...]");
     return;
   }
   let jobs;
@@ -500,7 +505,9 @@ async function main() {
     process.exit(signal === "SIGINT" ? 130 : 143);
   };
 
+  const onActions = process.env.GITHUB_ACTIONS === "true";
   const failures = [];
+  const flaky = [];
   const durations = loadDurations();
   const startedAll = Date.now();
   try {
@@ -527,7 +534,7 @@ async function main() {
     // 冷缓存（尚无本地 browser-durations.json，如 CI）用默认权重避免未列出的快测拿到 Infinity 挤在头部慢测前面；
     // 有本地实测记录时，新增未记录的测试仍按 Infinity 优先起跑。
     const fallbackMs = Object.keys(durations).length > 0 ? Number.POSITIVE_INFINITY : DEFAULT_SHARD_WEIGHT_MS;
-    await runPool(orderByDuration(files, scheduleDurations, fallbackMs), jobs, async (rel, _idx, lane) => {
+    const runFile = async (rel, lane) => {
       const t0 = Date.now();
       const timeoutMs = resolveBrowserTestTimeout(rel);
       const testEnv = { ...childEnv, MOSS_VITE_CACHE_DIR: join(VITE_CACHE_ROOT, `lane-${lane}`) };
@@ -540,24 +547,55 @@ async function main() {
       durations[rel] = elapsedMs;
       if (!res.timedOut && !res.error) {
         console.log(`  PASS ${rel} (${elapsedMs} ms)`);
-      } else {
-        const reason = res.timedOut
-          ? `超时，上限 ${timeoutMs / 1000} 秒`
-          : `exit=${res.error.code ?? res.error.signal ?? "err"}`;
-        console.error(`  FAIL ${rel} (${reason}, ${elapsedMs} ms)`);
-        if (res.stdout?.trim()) console.error(res.stdout.trim());
-        if (res.stderr?.trim()) console.error(res.stderr.trim());
-        else if (res.error) console.error(res.error.message);
-        if (process.env.GITHUB_ACTIONS === "true") {
-          console.log(githubErrorAnnotation(`frontend/${rel}`, `${rel} ${reason}`, res.stderr || res.stdout || res.error?.message || ""));
-        }
-        failures.push(rel);
+        return null;
       }
+      const reason = res.timedOut
+        ? `超时，上限 ${timeoutMs / 1000} 秒`
+        : `exit=${res.error.code ?? res.error.signal ?? "err"}`;
+      console.error(`  FAIL ${rel} (${reason}, ${elapsedMs} ms)`);
+      if (res.stdout?.trim()) console.error(res.stdout.trim());
+      if (res.stderr?.trim()) console.error(res.stderr.trim());
+      else if (res.error) console.error(res.error.message);
+      return {
+        rel, reason, timedOut: res.timedOut, timeoutMs,
+        output: res.stderr || res.stdout || res.error?.message || "",
+        allOutput: `${res.stdout}\n${res.stderr}`,
+      };
+    };
+    const fail = ({ rel, reason, output }) => {
+      if (onActions) console.log(githubErrorAnnotation(`frontend/${rel}`, `${rel} ${reason}`, output));
+      failures.push(rel);
+    };
+    const retryable = [];
+    const canRetry = (failure) => {
+      if (!onActions || !opts.retry) return false;
+      const run = { ...failure, output: failure.allOutput, elapsedMs: Date.now() - startedAll };
+      const block = browserRetryBlock(failure.rel, run, { frontendDir: FRONTEND_DIR });
+      if (block) console.log(`==> 不重跑 ${failure.rel}：${block}`);
+      return !block;
+    };
+    await runPool(orderByDuration(files, scheduleDurations, fallbackMs), jobs, async (rel, _idx, lane) => {
+      const failure = await runFile(rel, lane);
+      if (!failure) return;
+      if (canRetry(failure)) retryable.push(failure);
+      else fail(failure);
     }, {
       isExclusive: (rel) => exclusiveTests.has(rel),
       // 2-vCPU CI（jobs <= 2）上软件 WebGL 与墙钟/rAF 严格断言测试必须独占槽位，避免与并行用例争抢双核
       isSolo: (rel) => jobs <= 2 && SOLO_LOW_CONCURRENCY_BROWSER_TESTS.has(rel),
     });
+    for (const first of retryable) {
+      // 前面的重跑可能已用掉时间，再确认一次
+      if (!canRetry(first)) {
+        fail(first);
+        continue;
+      }
+      console.log(`==> 重跑一次 ${first.rel}`);
+      const second = await runFile(first.rel, 0);
+      if (second) fail(second);
+      else flaky.push({ file: `frontend/${first.rel}`, title: first.rel, output: `${first.reason}\n${first.output}` });
+    }
+    for (const line of flakyAnnotations(flaky)) console.log(line);
   } finally {
     if (signalCleanupInstalled) {
       process.off("SIGINT", onSignal);
@@ -573,7 +611,8 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  console.log(`\n前端浏览器测试全部通过（${files.length}/${files.length}，${totalSec}s）`);
+  const flakyNote = flaky.length > 0 ? `，其中 ${flaky.length} 个重跑后才通过：${flaky.map((item) => item.title).join(", ")}` : "";
+  console.log(`\n前端浏览器测试全部通过（${files.length}/${files.length}，${totalSec}s${flakyNote}）`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -10,6 +10,7 @@ import {
   findLinkCapacity,
   findRegisteredMachine,
   formatLinkHistoryTime,
+  linkCapacityParts,
   linkCapacityText,
   linkCheckBody,
   linkCheckTarget,
@@ -45,6 +46,11 @@ test("机器体检（r108）：按机器找记录，结果说明写清每秒行�
   );
   assert.equal(linkCapacityText(null), null);
   assert.equal(linkCapacityText({ lines_per_sec: 0 }), null);
+  assert.deepEqual(linkCapacityParts(status.targets[0]), {
+    shortValue: "812 行/秒",
+    detailText: "每秒约能送 812 行 · 照片（0.1 mm 行距）建议不超过 4140 mm/min",
+  });
+  assert.equal(linkCapacityParts(null), null);
 });
 
 test("机器体检（r109）：取机器名优先名册 display_name、无则回退连接描述，历史最多展示最近 5 条", () => {
@@ -162,7 +168,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
   const server = await getViteSsrServer();
   try {
     const { MachineCheckupCard } = await server.ssrLoadModule("/src/shared/ai/components/MachineCheckupCard.jsx");
-    const { TestCardCard } = await server.ssrLoadModule("/src/features/materials/TestCardCard.jsx");
+    const { TestBurnSheet } = await server.ssrLoadModule("/src/features/materials/TestBurnSheet.jsx");
     const { AiCenterPage } = await server.ssrLoadModule("/src/pages/AiCenterPage.jsx");
     const { createInitialLabMatrixState } = await server.ssrLoadModule("/src/features/materials/lab/useLabMatrixState.js");
     const { TestBurnBoard } = await server.ssrLoadModule("/src/features/materials/TestBurnBoard.jsx");
@@ -216,30 +222,21 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     );
     const webAiPageHtml = renderTool("checkup");
     const list = renderTool("");
-    const card = renderTool("card");
     const testing = renderTool("testing");
     assert.doesNotMatch(webAiPageHtml, /ai-center-lead|AI 中心集中放/, "不放介绍空话（r136）");
     assert.equal((webAiPageHtml.match(/>连接设备</g) || []).length, 1, "整页只留一个连接设备按钮");
     assert.equal((webAiPageHtml.match(/>未连接</g) || []).length, 1, "整页只有一处未连接状态");
     assert.match(list, /advanced-checkup/);
     assert.match(list, /advanced-testing/);
+    assert.match(list, /advanced-records/);
+    assert.doesNotMatch(list, /advanced-card|advanced-read/, "综合测试卡与拍照读卡已并入材料页试刻，不再放在设置 → 高级");
     assert.match(webAiPageHtml, /id="ai-tuning-connection-bar"/);
     assert.match(webAiPageHtml, /id="ai-tuning-machine"[^>]*>未连接</);
     assert.match(webAiPageHtml, /id="ai-tuning-connect"[\s\S]*?连接设备/);
     assert.match(webAiPageHtml, /id="ai-link-check"/);
-    assert.match(card, /id="ai-test-card"/);
-    assert.match(card, /id="ai-laser-class"/);
-    assert.match(card, /id="ai-test-card-open"[\s\S]*?去材料实验室生成并烧制/);
-    assert.equal((card.match(/>连接设备</g) || []).length, 1);
-    assert.equal((card.match(/>未连接</g) || []).length, 1);
-    assert.equal((card.match(/去材料实验室生成并烧制/g) || []).length, 1);
     assert.ok(
       webAiPageHtml.indexOf('id="ai-tuning-connection-bar"') < webAiPageHtml.indexOf('id="ai-link-check"'),
       "统一连接状态栏必须位于 AI 调机顶部",
-    );
-    assert.ok(
-      list.indexOf("advanced-checkup") < list.indexOf("advanced-card"),
-      "综合测试卡卡片必须排在机器体检卡下面（同一分组）",
     );
     // 联调内容直接平铺在「AI 测试与验收」内，不再套外层折叠栏与重复页名
     assert.doesNotMatch(testing, /id="voice-group-ai-bench-hub"|AI 联调与测试|data-voice-group-header/);
@@ -266,32 +263,87 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     assert.match(webAiConnectedHtml, /id="ai-tuning-machine"[^>]*title="192\.168\.1\.10:23"[^>]*>Studio-3020</);
     assert.doesNotMatch(webAiConnectedHtml, /id="ai-tuning-connect"/);
 
-    // 3b) 综合测试卡卡片不含重复机器徽章与连接按钮，保留激光器选择、跳转主按钮与源码安全守卫
-    const cardDisconnectedHtml = renderToStaticMarkup(
-      React.createElement(TestCardCard, {
+    // 3b) 综合测试卡并入材料页试刻弹层（TestBurnSheet）：保留激光器功率档、空库/读库失败/未连接明确去处与安全守卫
+    const baseTestBurn = {
+      running: false,
+      matrixBusy: false,
+      matrixId: "",
+      matrixPreview: null,
+      matrixTestType: "card",
+      matrixMode: "raster",
+      matrixRows: 5,
+      matrixCols: 5,
+      matrixIntervalCount: 9,
+      matrixLabels: true,
+      laserClass: "diode_low",
+      estimate: null,
+      stale: false,
+      matrixStatus: "",
+      matrixStatusKind: "",
+      matrixSendState: null,
+      savingCell: false,
+      changeMatrixMode: () => {},
+      setMatrixTestType: () => {},
+      setLaserClass: () => {},
+      clearReadyStatus: () => {},
+    };
+    const fakeMachine = { connected: false, registeredMachine: null, target: "", limits: { x_travel_mm: 100, y_travel_mm: 100 } };
+    const cardSheetHtml = renderToStaticMarkup(
+      React.createElement(TestBurnSheet, {
+        open: true,
+        initialMode: "card",
+        material: "椴木",
+        thickness: "3",
         connectionStatus: { connected: false },
-        onNavigate: () => {},
-      }),
-    );
-    assert.doesNotMatch(cardDisconnectedHtml, /id="ai-test-card-machine"|id="ai-test-card-connect"/);
-    assert.match(cardDisconnectedHtml, /id="ai-laser-class"/);
-    assert.match(cardDisconnectedHtml, /id="ai-test-card-open"/);
-
-    const cardConnectedHtml = renderToStaticMarkup(
-      React.createElement(TestCardCard, {
-        connectionStatus: {
-          connected: true,
-          targetKey: "network:192.168.1.10:23",
-          machine: { id: "m-1", display_name: "Studio-3020", kind: "network" },
+        library: {
+          ready: true,
+          loaded: true,
+          error: "",
+          readOnly: false,
+          materials: { 椴木: { thicknesses: { 3: { engrave: { raster: {} } } } } },
         },
-        onNavigate: () => {},
+        machine: fakeMachine,
+        testBurn: baseTestBurn,
       }),
     );
-    assert.doesNotMatch(cardConnectedHtml, /id="ai-test-card-machine"|id="ai-test-card-connect"/);
+    assert.match(cardSheetHtml, /data-testid="test-burn-laser-class"/, "综合测试卡保留激光头功率档选择");
+    assert.match(cardSheetHtml, /先连接雕刻机/, "未连接时试刻弹层明确引导连接雕刻机");
 
-    const testCardSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/materials/TestCardCard.jsx"), "utf8");
-    assert.doesNotMatch(testCardSrc, /\/api\/material-lab\/(?:send|preview)/, "AI 中心综合测试卡卡片不得直接生成或发送出光");
-    assert.doesNotMatch(testCardSrc, /\/api\/workflow/, "AI 中心综合测试卡卡片不得直接触发工作流发送");
+    const emptyLibSheetHtml = renderToStaticMarkup(
+      React.createElement(TestBurnSheet, {
+        open: true,
+        initialMode: "card",
+        connectionStatus: { connected: false },
+        library: { ready: true, loaded: true, error: "", readOnly: false, materials: {} },
+        machine: fakeMachine,
+        testBurn: baseTestBurn,
+        onRequestAddMaterial: () => {},
+      }),
+    );
+    assert.match(emptyLibSheetHtml, /data-testid="test-burn-library-empty"[\s\S]*?还没有材料/);
+    assert.match(emptyLibSheetHtml, /data-testid="test-burn-add-material-btn"[\s\S]*?添加一种材料/);
+    assert.match(emptyLibSheetHtml, /data-testid="test-burn-empty-read-btn"[\s\S]*?读以前刻过的卡/);
+    assert.doesNotMatch(emptyLibSheetHtml, /data-testid="test-burn-start-btn"/, "空材料库不显示开始试刻按钮");
+
+    const errorLibSheetHtml = renderToStaticMarkup(
+      React.createElement(TestBurnSheet, {
+        open: true,
+        initialMode: "card",
+        connectionStatus: { connected: false },
+        library: { ready: false, loaded: true, error: "读取超时", readOnly: false, materials: {} },
+        machine: fakeMachine,
+        testBurn: baseTestBurn,
+      }),
+    );
+    assert.match(errorLibSheetHtml, /data-testid="test-burn-library-error"[\s\S]*?读取超时/);
+    assert.match(errorLibSheetHtml, /data-testid="test-burn-library-retry"[\s\S]*?重试/);
+    assert.match(errorLibSheetHtml, /data-testid="test-burn-error-read-btn"[\s\S]*?读以前刻过的卡/);
+    assert.doesNotMatch(errorLibSheetHtml, /data-testid="test-burn-start-btn"/, "材料库读取失败不显示开始试刻按钮");
+
+    const useTestBurnSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/materials/useTestBurn.js"), "utf8");
+    const testBurnSheetSrc = readFileSync(path.join(FRONTEND_ROOT, "src/features/materials/TestBurnSheet.jsx"), "utf8");
+    assert.match(useTestBurnSrc, /action:\s*"set_laser_class"/, "useTestBurn 保留激光器功率档写回机器名册能力");
+    assert.doesNotMatch(testBurnSheetSrc, /\/api\/material-lab\/send|\/api\/workflow/, "TestBurnSheet 视图层不得绕过确认直接发送出光");
 
     // 3c) 跳转意图被材料实验室挂载读取一次后立即清除，下次进入恢复默认参数网格
     const prevSession = globalThis.sessionStorage;

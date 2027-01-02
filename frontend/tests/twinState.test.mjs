@@ -363,7 +363,7 @@ test("数字孪生运行态禁止切回演示刀路，且更新行程不在 setM
   assert.equal(canResetTwinToDemo({ jobStatus: "completed", jobSendResult: { running: false } }), true);
 
   const twinSource = readPageSource("features/twin/DeviceTwin.jsx");
-  assert.match(twinSource, /<option value="" disabled=\{isJobRunning\}>/);
+  assert.match(twinSource, /value: "",\s*disabled: isJobRunning,/);
   assert.match(twinSource, /if \(!canResetTwinToDemo\(\{ jobStatus, jobSendResult \}\)\) return false;/);
   assert.doesNotMatch(
     twinSource,
@@ -531,4 +531,98 @@ test("C1-1：数字孪生在未连接或跨通道不匹配时不串台、不显�
   );
   assert.match(sampleBlock, /resolveTwinChannelSyncState/);
   assert.match(sampleBlock, /if \(!sync\.canSampleTelemetry\)/);
+});
+
+test("TwinMonitor 实时报文状态与 TwinStageHud 出光功率文案（区分从未采样与曾采样后离线、功率不假设上限）", async () => {
+  const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const [{ TwinMonitor, resolveTwinTelemetryStatusView }, { TwinStageHudTop, formatTwinLaserHudLabel }] = await Promise.all([
+    ssrLoadModule("/src/features/twin/TwinMonitor.jsx"),
+    ssrLoadModule("/src/features/twin/TwinStageHud.jsx"),
+  ]);
+
+  // 1. 从未收到过报文：通道连着时写「尚未读取状态」，通道未连时写「所选通道未连接」，均不显示采样时间
+  assert.deepEqual(
+    resolveTwinTelemetryStatusView({
+      channelSync: { canSampleTelemetry: true },
+      effectiveTelemetry: { online: false, stateLabel: "未连接 / 无报文", tone: "neutral" },
+      lastTelemetryAt: null,
+    }),
+    { label: "尚未读取状态", tone: "neutral", timeText: "" },
+  );
+  assert.deepEqual(
+    resolveTwinTelemetryStatusView({
+      channelSync: { canSampleTelemetry: false },
+      effectiveTelemetry: { online: false, stateLabel: "未连接 / 无报文", tone: "neutral" },
+      lastTelemetryAt: null,
+    }),
+    { label: "所选通道未连接", tone: "neutral", timeText: "" },
+  );
+
+  // 2. 在线收到报文：展示真实控制器状态与采样时间
+  assert.deepEqual(
+    resolveTwinTelemetryStatusView({
+      channelSync: { canSampleTelemetry: true },
+      effectiveTelemetry: { online: true, stateLabel: "空闲", tone: "ok" },
+      lastTelemetryAt: "14:25:10",
+    }),
+    { label: "空闲", tone: "ok", timeText: "采样于 14:25:10" },
+  );
+
+  // 3. 曾经收到过报文、后来收不到报文或离线：不得写「尚未读取状态」，写明已收不到机器报文并保留最后采样时间
+  const lostWhileConnected = resolveTwinTelemetryStatusView({
+    channelSync: { canSampleTelemetry: true },
+    effectiveTelemetry: { online: false, stateLabel: "未连接 / 无报文", tone: "neutral" },
+    lastTelemetryAt: "14:25:10",
+  });
+  assert.equal(lostWhileConnected.label, "已收不到机器报文");
+  assert.equal(lostWhileConnected.tone, "warn");
+  assert.equal(lostWhileConnected.timeText, "最后采样于 14:25:10");
+
+  const lostAfterDisconnect = resolveTwinTelemetryStatusView({
+    channelSync: { canSampleTelemetry: false },
+    effectiveTelemetry: { online: false, stateLabel: "未连接 / 无报文", tone: "neutral" },
+    lastTelemetryAt: "14:25:10",
+  });
+  assert.equal(lostAfterDisconnect.label, "已离线 · 收不到机器报文");
+  assert.equal(lostAfterDisconnect.tone, "warn");
+  assert.equal(lostAfterDisconnect.timeText, "最后采样于 14:25:10");
+
+  const monitorOfflineHtml = renderToStaticMarkup(
+    React.createElement(TwinMonitor, {
+      connectionView: { modeLabel: "网络", targetText: "192.0.2.10:23", targetReady: true, statusText: "未连接", statusTone: "neutral" },
+      onOpenConnection: () => {},
+      effectiveTelemetry: { online: false, stateLabel: "未连接 / 无报文", tone: "neutral" },
+      channelSync: { channelConnected: false, canSampleTelemetry: false, reason: "所选通道未连接" },
+      lastTelemetryAt: "14:25:10",
+      sampleControllerStatus: () => {},
+      pollingTelemetry: false,
+      setPollingTelemetry: () => {},
+      hasZAxis: false,
+      hasBufferTelemetry: false,
+      safetySwitchStatus: { state: "unknown", text: "尚未读取控制器状态" },
+      peripherals: null,
+    }),
+  );
+  assert.match(monitorOfflineHtml, /已离线 · 收不到机器报文/);
+  assert.match(monitorOfflineHtml, /最后采样于 14:25:10/);
+  assert.doesNotMatch(monitorOfflineHtml, /尚未读取状态/);
+
+  // 4. TwinStageHudTop 出光功率文案：默认不假设上限，仅给可靠最大值时才附百分比
+  assert.equal(formatTwinLaserHudLabel({ laserOn: false, power: 450 }), "未出光");
+  assert.equal(formatTwinLaserHudLabel({ laserOn: true, power: 450 }), "出光，功率值 450");
+  assert.equal(formatTwinLaserHudLabel({ laserOn: true, power: 450 }, 1000), "出光，功率值 450（45%）");
+  assert.equal(formatTwinLaserHudLabel({ laserOn: true, power: 128 }, 255), "出光，功率值 128（50%）");
+  const hudHtml = renderToStaticMarkup(
+    React.createElement(TwinStageHudTop, {
+      hudCollapsed: false,
+      toggleHudCollapsed: () => {},
+      isDirectHardwareCoord: false,
+      pose: { laserOn: true, power: 450, feedRate: 1500 },
+      readoutX: 12.5,
+      readoutY: 24,
+      showReadoutZ: false,
+    }),
+  );
+  assert.match(hudHtml, /出光，功率值 450/);
 });

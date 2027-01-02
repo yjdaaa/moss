@@ -143,7 +143,7 @@ export function SettingsUpdateSection({
 
   const currentVersion = systemInfo?.version || fallbackVersion;
   const progressView = appUpdateProgressView(activeProgress);
-  const statusSubtitle = report
+  const statusSubtitle = errorText ? "检查失败" : report
     ? report.has_update
       ? `发现新版本 v${report.latest_version}${report.prerelease ? "（预览版）" : ""}`
       : "已经是最新的"
@@ -159,7 +159,7 @@ export function SettingsUpdateSection({
             actions={
               <Button
                 size="sm"
-                variant="pri"
+                variant={report?.has_update ? "sec" : "pri"}
                 id="settings-check-update-btn"
                 busy={checking}
                 onClick={() => void checkNow()}
@@ -189,7 +189,7 @@ export function SettingsUpdateSection({
               trailing={
                 <Button
                   size="sm"
-                  variant="pri"
+                  variant={report?.has_update ? "sec" : "pri"}
                   id="settings-check-update-btn"
                   busy={checking}
                   onClick={() => void checkNow()}
@@ -226,9 +226,7 @@ export function SettingsUpdateSection({
         </Group>
 
         {errorText ? (
-          <div className="m-sub-actions">
-            <Warn tone="error">{errorText}</Warn>
-          </div>
+          <Warn tone="error">{errorText}</Warn>
         ) : null}
 
         {report?.has_update ? (

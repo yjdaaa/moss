@@ -311,7 +311,7 @@ test("参数范围即时校验、删除元素同步移出图层、随画布序�
 
   assert.equal(layerModeReadonlyLabel("image"), "逐行刻");
   assert.equal(layerModeReadonlyLabel("engrave", { engraveVectorStyle: "outline" }), "只描边");
-  assert.equal(layerModeReadonlyLabel("engrave", { engraveVectorStyle: "fill" }), "涂满");
+  assert.equal(layerModeReadonlyLabel("engrave", { engraveVectorStyle: "fill" }), "填满");
   assert.equal(layerModeReadonlyLabel("cut"), "切穿，先里后外");
 
   // 归层 -> 删除元素自动移出；未变时保持同一引用

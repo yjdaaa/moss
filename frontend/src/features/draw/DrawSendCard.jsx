@@ -3,7 +3,7 @@ import { Download } from "lucide-react";
 import { DrawFeedback } from "./DrawFeedback.jsx";
 import { DrawJog } from "./DrawJog.jsx";
 import { DrawLiveOverride } from "./DrawLiveOverride.jsx";
-import { DrawRegistration } from "./DrawRegistration.jsx";
+import { DrawRegistration } from "../../shared/engrave/components/DrawRegistration.jsx";
 import { ORIGIN_LABELS, drawOriginKind } from "./drawFormat.js";
 import { drawTargetMissingText } from "../../shared/engrave/drawConnection.js";
 import {
@@ -130,8 +130,6 @@ export function DrawSendCard({
   previewNote = "",
   connectionStatus = null,
   dryRunEnabled = undefined,
-  connectionView = null,
-  onOpenConnection = null,
 }) {
   const status = result?.result?.status;
   const jobActive = isDrawJobActive({ result, workflowId, jobStatusUnknown, activeJobs });
@@ -252,9 +250,7 @@ export function DrawSendCard({
       <Group>
         {canActOnWorkflow ? <DrawFeedback workflowId={workflowId} origin={record?.feedback_origin}
           disabled={busy || previewStale || jobActive} onAdopt={adoptFeedbackWorkflow} /> : null}
-        {connectionView ? <Row id="draw-send-connection" title="雕刻机" subtitle={`${connectionView.modeLabel} · ${connectionView.targetText}`}
-          value={connectionView.statusText} chevron onClick={onOpenConnection} /> : null}
-        {pathUrl ? <Disclosure id="draw-raw-path" title={`查看原始刀路${previewStale ? "（上一版）" : ""}`} defaultOpen={layered}>
+        {pathUrl ? <Disclosure id="draw-raw-path" title={`查看原始刀路${previewStale ? "（上一版）" : ""}`}>
           <PreviewImage url={pathUrl} stale={previewStale} tone="dark" invert={result?.result?.artifacts?.mode === "raster"} layered={layered} />
         </Disclosure> : null}
         {canActOnWorkflow && web.gcode_download_url ? <Row id="draw-download-gcode-btn" leading={<Download size={18} aria-hidden="true" />}

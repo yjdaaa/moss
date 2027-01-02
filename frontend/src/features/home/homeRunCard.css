@@ -37,19 +37,19 @@
 
 /* 材料色背景混色：木头偏暖、亚克力/金属偏冷、未知中性 */
 .m-home-job[data-material-tint="wood"] {
-  --home-tint: #c98a3f;
+  --home-tint: var(--m-tint-wood);
 }
 
 .m-home-job[data-material-tint="wood-deep"] {
-  --home-tint: #8f5b34;
+  --home-tint: var(--m-tint-wood-deep);
 }
 
 .m-home-job[data-material-tint="acrylic"] {
-  --home-tint: #6db4c8;
+  --home-tint: var(--m-tint-acrylic);
 }
 
 .m-home-job[data-material-tint="metal"] {
-  --home-tint: #6a6f7c;
+  --home-tint: var(--m-tint-metal);
 }
 
 .m-home-job:not([data-material-tint="neutral"]) {
@@ -194,7 +194,7 @@ html[data-theme="dark"] .m-home-job:not([data-material-tint="neutral"]) {
 }
 
 .m-home-job-title {
-  font-size: 24px;
+  font-size: var(--m-fs-22);
   font-weight: 700;
   letter-spacing: -0.025em;
   line-height: 1.25;
@@ -243,7 +243,7 @@ html[data-theme="dark"] .m-home-job:not([data-material-tint="neutral"]) {
 .m-home-job-pct {
   display: inline-block;
   white-space: nowrap;
-  font-size: 60px;
+  font-size: var(--m-fs-hero);
   font-weight: 700;
   letter-spacing: -0.045em;
   line-height: 1;
@@ -257,14 +257,14 @@ html[data-theme="dark"] .m-home-job:not([data-material-tint="neutral"]) {
 
 .m-home-job-pct i {
   font-style: normal;
-  font-size: 28px;
+  font-size: var(--m-fs-22);
   font-weight: 700;
   margin-left: 3px;
   letter-spacing: 0;
 }
 
 .m-home-job-status-text {
-  font-size: 28px;
+  font-size: var(--m-fs-26);
   font-weight: 700;
   letter-spacing: -0.025em;
   line-height: 1.2;
@@ -408,11 +408,11 @@ html[data-theme="dark"] .m-home-job:not([data-material-tint="neutral"]) {
 }
 
 .m-home-job.is-compact .m-home-job-pct {
-  font-size: 38px;
+  font-size: var(--m-fs-30);
 }
 
 .m-home-job.is-compact .m-home-job-pct i {
-  font-size: 20px;
+  font-size: var(--m-fs-18);
 }
 
 .m-home-job.is-compact .m-home-job-status-text {
@@ -453,11 +453,11 @@ html[data-theme="dark"] .m-home-job:not([data-material-tint="neutral"]) {
   }
 
   html:not(.is-phone) .m-home-job:not(.is-compact) .m-home-job-pct {
-    font-size: 48px;
+    font-size: var(--m-fs-hero);
   }
 
   html:not(.is-phone) .m-home-job:not(.is-compact) .m-home-job-pct i {
-    font-size: 24px;
+    font-size: var(--m-fs-22);
   }
 
   html:not(.is-phone) .m-home-job:not(.is-compact) .m-home-job-acts .m-btn {
@@ -531,11 +531,11 @@ html.is-phone .m-home-job:not(.is-compact) .m-home-job-metrics {
 }
 
 html.is-phone .m-home-job:not(.is-compact) .m-home-job-pct {
-  font-size: 38px;
+  font-size: var(--m-fs-hero);
 }
 
 html.is-phone .m-home-job:not(.is-compact) .m-home-job-pct i {
-  font-size: 20px;
+  font-size: var(--m-fs-20);
 }
 
 html.is-phone .m-home-job:not(.is-compact) .m-home-job-status-text {
@@ -600,7 +600,7 @@ html.is-phone-landscape .m-home-job:not(.is-compact) .m-home-job-acts {
 /* 材料未知时的中性亮画板底（保证深色模式下 multiply 烧灼预览不发黑） */
 .m-cover.is-neutral-board {
   background-image: none;
-  background-color: #f4f4f6;
+  background-color: var(--m-neutral-board);
 }
 
 /* ---------- 竖放平板：正在雕刻大卡片横向铺开，多台自动两列 ---------- */
@@ -647,11 +647,11 @@ html.is-tablet-portrait .m-home-job:not(.is-compact) .m-home-job-title {
 }
 
 html.is-tablet-portrait .m-home-job:not(.is-compact) .m-home-job-pct {
-  font-size: 48px;
+  font-size: var(--m-fs-hero);
 }
 
 html.is-tablet-portrait .m-home-job:not(.is-compact) .m-home-job-pct i {
-  font-size: 24px;
+  font-size: var(--m-fs-22);
 }
 
 html.is-tablet-portrait .m-home-job:not(.is-compact) .m-home-job-acts .m-btn {

@@ -42,14 +42,18 @@ try {
   const scan = modal.locator("#conn-discover-btn");
   const chooser = modal.locator("#wb-discovered-controllers");
 
-  // 1. 找到 2 台：不替用户选第一个，给出选择框；选中后填入 IP 与端口
+  // 1. 找到 2 台：不替用户选第一个，给出 Picker 选择框；选中后填入 IP 与端口
   await scan.click();
   await chooser.waitFor();
   assert.equal(await host.inputValue(), "192.0.2.99", "多台时不自动改掉已填的 IP");
-  const options = await chooser.locator("option").allInnerTexts();
-  assert.deepEqual(options.slice(1), ["192.0.2.20:23 · fluidnc.local · FluidNC v3.7.8 · 空闲", "192.0.2.31:2323 · Grbl 1.1h · 报警锁定"]);
-  await chooser.selectOption("192.0.2.31:2323");
+  await chooser.click();
+  const picker = page.locator('[data-testid="wb-discovered-controllers-picker"]');
+  await picker.waitFor();
+  const options = await picker.locator('[role="option"]').allInnerTexts();
+  assert.deepEqual(options.map((t) => t.trim()), ["192.0.2.20:23 · fluidnc.local · FluidNC v3.7.8 · 空闲", "192.0.2.31:2323 · Grbl 1.1h · 报警锁定"]);
+  await picker.locator('[data-option-value="192.0.2.31:2323"]').click();
   assert.equal(await host.inputValue(), "192.0.2.31");
+  await page.waitForFunction(() => document.querySelector("#conn-telnet-port")?.value === "2323");
   assert.equal(await portInput.inputValue(), "2323", "端口跟着填入");
 
   // 2. 只找到 1 台：直接填入，选择框消失

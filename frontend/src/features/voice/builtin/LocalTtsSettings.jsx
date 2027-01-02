@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Play, Square } from "lucide-react";
-import { Button, LinkButton } from "../../../ui/index.js";
+import { Button, LinkButton, PickerSelect } from "../../../ui/index.js";
 import { voiceApi } from "../../../shared/voice/voiceApi.js";
 import { focusVoiceGroup, useVoiceSurfaceVisible } from "../../../ui/VoiceLayout.jsx";
 import {
@@ -193,17 +193,18 @@ export function LocalTtsSettings({
             </LinkButton>
           </span>
           {groups ? (
-            <select className="m-vm-select" value={String(form.tts_speaker)} disabled={speakerSaving} onChange={(e) => pickSpeaker(e.target.value)} id="voice-local-speaker">
-              {groups.map((group) => (
-                <optgroup key={group.label} label={group.label}>
-                  {group.options.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
+            <PickerSelect
+              id="voice-local-speaker"
+              title="本地合成音色"
+              value={String(form.tts_speaker)}
+              disabled={speakerSaving}
+              options={groups.map((group) => ({
+                key: group.label,
+                label: group.label,
+                options: group.options.map((option) => ({ value: String(option.value), label: option.label })),
+              }))}
+              onSelect={(next) => pickSpeaker(next)}
+            />
           ) : (
             <>
               <div className="m-field-box">
@@ -232,18 +233,13 @@ export function LocalTtsSettings({
         <label className="m-vm-field">
           <span>{form.tts_model === "qwen3_tts_1_7b" ? "本地合成语速（说话指令档位）" : "本地合成语速（0.5 ~ 2.0）"}</span>
           {form.tts_model === "qwen3_tts_1_7b" ? (
-            <select
-              className="m-vm-select"
-              value={normalizeQwen3Tts17bSpeed(form.tts_speed)}
-              onChange={(e) => update("tts_speed", e.target.value)}
+            <PickerSelect
               id="voice-local-speed"
-            >
-              {QWEN3_TTS_1_7B_SPEED_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              title="本地合成语速"
+              value={normalizeQwen3Tts17bSpeed(form.tts_speed)}
+              options={QWEN3_TTS_1_7B_SPEED_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))}
+              onSelect={(next) => update("tts_speed", next)}
+            />
           ) : (
             <div className="m-field-box">
               <input className="m-field-input" inputMode="decimal" value={form.tts_speed} onChange={(e) => update("tts_speed", e.target.value)} id="voice-local-speed" />

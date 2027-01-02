@@ -43,6 +43,7 @@ try{
   assert.equal(await page.locator('#voice-speaker-calibration').count(),0,'不足 2 人不显示标定区');
   assert.equal(await page.getByRole('button',{name:'录测试音'}).count(),0,'不足 2 人不显示录测试音');
   assert.match(await page.locator('#voice-speaker-prereq').innerText(),/让小智记住我的习惯/,'前提写在开关旁边');
+  assert.doesNotMatch(await page.locator('[data-speaker-card]').innerText(), /未登记 · 0\/3/);
   const button=page.getByRole('button',{name:'开始三段登记'});
   assert(await button.isDisabled());
   await page.getByLabel('姓名').fill('合成用户');

@@ -31,13 +31,18 @@ after(async () => {
 // 每个用例开始前走真实的“已确认停稳”接口清掉，相当于操作者已到现场核实。
 beforeEach(async () => {
   const targets = await (await fetch(`${API_BASE}/api/jobs/stop-targets`)).json();
-  for (const job of targets.result?.jobs || []) {
+  const ackIds = new Set([
+    ...(targets.result?.jobs || []).map((job) => job.job_id),
+    ...(targets.result?.manual_air_off_alerts || []).map((alert) => alert.job_id),
+  ]);
+  for (const jobId of ackIds) {
+    if (!jobId) continue;
     const res = await fetch(`${API_BASE}/api/jobs/acknowledge-stop`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ job_id: job.job_id, confirmed: true }),
+      body: JSON.stringify({ job_id: jobId, confirmed: true }),
     });
-    assert.equal(res.status, 200, `清理待确认停止任务失败: ${job.job_id}`);
+    assert.equal(res.status, 200, `清理待确认停止/气泵任务失败: ${jobId}`);
   }
   // API 套件及前一个用例可能仍连着另一台回环模拟器。各用例独立握手。
   const disconnected = await fetch(API_BASE + "/api/connection/disconnect", {
@@ -214,7 +219,7 @@ test("[UI-04] 首页写字: 实心扫描填充真实生效 + 先走边框二次�
   try {
     await makeText(page, rec, "OK", 8);
     const preview = page.waitForResponse((r) => r.url().endsWith("/api/text-task/generate") && r.request().postDataJSON()?.text_fill === "fill");
-    await page.getByRole("radio", { name: "填实", exact: true }).click();
+    await page.getByRole("radio", { name: "填满", exact: true }).click();
     const generated = await (await preview).json();
     await fresh(page);
     const fill = generated.result.artifacts.fill_options;
@@ -621,6 +626,195 @@ test("[UI-08] 设备页现场移头与对刀原点: 未探测时按钮禁用，�
     assert.equal((await jog).postDataJSON().confirmed, true);
     const jogLines = rec.lines.slice(linesBefore);
     assert.ok(jogLines.includes("M5") && jogLines.includes("G91") && jogLines.includes("G90"), `点动须包含关光与 G91/G90 恢复: ${jogLines.join(" | ")}`);
+  } catch (error) {
+    await diagnose(error);
+  } finally {
+    await context.close();
+    rec.close();
+  }
+});
+
+test("[UI-09] 统一两点对位全流程（FakeGrbl）：开刻弹层单次点击展开、点动确认移动、点射确认出光、记录两点并生成对位预览", async () => {
+  const rec = await startRecordingGrbl({ ackDelayMs: 0, trackPosition: true });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const page = await context.newPage();
+  const diagnose = traceApi(page);
+  try {
+    await makeText(page, rec, "MOSS", 12);
+    await page.getByTestId("make-row-more").click();
+    await page.getByTestId("make-more-sheet").waitFor();
+
+    // 1. 单次点击即展开（无套娃折叠），未开启点动前不显示十字方向键
+    await page.locator("#wb-registration-toggle").click();
+    await page.locator("#wb-reg-arm-jog").waitFor();
+    assert.equal(await page.getByRole("group", { name: "十字点动方向" }).count(), 0);
+    assert.equal(await page.locator("#wb-reg-preview").isDisabled(), true);
+
+    // 2. 选自定义设计点 (0, 0) 与 (20, 0)，确保距离确定且与点动一致
+    await page.locator("#wb-reg-anchor-1").click();
+    await page.getByTestId("wb-reg-anchor-1-picker").getByRole("option", { name: /自定义/ }).click();
+    await page.locator("#wb-reg-custom-1-x").fill("0");
+    await page.locator("#wb-reg-custom-1-y").fill("0");
+
+    await page.locator("#wb-reg-anchor-2").click();
+    await page.getByTestId("wb-reg-anchor-2-picker").getByRole("option", { name: /自定义/ }).click();
+    await page.locator("#wb-reg-custom-2-x").fill("20");
+    await page.locator("#wb-reg-custom-2-y").fill("0");
+
+    // 3. 记录第 1 个标记点（MPOS 0, 0）
+    await page.locator("#wb-reg-record-1").click();
+    await page.locator("#wb-registration").filter({ hasText: /已记下 0\.00, 0\.00（MPOS）/ }).waitFor();
+
+    // 4. 开启点动（先安全确认），选 10 mm 步长向右移动两次到 (20, 0)
+    await page.locator("#wb-reg-arm-jog").click();
+    const armConfirm = dialog(page).getByRole("button", { name: "开启点动", exact: true });
+    await armConfirm.waitFor();
+    await armConfirm.click();
+    await dialog(page).waitFor({ state: "detached" });
+
+    await page.locator("#wb-reg-step").getByRole("radio", { name: "10 mm", exact: true }).click();
+    await page.locator("#wb-reg-jog-x\\+").click();
+    await waitFor(() => Math.abs(rec.getPosition().x - 10) < 0.01, "第一次点动应使 FakeGrbl 移至 X=10");
+    await page.locator("#wb-reg-jog-x\\+").click();
+    await waitFor(() => Math.abs(rec.getPosition().x - 20) < 0.01, "第二次点动应使 FakeGrbl 移至 X=20");
+
+    // 5. 低功率点射：默认关闭，打开后点「照一下」必须先弹含护目镜提醒的确认框，确认后才发 M3/M5
+    const linesBeforeFire = rec.lines.length;
+    await page.locator("#wb-reg-pointer-enable").click();
+    await page.locator("#wb-reg-pointer-fire").click();
+    const fireDlg = dialog(page);
+    await fireDlg.waitFor();
+    assert.match(await fireDlg.innerText(), /护目镜/);
+    await fireDlg.locator('[data-dialog-action="confirm"]').click();
+    await fireDlg.waitFor({ state: "detached" });
+    await waitFor(
+      () => rec.lines.slice(linesBeforeFire).some((l) => /^M3\s+S/i.test(l)) && rec.lines.slice(linesBeforeFire).some((l) => /^M5\b/i.test(l)),
+      "确认点射后模拟器必须收到 M3 出光与 M5 关光",
+    );
+
+    // 6. 记录第 2 个标记点（MPOS 20, 0）并生成对位预览
+    await page.locator("#wb-reg-record-2").click();
+    await page.locator("#wb-registration").filter({ hasText: /已记下 20\.00, 0\.00（MPOS）/ }).waitFor();
+    assert.equal(await page.locator("#wb-reg-preview").isDisabled(), false);
+
+    const previewReq = page.waitForResponse((res) => res.url().endsWith("/api/registration/preview") && res.status() === 200);
+    await page.locator("#wb-reg-preview").click();
+    const previewJson = await (await previewReq).json();
+    assert.equal(previewJson.success, true, "对位预览接口应成功返回");
+    await page.locator("#wb-reg-result").waitFor();
+    assert.match(await page.locator("#wb-reg-result").innerText(), /旋转/);
+
+    // 7. 「重新来」清空两点并自动关闭点动与点射
+    await page.locator("#wb-reg-reset").click();
+    assert.equal(await page.getByRole("group", { name: "十字点动方向" }).count(), 0);
+    assert.equal(await page.locator("#wb-reg-pointer-fire").count(), 0);
+    assert.equal(await page.locator("#wb-reg-preview").isDisabled(), true);
+  } catch (error) {
+    await diagnose(error);
+  } finally {
+    await context.close();
+    rec.close();
+  }
+});
+
+test("[UI-10] 紧急红条同任务停稳+气泵合一（真实 moss-host + FakeGrbl 断线）：单条第 1 档展示与一次确认同时清除两端记录", async () => {
+  const rec = await startRecordingGrbl({
+    ackDelayMs: 25,
+    dropAfterPattern: /^M8\b/i,
+    dropAfterLinesFollowingMatch: 2,
+  });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const page = await context.newPage();
+  const diagnose = traceApi(page);
+  try {
+    await page.goto(API_BASE + "/");
+    await connect(page, rec.port);
+
+    // 1. 通过真实首页「打开文件」上传含 M8 气泵指令的 G-code，开刻途中由模拟器主动断开 TCP 触发断线
+    const gcodeLines = [
+      "G21",
+      "G90",
+      "M8",
+      "M4 S120",
+      ...Array.from({ length: 30 }, (_, i) => `G1 X${(i + 1).toFixed(1)} Y0.0 F1200`),
+      "M5",
+      "M9",
+    ];
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.getByTestId("home-make-gcode").click(),
+    ]);
+    await chooser.setFiles({
+      name: "e2e_air_drop.gcode",
+      mimeType: "text/plain",
+      buffer: Buffer.from(`${gcodeLines.join("\n")}\n`, "utf8"),
+    });
+    await fresh(page);
+
+    await page.getByTestId("make-primary-btn").filter({ hasText: "开始雕刻" }).click();
+    const confirmSend = dialog(page).getByRole("button", { name: "确认开刻", exact: true });
+    await confirmSend.waitFor();
+    await confirmSend.click();
+    await dialog(page).waitFor({ state: "detached" });
+
+    // 2. 等待真实后端在断线后把同一 job_id 同时写入 uncertain_jobs 与 manual_air_off_alerts
+    let matchedJobId = "";
+    let confirmToken;
+    const deadline = Date.now() + STEP_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const res = await (await fetch(`${API_BASE}/api/jobs/stop-targets`)).json();
+      const jobs = res.result?.jobs || [];
+      const airs = res.result?.manual_air_off_alerts || [];
+      const hit = jobs.find((j) => j.state === "unknown" && airs.some((a) => a.job_id === j.job_id));
+      if (hit) {
+        matchedJobId = hit.job_id;
+        confirmToken = hit.confirm_token;
+        assert.ok(typeof confirmToken === "string" && confirmToken.length > 0);
+        assert.equal(hit.clears_stop, true);
+        assert.equal(hit.clears_air, true);
+        assert.equal(airs.find((a) => a.job_id === matchedJobId).confirm_token, confirmToken);
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    assert.ok(matchedJobId, "真实 moss-host 在含 M8 断线后必须对同一 job_id 同时产生停机未确认与气泵提醒");
+
+    // 3. 真实前端红条必须将同任务两类合为 1 条（第 1 档，无“还有 1 条”），单按钮写明「已确认停稳并关气泵」
+    const bar = page.locator("#emergency-alert-bar");
+    await bar.waitFor({ state: "visible", timeout: STEP_TIMEOUT_MS });
+    assert.equal(await bar.getAttribute("data-emergency-count"), "1", "同 job_id 两类提醒必须合为 1 条展示");
+    assert.equal(await page.getByTestId("emergency-more-toggle").count(), 0, "合一后不得再拆成“还有 1 条”");
+    const barText = await bar.innerText();
+    assert.match(barText, /停机结果未确认，且请手动关闭气泵/);
+    assert.match(barText, /激光已熄灭.*激光头已停稳.*气泵已手动关闭/);
+    assert.equal((await page.getByTestId("emergency-primary-action").innerText()).trim(), "已确认停稳并关气泵");
+
+    // 4. 点红条主按钮弹出确认框，确认框逐项写全三项，确认后发一次 /api/jobs/acknowledge-stop 并同时清空后端两端记录
+    await page.getByTestId("emergency-primary-action").click();
+    const ackDlg = dialog(page);
+    await ackDlg.waitFor();
+    const ackDlgText = await ackDlg.innerText();
+    assert.match(ackDlgText, /激光已熄灭/);
+    assert.match(ackDlgText, /激光头已完全停稳/);
+    assert.match(ackDlgText, /气泵已手动关闭/);
+
+    const ackResponsePromise = page.waitForResponse(
+      (res) => res.url().endsWith("/api/jobs/acknowledge-stop") && res.request().method() === "POST",
+    );
+    await ackDlg.locator('[data-dialog-action="confirm"]').click();
+    const ackResponse = await ackResponsePromise;
+    assert.equal(ackResponse.status(), 200);
+    const ackReqBody = ackResponse.request().postDataJSON();
+    assert.deepEqual(ackReqBody, { job_id: matchedJobId, confirmed: true, confirm_token: confirmToken });
+    const ackJson = await ackResponse.json();
+    assert.equal(ackJson.success, true);
+    assert.equal(ackJson.result?.acknowledged, true);
+    assert.equal(ackJson.result?.air_off_acknowledged, true);
+
+    await bar.waitFor({ state: "detached", timeout: STEP_TIMEOUT_MS });
+    const afterTargets = await (await fetch(`${API_BASE}/api/jobs/stop-targets`)).json();
+    assert.deepEqual(afterTargets.result?.jobs || [], [], "确认后后端 uncertain_jobs 应清空");
+    assert.deepEqual(afterTargets.result?.manual_air_off_alerts || [], [], "确认后后端 manual_air_off_alerts 应同步清空");
   } catch (error) {
     await diagnose(error);
   } finally {

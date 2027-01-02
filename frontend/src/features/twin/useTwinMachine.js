@@ -82,10 +82,17 @@ export function useTwinMachine({ connectionStatus, selectedWorkflowId, driveMode
   const [liveFeatures, setLiveFeatures] = useState(() => channelSync.liveFeatures);
   const connTargetKey = connectionTargetKey(currentConnForm);
   const prevConnTargetRef = useRef(connTargetKey);
+  const [telemetry, setTelemetry] = useState(() => parseGrblStatusReport(""));
+  const [pollingTelemetry, setPollingTelemetry] = useState(false);
+  const [probingDevice, setProbingDevice] = useState(false);
+  const [lastTelemetryAt, setLastTelemetryAt] = useState(null);
+
   useEffect(() => {
     if (prevConnTargetRef.current !== connTargetKey) {
       prevConnTargetRef.current = connTargetKey;
       setLiveFeatures(null);
+      setTelemetry(parseGrblStatusReport(""));
+      setLastTelemetryAt(null);
     }
   }, [connTargetKey]);
   useEffect(() => {
@@ -186,11 +193,6 @@ export function useTwinMachine({ connectionStatus, selectedWorkflowId, driveMode
       void showAlert(res.error || "恢复固件行程失败", { title: "未恢复行程", tone: "warning" });
     }
   }, []);
-  const [telemetry, setTelemetry] = useState(() => parseGrblStatusReport(""));
-  const [pollingTelemetry, setPollingTelemetry] = useState(false);
-  const [probingDevice, setProbingDevice] = useState(false);
-  const [lastTelemetryAt, setLastTelemetryAt] = useState(null);
-
   // 任务实时下发同步状态（由 useTwinJobStream 统一管理 SSE 订阅与 1s 轮询降级）
   const {
     status: jobStatus,
@@ -207,19 +209,18 @@ export function useTwinMachine({ connectionStatus, selectedWorkflowId, driveMode
     getConnectionStatus: () => connectionStatusRef.current,
     onTelemetry: (parsed) => {
       setTelemetry((prev) => (prev?.raw === parsed.raw ? prev : parsed));
-      setLastTelemetryAt(new Date().toLocaleTimeString());
+      if (parsed?.online) setLastTelemetryAt(new Date().toLocaleTimeString());
     },
   });
 
   // 多设备同连单台激光机时，仅在所选通道与已连接目标一致时同步后台单字节 `?` 的实时 `<...>` 报文；
-  // 切到未连接通道或断开连接时清空实时坐标与外设并停掉自动刷新，避免跨通道串台。
+  // 切到未连接通道或断开连接时清空实时坐标与外设并停掉自动刷新（同目标断连保留最后采样时间），避免跨通道串台。
   useEffect(() => {
     if (!channelSync.channelConnected) {
       setPollingTelemetry(false);
       telemetryAbortRef.current?.abort();
       telemetryAbortRef.current = null;
       setTelemetry((prev) => (prev?.online || prev?.raw ? parseGrblStatusReport("") : prev));
-      setLastTelemetryAt(null);
       return;
     }
     const raw = channelSync.liveStatusRaw;
@@ -361,8 +362,8 @@ export function useTwinMachine({ connectionStatus, selectedWorkflowId, driveMode
         const parsed = parseGrblStatusReport(detail, String(res.data.result || ""));
         recordControllerOverride(postForm, parsed);
         setTelemetry(parsed);
-        setLastTelemetryAt(new Date().toLocaleTimeString());
         if (parsed.online) {
+          setLastTelemetryAt(new Date().toLocaleTimeString());
           setConnectionStatus?.((prev) =>
             resolveTwinChannelSyncState(prev, postForm).channelConnected
               ? {
@@ -375,15 +376,11 @@ export function useTwinMachine({ connectionStatus, selectedWorkflowId, driveMode
         }
         return parsed;
       }
-      if (!silent) {
-        const msg = res.data?.result || "控制器未返回实时状态报告";
-        setTelemetry(parseGrblStatusReport("", msg));
-      }
+      const msg = res.data?.result || "控制器未返回实时状态报告";
+      setTelemetry(parseGrblStatusReport("", msg));
     } catch (err) {
       if (!mountedRef.current || telemetrySeqRef.current !== seq) return null;
-      if (!silent) {
-        setTelemetry(parseGrblStatusReport("", err?.message || "状态查询异常"));
-      }
+      setTelemetry(parseGrblStatusReport("", err?.message || "状态查询异常"));
     } finally {
       if (telemetryAbortRef.current === controller) {
         telemetryAbortRef.current = null;

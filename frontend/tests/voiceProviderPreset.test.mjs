@@ -3,40 +3,25 @@ import test from "node:test";
 
 import {
   EXPERIENCE_KEYS,
-  RECOMMENDED_LOCAL_MODELS,
+  VOICE_SCHEME_CARDS,
   localGroupPatch,
   localSettingsForm,
-  recommendedInstallView,
+  schemeCardView,
 } from "../src/shared/voice/voiceState.js";
 
-test("n213 ④⑤ 推荐方案安装状态：缺哪几个、下载中、已装好", () => {
-  const rec = RECOMMENDED_LOCAL_MODELS;
-  const model = (id, extra = {}) => ({ id, label: `L-${id}`, size: 100, installed: false, kind: "x", ...extra });
-  assert.equal(recommendedInstallView([]).ready, false, "清单没读到时不报已装好");
-  const none = recommendedInstallView([model(rec.vad), model(rec.asr), model(rec.tts)]);
-  assert.equal(none.installed, false);
-  assert.deepEqual(none.missing.map((item) => item.id), [rec.vad, rec.asr, rec.tts]);
-  assert.deepEqual(none.toStart.map((item) => item.id), [rec.vad, rec.asr, rec.tts]);
-  assert.match(none.text, /推荐方案还缺 3 个模型/);
-  assert.equal(none.buttonLabel, "一键安装推荐方案");
-  const all = recommendedInstallView([model(rec.vad, { installed: true }), model(rec.asr, { installed: true }), model(rec.tts, { installed: true })]);
-  assert.equal(all.installed, true);
-  assert.equal(all.text, "推荐方案已装好");
-  assert.equal(all.buttonLabel, "");
-  const downloading = recommendedInstallView([
-    model(rec.vad, { installed: true }),
-    model(rec.asr, { progress: { state: "downloading", done: 50, total: 100 } }),
-    model(rec.tts),
-  ]);
-  assert.equal(downloading.downloading, true);
-  assert.deepEqual(downloading.toStart.map((item) => item.id), [rec.tts], "只给还没在下载的模型发下载");
-  assert.match(downloading.text, /推荐方案下载中 \d+%/);
-  const failed = recommendedInstallView([
-    model(rec.vad, { installed: true }),
-    model(rec.asr, { progress: { state: "failed", message: "网络断了" } }),
-    model(rec.tts, { installed: true }),
-  ]);
-  assert.equal(failed.failedText, "网络断了");
+test("推荐方案按实际搭配列出缺项、下载进度、失败原因与可用状态", () => {
+  const rec = VOICE_SCHEME_CARDS.find((scheme) => scheme.id === "moss_recommended");
+  const ids = [rec.vad, rec.kws, rec.asr, rec.tts];
+  const view = (models) => schemeCardView(rec, { local: { models, settings: {} } });
+  assert.equal(view([]).primaryButton.disabled, true, "清单没读到时不能套用");
+  const models = ids.map((id) => ({ id, label: id, size: 100, installed: false }));
+  assert.deepEqual(view(models).missingModels.map((m) => m.id), ids);
+  models[1].progress = { state: "downloading", done: 50, total: 100 };
+  assert.match(view(models).primaryButton.label, /下载中 \d+%/);
+  assert.deepEqual(view(models).missingModels.filter((m) => !m.downloading).map((m) => m.id), [rec.vad, rec.asr, rec.tts]);
+  models[1].progress = { state: "failed", message: "网络断了" };
+  assert.equal(view(models).errorText, "网络断了");
+  assert.deepEqual(view(models.map((m) => ({ ...m, installed: true }))).missingModels, []);
 });
 
 test("对话体验保存不带 Jev 粗筛开关（只在“模型”标签切换）", () => {

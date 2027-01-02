@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../ui/appDialog.js";
+import {
+  EMERGENCY_KINDS,
+  formatEmergencyMachineLabel,
+  resolveEmergencyConfirmSpec,
+} from "../../shared/alerts/emergencyAlerts.js";
 import { emitDeviceLog } from "../../shared/device/deviceConnection.js";
 import { estopPressCount, onEstopPressed } from "../../shared/job/estopBus.js";
 import { createHeadSafeActionRunner, resolveHeadJogGuard } from "../../shared/device/registrationState.js";
@@ -46,6 +51,7 @@ export function useHomeData({
   activeJobsState,
   enabled = true,
   postJsonFn = postJson,
+  unlockTimeoutMs = 25_000,
 } = {}) {
   const [recentWorks, setRecentWorks] = useState([]);
   const [latestDraft, setLatestDraft] = useState(null);
@@ -153,98 +159,82 @@ export function useHomeData({
     });
   }, []);
 
-  // 1. 确认手动关气泵（经确认弹窗 + 后端 /api/jobs/acknowledge-stop）
-  const acknowledgeAirOff = useCallback(async (alert) => {
-    if (!alert?.jobId) return;
-    const ok = await showConfirm("请确认已经在机器旁手动关掉了气泵。", {
-      title: "确认已关闭气泵？",
+  const confirmEmergency = useCallback(async (item) => {
+    const count = estopPressCount();
+    const { message, ...options } = resolveEmergencyConfirmSpec(item);
+    const confirmed = await showConfirm(message, {
+      ...options,
       tone: "warning",
-      confirmText: "我已关闭气泵",
       cancelText: "取消",
+      priority: "emergency",
     });
-    if (!ok) return;
-    setBusyAction("air-off");
-    try {
-      await activeJobsRef.current?.acknowledgeAirOff?.(alert);
-    } finally {
-      setBusyAction("");
-    }
+    if (!confirmed || count !== estopPressCount()) return { ok: false, cancelled: true };
+    const jobs = activeJobsRef.current;
+    return item.kind === EMERGENCY_KINDS.HALT
+      ? jobs.acknowledgeStop(item.job)
+      : jobs.acknowledgeAirOff(item.alert);
   }, []);
 
-  // 2. 急停 / 停机未确认 → 确认停稳（经确认弹窗 + 后端 /api/jobs/acknowledge-stop）
-  const acknowledgeHalt = useCallback(async (job) => {
-    if (!job?.jobId) return;
-    const ok = await showConfirm(
-      "请确认已经在机器旁检查过：激光已熄灭、激光头已完全停稳，再移除停机提醒。",
-      {
-        title: "确认设备已停稳？",
-        tone: "warning",
-        confirmText: "已经停稳",
-        cancelText: "取消",
-      },
-    );
-    if (!ok) return;
-    setBusyAction("halt");
-    try {
-      await activeJobsRef.current?.acknowledgeStop?.(job);
-      void loadRecent({ silent: true });
-    } finally {
-      setBusyAction("");
-    }
-  }, [loadRecent]);
-
-  // 3. 解除报警（复用现有 registrationState::createHeadSafeActionRunner 的确认框与门禁）
-  const unlockGuardRef = useRef(null);
   const currentUnlockGuard = resolveHeadJogGuard({
     connectionForm: connectionForm || {},
     connectionStatus,
-    busy: Boolean(busyAction),
-    framingBusy: false,
     overlayStatus: "idle",
-    activeJobs: Array.isArray(activeJobs) ? activeJobs : [],
-    workingAction: busyAction === "unlock" ? "unlock" : "",
+    activeJobs,
+    workingAction: busyAction,
   });
-  unlockGuardRef.current = currentUnlockGuard;
 
-  const headRunnerRef = useRef(null);
-  if (!headRunnerRef.current) {
-    headRunnerRef.current = createHeadSafeActionRunner({
-      confirmFn: showConfirm,
-      postFn: (p, b) => postRef.current(p, b),
-      alertFn: showAlert,
+  const unlockAlarm = useCallback(async (item) => {
+    const count = estopPressCount();
+    const token = item.unlockToken;
+    let stateChanged = false;
+    let timedOut = false;
+    if (!token) return { ok: false, error: "未取得报警凭证，请刷新后重新核对" };
+    const machine = item.machineLabel || formatEmergencyMachineLabel(item.machineName, item.target);
+    const run = createHeadSafeActionRunner({
+      confirmFn: async (message, options) => (await showConfirm(message, {
+        ...options,
+        defaultFocus: "cancel",
+        priority: "emergency",
+        items: [{ label: "目标机器", value: machine }],
+      })) && count === estopPressCount(),
+      postFn: async (path, body) => {
+        if (count !== estopPressCount()) return { data: { result: "已按急停，本次未发送" } };
+        const res = await postRef.current(path, { ...body, unlock_token: token }, { timeoutMs: unlockTimeoutMs });
+        timedOut = Boolean(res.timedOut);
+        if (res.status === 409 && res.data?.detail?.error_code === "state_changed") {
+          stateChanged = true;
+        }
+        return res;
+      },
+      alertFn: (message, options) => options.tone === "info" && showAlert(message, options),
       onLog: (text, level) => emitDeviceLog("SAFE", text, level),
-      onWorkingChange: (kind) => setBusyAction(kind ? "unlock" : ""),
-      getLatestGuard: () => unlockGuardRef.current,
+      onWorkingChange: setBusyAction,
     });
-  }
-
-  const unlockAlarm = useCallback(async () => {
-    await headRunnerRef.current({ kind: "unlock" }, unlockGuardRef.current);
-  }, []);
+    const res = await run({ kind: "unlock" }, currentUnlockGuard);
+    if (res.status === "cancelled") return { ok: false, cancelled: true };
+    if (res.status === "ok" || res.status === "approval_required") return { ok: true };
+    return { ok: false, stateChanged, timedOut, error: res.message || "解除报警没有完成，请重试" };
+  }, [currentUnlockGuard, unlockTimeoutMs]);
 
   const banners = useMemo(
     () =>
       resolveHomeBanners({
-        airAlerts: activeJobsState?.airAlerts || [],
         activeJobs: activeJobsState?.jobs || [],
         connectionStatus,
         recentWorks,
         latestDraft,
         dryRunEnabled: Boolean(dryRunStatus?.enabled),
-        estopCount,
         justCompletedId,
         dismissedStoppedIds: dismissedStopped,
         dismissedDoneIds: dismissedDone,
         dismissedDraftIds: dismissedDraft,
       }),
     [
-      activeJobsState?.airAlerts,
       activeJobsState?.jobs,
       connectionStatus,
       recentWorks,
       latestDraft,
       dryRunStatus?.enabled,
-      estopCount,
       justCompletedId,
       dismissedStopped,
       dismissedDone,
@@ -260,14 +250,15 @@ export function useHomeData({
     banners,
     busyAction,
     dryRunEnabled: Boolean(dryRunStatus?.enabled),
+    estopCount,
+    dismissedStopped,
     unlockDisabled: currentUnlockGuard.disabled,
     unlockDisabledReason: currentUnlockGuard.reason || "",
     reload: loadRecent,
     dismissStopped,
     dismissDone,
     dismissDraft,
-    acknowledgeAirOff,
-    acknowledgeHalt,
+    confirmEmergency,
     unlockAlarm,
   };
 }

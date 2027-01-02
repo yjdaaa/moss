@@ -5,6 +5,7 @@
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  margin-bottom: var(--m-group-gap);
 }
 
 .m-laser-feed,

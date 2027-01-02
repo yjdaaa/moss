@@ -45,7 +45,7 @@ export function useDrawBoard({
 }) {
   const phoneLayout = usePhoneLayout();
   const tabletLayout = useTabletLayout();
-  const autoFitInitial = phoneLayout || tabletLayout;
+  const touchAutoFit = phoneLayout || tabletLayout;
   const initialRecord = useMemo(() => readDrawBoard(safeBrowserStorage()), []);
   const userTouchedRef = useRef(initialRecord.saved);
   const localViewportTouchedRef = useRef(false);
@@ -56,9 +56,9 @@ export function useDrawBoard({
   );
   const provisionalFitDoneRef = useRef(false);
   const hydratedFitDoneRef = useRef(false);
-  const [provisionalReady, setProvisionalReady] = useState(() => !autoFitInitial);
+  const [provisionalReady, setProvisionalReady] = useState(() => !touchAutoFit);
   const [provisionalFitSettled, setProvisionalFitSettled] = useState(false);
-  const [hydratedFitSettled, setHydratedFitSettled] = useState(() => !autoFitInitial);
+  const [hydratedFitSettled, setHydratedFitSettled] = useState(() => !touchAutoFit);
 
   const previewReady = Boolean(workflowId && !previewStale);
   const rawPreviewW = previewReady
@@ -137,15 +137,17 @@ export function useDrawBoard({
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
 
+  const autoFitInitial = touchAutoFit || Boolean(scale.patternBounds);
+
   // 触屏端画布已出现但后端 /api/draw/state 超过封顶时间仍未返回时，允许先按当前画布暂对齐并显示材料板。
   useEffect(() => {
-    if (!autoFitInitial || sceneHydrated || provisionalReady) return undefined;
+    if (!touchAutoFit || sceneHydrated || provisionalReady) return undefined;
     if (!active || !canvasReady || !excalidrawAPI) return undefined;
     const timer = window.setTimeout(() => {
       setProvisionalReady(true);
     }, PROVISIONAL_BOARD_FALLBACK_MS);
     return () => window.clearTimeout(timer);
-  }, [autoFitInitial, active, canvasReady, sceneHydrated, provisionalReady, excalidrawAPI]);
+  }, [touchAutoFit, active, canvasReady, sceneHydrated, provisionalReady, excalidrawAPI]);
 
   const needsPosition = !Number.isFinite(board.cx) || !Number.isFinite(board.cy);
   const restoredTargetCenter =
@@ -190,14 +192,14 @@ export function useDrawBoard({
       tryAlign(null);
       return undefined;
     }
-    const canAlignEmpty = !autoFitInitial || sceneHydrated || provisionalReady;
+    const canAlignEmpty = !touchAutoFit || sceneHydrated || provisionalReady;
     if (!active || !canAlignEmpty || !excalidrawAPI) return undefined;
     if (tryAlign(excalidrawAPI.getAppState?.())) return undefined;
     return excalidrawAPI.onChange?.((_elements, appState) => {
       if (Number.isFinite(boardRef.current.cx) && Number.isFinite(boardRef.current.cy)) return;
       tryAlign(appState);
     });
-  }, [active, autoFitInitial, sceneHydrated, provisionalReady, needsPosition, shouldAlignRestored, excalidrawAPI, scale.patternBounds, sceneDirtyRef]);
+  }, [active, touchAutoFit, sceneHydrated, provisionalReady, needsPosition, shouldAlignRestored, excalidrawAPI, scale.patternBounds, sceneDirtyRef]);
 
   const persistBoard = useCallback((next) => {
     userTouchedRef.current = true;
@@ -351,11 +353,16 @@ export function useDrawBoard({
     };
   }, [excalidrawAPI, stageRef, markUserViewportTouched]);
 
-  // 手机与平板首次居中分两阶段且互不锁死：
-  // 1. 若 /api/draw/state 超过封顶时间未回（provisionalReady），先对暂显板子居中一次并放行显示，但不置位 hydratedFitDoneRef；
-  // 2. 当 /api/draw/state 真正恢复且材料板完成对齐（sceneHydrated && boardAligned）后，只要用户未主动平移/缩放/拖板子/画图，再正式居中一次。
+  // 首次居中：
+  // - 触屏端（手机与平板）：若 /api/draw/state 超时未回先暂居中一次，远端恢复后再正式居中一次；
+  // - 电脑端：首次进入含图形的画板时，若视口停在默认原点且用户未动过视口/板子/画布，自动把内容与材料板放进可视区中间；
+  // - 用户只要主动平移/缩放、拖过板子或画过图，就不再干预视口。
   useEffect(() => {
     if (!autoFitInitial) {
+      if (!touchAutoFit && sceneHydrated) {
+        provisionalFitDoneRef.current = true;
+        hydratedFitDoneRef.current = true;
+      }
       setHydratedFitSettled(true);
       return undefined;
     }
@@ -376,6 +383,24 @@ export function useDrawBoard({
     }
     if (!active || !excalidrawAPI || !boardAligned || !boardRect) {
       return undefined;
+    }
+    // 电脑端若已保存非默认视口偏移/缩放，说明用户上次已主动摆放视口，不得再自动移动
+    if (!touchAutoFit && !provisionalFitDoneRef.current) {
+      const app = excalidrawAPI.getAppState?.();
+      const hasSavedViewport = Boolean(
+        app
+        && (Math.abs(Number(app.scrollX) || 0) > 1
+          || Math.abs(Number(app.scrollY) || 0) > 1
+          || Math.abs((Number(app.zoom?.value) || 1) - 1) > 0.01),
+      );
+      if (hasSavedViewport) {
+        viewportTouchedRef.current = true;
+        provisionalFitDoneRef.current = true;
+        hydratedFitDoneRef.current = true;
+        setProvisionalFitSettled(true);
+        setHydratedFitSettled(true);
+        return undefined;
+      }
     }
 
     let cancelled = false;
@@ -439,7 +464,7 @@ export function useDrawBoard({
       offResizeChange?.();
       if (settleRaf) window.cancelAnimationFrame(settleRaf);
     };
-  }, [autoFitInitial, active, excalidrawAPI, sceneHydrated, provisionalReady, boardAligned, boardRect, runProgrammaticFit, viewportTouchedRef, sceneDirtyRef]);
+  }, [autoFitInitial, touchAutoFit, active, excalidrawAPI, sceneHydrated, provisionalReady, boardAligned, boardRect, runProgrammaticFit, viewportTouchedRef, sceneDirtyRef]);
 
   const touchFitSettled = sceneHydrated
     ? hydratedFitSettled || provisionalFitSettled
@@ -449,7 +474,7 @@ export function useDrawBoard({
     board,
     scale,
     boardRect,
-    viewReady: Boolean(boardRect) && (!autoFitInitial || touchFitSettled),
+    viewReady: Boolean(boardRect) && (!touchAutoFit || touchFitSettled),
     overflowing,
     overflowMessage: overflowing ? BOARD_OVERFLOW_MESSAGE : "",
     updateBoard,

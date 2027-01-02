@@ -114,7 +114,7 @@ export function useDrawAiGenerate({
             ? (presetId === "simple_svg" ? "未设置文字与矢量模型" : "未设置生图模型")
             : "模型暂不可用");
         return canEditModels
-          ? `${missing}，点右侧「去配置」或底部「换模型」原地选型。`
+          ? missing
           : `${missing}，请在电脑端主窗口里配置模型。`;
       })();
 

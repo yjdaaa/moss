@@ -1,7 +1,7 @@
 import React, { useState } from "react";
-import { Check, RefreshCw, RotateCcw, Send, Usb, VolumeX } from "lucide-react";
-import { Button, CardBlock, Disclosure, Field, Group, Range, Row, Segmented, Switch, Tile, Warn } from "../../ui/index.js";
-import { useVoiceDevice } from "./builtin/BuiltinDevicesPanel.jsx";
+import { Check, RefreshCw, RotateCcw, Send, VolumeX } from "lucide-react";
+import { Button, CardBlock, Disclosure, Field, Group, Range, Row, Segmented, Switch, Warn } from "../../ui/index.js";
+import { useVoiceDevice } from "./builtin/useVoiceDevice.js";
 import { XiaozhiUsbProvisionCard } from "./builtin/XiaozhiUsbProvisionCard.jsx";
 import {
   builtinDeviceControlsView, builtinDeviceInfoView, builtinDeviceLivePhaseView, builtinDeviceView,
@@ -29,7 +29,7 @@ export function DevicesPage({ go }) {
   return <>
     {activeDevices.length > 0 && <Group id="voice-builtin-devices" label="我的小智">{activeDevices.map(row)}</Group>}
     <Group note={autoAllow ? "以后接入局域网的新小智会自动获得允许。已经撤销的设备仍会被拒绝。" : "允许一次就会记住这台设备。"}>
-      <Row title="连接新的小智" subtitle="用 USB 线插上电脑，写好 Wi-Fi" tile={<Tile icon={<Usb />} tone="indigo" />}
+      <Row title="连接新的小智" subtitle="用 USB 线插上电脑，写好 Wi-Fi"
         chevron onClick={() => go("usb")} />
       <Row title="在小智上填地址" chevron onClick={() => go("ota")} />
       <Row title="新小智连上来先问我" trailing={<Switch label="新小智连上来先问我" id="voice-ask-before-allow"

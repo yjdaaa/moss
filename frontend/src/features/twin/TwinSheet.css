@@ -679,22 +679,13 @@ html[data-theme="dark"] .m-twin-stage-wrap.is-bright {
 .m-twin-select {
   flex: 1;
   min-width: 0;
-  height: 38px;
-  padding: 0 32px 0 12px;
-  border: 1px solid var(--m-line-2);
-  border-radius: var(--m-r-in);
-  background: var(--m-surface-2);
-  color: var(--m-ink);
-  font-size: var(--m-fs-14);
-  cursor: pointer;
 }
 
 .m-twin-upload-btn {
   cursor: pointer;
 }
 
-.m-twin-source-banner,
-.m-twin-layer-box {
+.m-twin-source-banner {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -702,11 +693,6 @@ html[data-theme="dark"] .m-twin-stage-wrap.is-bright {
   border-radius: var(--m-r-in);
   background: var(--m-surface-2);
   font-size: var(--m-fs-13);
-}
-
-.m-twin-layer-box.is-cut {
-  background: var(--m-red-soft);
-  color: var(--m-red-ink);
 }
 
 .m-twin-field-label {
@@ -949,6 +935,18 @@ label.m-twin-metric-field > span {
   gap: 8px;
 }
 
+.m-twin-telemetry-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.m-twin-source-tag {
+  font-size: var(--m-fs-12);
+  font-weight: 500;
+  color: var(--m-muted);
+}
+
 .m-twin-telemetry-time {
   font-size: var(--m-fs-12);
   color: var(--m-muted);
@@ -985,7 +983,7 @@ label.m-twin-metric-field > span {
 }
 
 .m-twin-axis-tag {
-  color: var(--m-acc);
+  color: var(--m-ink);
   font-weight: 600;
 }
 
@@ -1114,11 +1112,6 @@ html.is-phone .m-twin-tools {
 
 html.is-phone .m-twin-card {
   padding: 14px;
-}
-
-html:is(.is-phone, .is-tablet) .m-twin-select {
-  min-height: 44px;
-  font-size: var(--m-fs-16);
 }
 
 html:is(.is-phone, .is-tablet) .m-twin-num-input {

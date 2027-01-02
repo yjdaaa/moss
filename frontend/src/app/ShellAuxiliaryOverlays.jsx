@@ -6,7 +6,6 @@ import { AuthModal } from "./AuthModal.jsx";
 import { CloseConfirmModal } from "./CloseConfirmModal.jsx";
 import { DeviceConnectionModal } from "./DeviceConnectionModal.jsx";
 import { JobProgressDock } from "./JobProgressDock.jsx";
-import { ObsidianSelectHost } from "./ObsidianSelectHost.jsx";
 import { VoiceActivityDock } from "./VoiceActivityDock.jsx";
 import { VoiceDeviceAllowModal } from "./VoiceDeviceAllowModal.jsx";
 
@@ -83,7 +82,6 @@ export function ShellAuxiliaryOverlays({
         onOpenTwin={onOpenTwin}
         onOpenConnection={onOpenConnection}
       />
-      <ObsidianSelectHost />
       <AppDialogHost />
     </>
   );

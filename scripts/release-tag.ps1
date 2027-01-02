@@ -108,6 +108,15 @@ try {
     Write-Output "[MOSS Release] Could not check prebuilt packages (error above)."
   }
 
+  # Information only: never blocks the release. 5 runs keep the anonymous quota (60 requests per hour) for the checks above.
+  if ($DryRun -or ($ciStatus -eq 0 -and ($status -eq 0 -or $AllowSourceBuild))) {
+    Write-Output "[MOSS Release] Tests that recently passed only on retry:"
+    & node scripts/flaky-tests.mjs --repo $repoSlug --runs 5
+    if ($LASTEXITCODE -ne 0) {
+      Write-Output "[MOSS Release] Could not read the unstable test list (error above). This does not block the release."
+    }
+  }
+
   if ($DryRun) {
     Write-Output "[MOSS Release] DRY RUN: branch=$branch tag=$tag version=$cleanVer"
     exit 0

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useEngraveSession } from "../../engrave/useEngraveSession.js";
-import { MakeSheet } from "./MakeSheet.jsx";
+import { MakeSheet } from "../../features/make/MakeSheet.jsx";
 import { installMakeDemoFetch } from "./makeDemoFixture.js";
 
 /**

@@ -8,7 +8,7 @@ import { createHookHost, flushTick, withMockBrowser } from "./_hookHost.mjs";
 // ============================================================================
 
 test("routes.js：resolveRoute 覆盖新地址表、全部旧地址跳转、权限回退与 parentOf", async () => {
-  const { TABS, resolveRoute, parentOf, canonicalRoutePath, routeLabel } = await ssrLoadModule("/src/app/routes.js");
+  const { TABS, resolveRoute, parentOf, voiceParentOf, canonicalRoutePath, routeLabel } = await ssrLoadModule("/src/app/routes.js");
 
   assert.deepEqual(
     TABS.map((t) => [t.id, t.path]),
@@ -25,6 +25,13 @@ test("routes.js：resolveRoute 覆盖新地址表、全部旧地址跳转、权�
   const desktop = { voiceEnabled: true, cameraEnabled: true };
   assert.deepEqual(resolveRoute("/", desktop), { tab: "home", page: "home", params: {} });
   assert.deepEqual(resolveRoute("/?p=works", desktop), { tab: "home", page: "works", params: { p: "works" } });
+  assert.deepEqual(resolveRoute("/?p=works&tab=ai&q=%E6%9D%AF%E5%9E%AB", desktop), {
+    tab: "home",
+    page: "works",
+    params: { p: "works", tab: "ai", q: "杯垫" },
+  });
+  assert.equal(canonicalRoutePath("/?p=works&tab=ai&q=%E6%9D%AF%E5%9E%AB", desktop), "/?p=works&tab=ai&q=%E6%9D%AF%E5%9E%AB");
+  assert.equal(canonicalRoutePath("/?p=works&tab=all&q=", desktop), "/?p=works");
   assert.deepEqual(resolveRoute("/draw", desktop), { tab: "draw", page: "draw", params: {} });
   assert.deepEqual(resolveRoute("/material-lab", desktop), { tab: "materials", page: "material-lab", params: {} });
   assert.deepEqual(resolveRoute("/material-lab/basswood", desktop), {
@@ -38,18 +45,59 @@ test("routes.js：resolveRoute 覆盖新地址表、全部旧地址跳转、权�
     params: { mat: "椴木" },
   });
   assert.deepEqual(resolveRoute("/material-lab?view=fix", desktop), {
-    tab: "materials",
-    page: "material-lab-fix",
-    params: { view: "fix" },
+    tab: "device",
+    page: "device-laser-fix",
+    params: { section: "laser", subpath: "fix", from: "materials" },
+    redirect: "/device/laser/fix?from=materials",
+  });
+  assert.deepEqual(resolveRoute("/material-lab?view=fix&mat=%E4%BA%9A%E5%85%8B%E5%8A%9B&thick=3", desktop), {
+    tab: "device",
+    page: "device-laser-fix",
+    params: { section: "laser", subpath: "fix", mat: "亚克力", thick: "3", from: "materials" },
+    redirect: "/device/laser/fix?mat=%E4%BA%9A%E5%85%8B%E5%8A%9B&thick=3&from=materials",
+  });
+  assert.deepEqual(resolveRoute("/device/laser/fix?mat=%E4%BA%9A%E5%85%8B%E5%8A%9B&thick=3&from=materials", desktop), {
+    tab: "device",
+    page: "device-laser-fix",
+    params: { section: "laser", subpath: "fix", mat: "亚克力", thick: "3", from: "materials" },
   });
   assert.equal(canonicalRoutePath("/material-lab?mat=%E6%A4%B4%E6%9C%A8", desktop), "/material-lab?mat=%E6%A4%B4%E6%9C%A8");
-  assert.equal(canonicalRoutePath("/material-lab?view=fix", desktop), "/material-lab?view=fix");
+  assert.equal(canonicalRoutePath("/material-lab?view=fix", desktop), "/device/laser/fix?from=materials");
+  assert.equal(
+    canonicalRoutePath("/device/laser/fix?mat=%E4%BA%9A%E5%85%8B%E5%8A%9B&thick=3&from=materials", desktop),
+    "/device/laser/fix?mat=%E4%BA%9A%E5%85%8B%E5%8A%9B&thick=3&from=materials",
+  );
+  assert.equal(canonicalRoutePath("/material-lab?mat=%E6%A4%B4%E6%9C%A8&thick=3", desktop), "/material-lab?mat=%E6%A4%B4%E6%9C%A8&thick=3");
+  assert.equal(canonicalRoutePath("/material-lab?thick=3", desktop), "/material-lab?thick=3");
+  assert.equal(canonicalRoutePath("/material-lab?view=fix&mat=%E6%A4%B4%E6%9C%A8&thick=3", desktop), "/device/laser/fix?mat=%E6%A4%B4%E6%9C%A8&thick=3&from=materials");
+  assert.deepEqual(resolveRoute("/material-lab?mat=%E6%A4%B4%E6%9C%A8&thick=3", desktop), {
+    tab: "materials",
+    page: "material-lab-detail",
+    params: { mat: "椴木", thick: "3" },
+  });
   assert.equal(parentOf("/material-lab?mat=%E6%A4%B4%E6%9C%A8"), "/material-lab");
-  assert.equal(parentOf("/material-lab?view=fix"), "/material-lab");
+  assert.equal(parentOf("/device/laser/fix"), "/device/laser");
+  assert.equal(parentOf("/device/laser/fix?from=materials"), "/material-lab");
+  assert.equal(parentOf("/device/laser/fix?mat=%E4%BA%9A%E5%85%8B%E5%8A%9B&thick=3&from=materials"), "/material-lab?mat=%E4%BA%9A%E5%85%8B%E5%8A%9B&thick=3");
   assert.equal(parentOf("material-lab-detail"), "/material-lab");
-  assert.equal(parentOf("material-lab-fix"), "/material-lab");
   assert.equal(routeLabel("/material-lab?mat=%E6%A4%B4%E6%9C%A8"), "椴木");
-  assert.equal(routeLabel("/material-lab?view=fix"), "让它刻得更准");
+  assert.equal(routeLabel("/device/laser/fix"), "让它刻得更准");
+
+  // 旧地址 /settings/advanced/card 与 /settings/advanced/read 跳转到材料页并分别弹出试刻/读历史卡
+  assert.deepEqual(resolveRoute("/settings/advanced/card", desktop), {
+    tab: "materials",
+    page: "material-lab",
+    params: { openTestBurn: "card" },
+    redirect: "/material-lab",
+  });
+  assert.deepEqual(resolveRoute("/settings/advanced/read", desktop), {
+    tab: "materials",
+    page: "material-lab",
+    params: { openTestBurn: "read" },
+    redirect: "/material-lab",
+  });
+  assert.equal(canonicalRoutePath("/settings/advanced/card", desktop), "/material-lab");
+  assert.equal(canonicalRoutePath("/settings/advanced/read", desktop), "/material-lab");
   assert.deepEqual(resolveRoute("/device", desktop), { tab: "device", page: "device", params: {} });
   assert.deepEqual(resolveRoute("/device/laser", desktop), { tab: "device", page: "device-laser", params: {} });
   assert.deepEqual(resolveRoute("/device/voice", desktop), { tab: "device", page: "device-voice", params: {} });
@@ -143,7 +191,26 @@ test("routes.js：resolveRoute 覆盖新地址表、全部旧地址跳转、权�
   assert.equal(parentOf("device-camera"), "/device");
   assert.equal(parentOf("device-voice-model"), "/device/voice");
   assert.equal(parentOf("/device/voice/model/asr"), "/device/voice/model");
+  assert.equal(parentOf("/device/voice/model/asr", { voiceMode: "builtin" }), "/device/voice/model");
+  assert.equal(parentOf("/device/voice/model/more", { voiceMode: "official" }), "/device/voice");
+  assert.equal(parentOf("/device/voice/model/asr", { voiceMode: "official" }), "/device/voice");
+  assert.equal(parentOf("/device/voice/model", { voiceMode: "official" }), "/device/voice");
   assert.equal(parentOf("/device/voice/model"), "/device/voice");
+  assert.equal(parentOf("/device/voice/who"), "/device/voice/priv");
+  assert.equal(parentOf("device-voice-who"), "/device/voice/priv");
+  assert.equal(routeLabel(parentOf("/device/voice/who")), "记忆和隐私");
+  for (const sub of ["music", "docs", "web", "home"]) {
+    assert.equal(parentOf(`/device/voice/${sub}`), "/device/voice/more", `/device/voice/${sub} 返回 more`);
+    assert.equal(parentOf(`device-voice-${sub}`), "/device/voice/more");
+    assert.equal(routeLabel(parentOf(`/device/voice/${sub}`)), "音乐、资料、联网、家居");
+  }
+  assert.equal(parentOf("/device/voice/home/connect"), "/device/voice/home");
+  assert.equal(parentOf("/device/voice/priv/memory"), "/device/voice/priv");
+  assert.equal(voiceParentOf("/device/voice/model/more", { voiceMode: "official" }), "/device/voice");
+  assert.equal(voiceParentOf("/device/voice/tools/strict"), "/device/voice");
+  assert.equal(voiceParentOf("/device/voice/tools/strict", { voiceMode: "official" }), "/device/voice");
+  assert.equal(parentOf("/device/voice/tools"), "/device/voice");
+  assert.equal(routeLabel(voiceParentOf("/device/voice/tools/strict")), "小智");
   assert.equal(parentOf("/device/voice"), "/device");
   assert.equal(parentOf("/device"), null);
   assert.equal(parentOf("settings-phone"), "/settings");
@@ -286,6 +353,132 @@ test("useAppRouter：导航、popstate 补序号、滚动恢复、__mossHandleBa
       host.unmount();
     }
   });
+
+  // 语音子页按 voiceMode 与真实层级返回，切材料不带旧材料的 thick
+  await withMockBrowser({ pathname: "/device/voice/model/more" }, async () => {
+    const mainRef = { current: { scrollTop: 0, focus() {} } };
+    const host = createHookHost(({ voiceMode }) =>
+      useAppRouter({
+        voiceEnabled: true,
+        cameraEnabled: true,
+        voiceMode,
+        mainRef,
+        preloadFn: () => Promise.resolve(),
+        closeTopLayerFn: () => "none",
+      }),
+    );
+    try {
+      host.render({ voiceMode: "official" });
+      assert.equal(host.current().parentPath, "/device/voice", "官方模式模型子页返回小智");
+      host.render({ voiceMode: "builtin" });
+      assert.equal(host.current().parentPath, "/device/voice/model", "内置模式模型子页返回用什么模型");
+
+      host.current().navigate("/device/voice/who");
+      await flushTick(10);
+      assert.equal(host.current().parentPath, "/device/voice/priv");
+      host.current().goUp();
+      await flushTick(10);
+      assert.equal(host.current().path, "/device/voice/priv");
+
+      host.current().navigate("/device/voice/home");
+      await flushTick(10);
+      assert.equal(host.current().parentPath, "/device/voice/more");
+      host.current().goUp();
+      await flushTick(10);
+      assert.equal(host.current().path, "/device/voice/more");
+
+      // 带 thick 打开椴木，切到胡桃木时不得带上旧 thick
+      host.current().navigate("/material-lab?mat=%E6%A4%B4%E6%9C%A8&thick=5");
+      await flushTick(10);
+      assert.equal(host.current().path, "/material-lab?mat=%E6%A4%B4%E6%9C%A8&thick=5");
+      host.current().navigate("/material-lab?mat=%E8%83%A1%E6%A1%83%E6%9C%A8");
+      await flushTick(10);
+      assert.equal(host.current().path, "/material-lab?mat=%E8%83%A1%E6%A1%83%E6%9C%A8");
+    } finally {
+      host.unmount();
+    }
+  });
+});
+
+test("SplitTabView 材料右栏：加载中显示 Spinner，读取失败显示「暂时读不到材料库」与重试忙碌态", async () => {
+  const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { SplitTabView } = await ssrLoadModule("/src/app/SplitTabView.jsx");
+
+  const baseProps = {
+    tab: "materials",
+    currentPath: "/material-lab",
+    resolvedRoute: { tab: "materials", page: "material-lab", params: {} },
+    phone: false,
+    voiceEnabled: true,
+    cameraEnabled: true,
+    sys: {},
+    connectionStatus: {},
+    setConnectionStatus: () => {},
+    dryRunStatus: null,
+    mcpStatus: {},
+    voiceStatus: {},
+    activeJobs: [],
+    airAlerts: [],
+    hasInflightJob: false,
+    homeData: {},
+    engrave: {},
+    laserProbe: {},
+    run: {},
+    approvalCount: 0,
+    materialsMachine: { machineName: "", profiles: {} },
+    shellTestBurn: {},
+    navigateTo: () => {},
+    replacePath: () => {},
+    goUp: () => {},
+    openMake: () => {},
+    openTestBurn: () => {},
+    handleUseMaterial: () => {},
+    openConnectionModal: () => {},
+    onOpenAuth: () => {},
+  };
+
+  const loadingHtml = renderToStaticMarkup(
+    React.createElement(SplitTabView, {
+      ...baseProps,
+      materialsLibrary: {
+        materials: {},
+        filteredMaterials: [],
+        ready: false,
+        loaded: false,
+        error: "",
+        retrying: false,
+        readOnly: false,
+        searchQuery: "",
+        setSearchQuery: () => {},
+        retry: () => {},
+      },
+    }),
+  );
+  assert.match(loadingHtml, /m-spinner/, "材料右栏加载中应渲染 Spinner 而非空态");
+  assert.match(loadingHtml, /正在读取材料库…/);
+
+  const errorHtml = renderToStaticMarkup(
+    React.createElement(SplitTabView, {
+      ...baseProps,
+      materialsLibrary: {
+        materials: {},
+        filteredMaterials: [],
+        ready: false,
+        loaded: false,
+        error: "材料库读取失败：HTTP 503",
+        retrying: true,
+        readOnly: false,
+        searchQuery: "",
+        setSearchQuery: () => {},
+        retry: () => {},
+      },
+    }),
+  );
+  assert.match(errorHtml, /暂时读不到材料库/);
+  assert.match(errorHtml, /材料库读取失败：HTTP 503/);
+  assert.match(errorHtml, /重试/);
+  assert.match(errorHtml, /aria-busy="true"/, "重试中按钮显示忙碌态");
 });
 
 // ============================================================================
@@ -623,7 +816,6 @@ test("useAlertNavigation：go、jumpToSlot 与 onAction 按目标导航且持续
     const navigated = [];
     const destinations = [];
     win.addEventListener(VOICE_GOTO_EVENT, ({ detail }) => destinations.push(voicePathFor(detail)));
-    const posted = [];
     let approvalsOpened = 0;
     let slotJump = null;
 
@@ -640,13 +832,8 @@ test("useAlertNavigation：go、jumpToSlot 与 onAction 按目标导航且持续
         approvalOpen: false,
         approvalSig: null,
         activeJobs: [],
-        manualAirOffAlerts: [],
         voiceStatus: null,
         lowDisk: null,
-        postJsonFn: async (url, body) => {
-          posted.push({ url, body });
-          return { ok: true, data: { success: true } };
-        },
       });
     });
 
@@ -661,10 +848,6 @@ test("useAlertNavigation：go、jumpToSlot 与 onAction 按目标导航且持续
       host.current().go({ kind: "voice", tab: "models", group: "local-models" });
       assert.equal(navigated.at(-1), "/device/voice/dl");
       assert.equal(destinations.at(-1).anchor, "voice-group-local-models");
-
-      host.current().go({ kind: "ack-air-off", jobIds: ["job-1", "  "] });
-      await flushTick(10);
-      assert.deepEqual(posted, [{ url: "/api/jobs/acknowledge-stop", body: { job_id: "job-1", confirmed: true } }]);
 
       host.current().jumpToSlot("draw_image");
       assert.equal(slotJump?.slotId, "draw_image");

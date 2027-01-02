@@ -186,7 +186,7 @@ test("材料测试载荷：默认功率×速度不变，轴参数、线距测试
   assert.equal(surface.payload.surface, true);
   assert.equal(surface.payload.thickness_mm, 5);
   assert.ok(buildMatrixPreviewPayload({ material: "椴木", thickness: "surface", mode: "cut" }).error);
-  assert.equal(thicknessChipLabel("surface"), "表面通用");
+  assert.equal(thicknessChipLabel("surface"), "表面");
   assert.equal(thicknessChipLabel("3"), "3 mm");
   assert.equal(isSurfaceKey(" surface "), true);
 
@@ -774,4 +774,288 @@ test("F6：未连接当前目标时，工作台、画板与材料实验室不带
     /isCurrentTargetConnected\s*\?\s*drawConnectionPayload\(labConnectionFormRef\.current\)\s*:\s*\{\}/,
     "useTestBurn 未连接时预览载荷不附带旧连接目标",
   );
+});
+
+test("试刻顶部状态提示：仅结构化正常进行中/过期就绪态隐藏，未确认停止、断联、未知态与未见过文案一律显示", async () => {
+  const { shouldShowTestBurnStatusWarn, resolveTestBurnStatusTone } = await import(
+    "../src/features/materials/testBurnSession.js"
+  );
+  const { createInitialLabMatrixState, labMatrixReducer } = await import(
+    "../src/features/materials/lab/useLabMatrixState.js"
+  );
+
+  // 1. 正常进行中（step 1 + sending_normal + running 状态 + 无异常标记）不重复显示顶部横幅
+  assert.equal(
+    shouldShowTestBurnStatusWarn({
+      step: 1,
+      matrixStatus: "正在试刻（168 / 400 行）…",
+      matrixStatusKind: "sending_normal",
+      matrixSendState: { status: "sending", lines_sent: 168, total_lines: 400 },
+    }),
+    false,
+    "正常进行中下方已有进度区，顶部不重复显示",
+  );
+
+  // 2. 未确认停止（无论措辞如何变化，如“停止请求未确认”“没收到机器回应”）必须显示
+  for (const msg of ["停止请求未确认", "没收到机器回应", "请到机旁核实当前位置"]) {
+    assert.equal(
+      shouldShowTestBurnStatusWarn({
+        step: 1,
+        matrixStatus: msg,
+        matrixStatusKind: "manual",
+        matrixSendState: { status: "sending", lines_sent: 168, total_lines: 400 },
+      }),
+      true,
+      `未确认停止/手工文案「${msg}」必须显示`,
+    );
+  }
+
+  // 3. 断联必须显示（即使 matrixStatusKind 误传为 sending_normal）
+  assert.equal(
+    shouldShowTestBurnStatusWarn({
+      step: 1,
+      matrixStatus: "正在重新确认设备",
+      matrixStatusKind: "sending_normal",
+      matrixSendState: { status: "sending", lines_sent: 50, total_lines: 400, connectionLost: true },
+    }),
+    true,
+    "断联态必须显示",
+  );
+  assert.equal(
+    resolveTestBurnStatusTone({ matrixStatusKind: "sending_normal", matrixSendState: { connectionLost: true } }),
+    "error",
+  );
+
+  // 4. 未知状态 / 拿不到明确结构化状态时一律默认显示
+  assert.equal(
+    shouldShowTestBurnStatusWarn({
+      step: 1,
+      matrixStatus: "一条从未见过的外部提示文案",
+      matrixStatusKind: "",
+      matrixSendState: null,
+    }),
+    true,
+    "拿不到明确结构化状态时必须默认显示",
+  );
+  assert.equal(
+    shouldShowTestBurnStatusWarn({
+      step: 1,
+      matrixStatus: "当前状态待确认",
+      matrixStatusKind: "sending_normal",
+      matrixSendState: { status: "unknown" },
+    }),
+    true,
+    "sendState.status=unknown 必须显示",
+  );
+  assert.equal(
+    shouldShowTestBurnStatusWarn({
+      step: 2,
+      matrixStatus: "一条从未见过的新提示",
+      matrixStatusKind: "manual",
+      matrixSendState: { status: "completed" },
+      hasCardReading: true,
+    }),
+    true,
+    "第 3 步即使已读卡，非普通完成态的未见过文案也必须显示",
+  );
+  assert.equal(
+    shouldShowTestBurnStatusWarn({
+      step: 2,
+      matrixStatus: "刻好了，挑一格最好看的",
+      matrixStatusKind: "completed",
+      matrixSendState: { status: "completed" },
+      hasCardReading: false,
+    }),
+    true,
+    "第 3 步未读卡时正常完成提示继续显示",
+  );
+  assert.equal(
+    shouldShowTestBurnStatusWarn({
+      step: 2,
+      matrixStatus: "刻好了，挑一格最好看的",
+      matrixStatusKind: "completed",
+      matrixSendState: { status: "completed" },
+      hasCardReading: true,
+    }),
+    false,
+    "第 3 步拍照读卡出结果后隐藏普通完成提示",
+  );
+
+  // 5. 源头清理 CLEAR_READY_STATUS：只清纯就绪态 preview_ready，绝不抹掉停止、断联、失败或手工信息
+  const init = createInitialLabMatrixState();
+  const readyState = labMatrixReducer(init, {
+    type: "APPLY_PREVIEW_GENERATED",
+    calibrationId: "cal-1",
+    preview: { calibration_id: "cal-1", warnings: [] },
+    matrixSignature: "sig-1",
+    status: "综合测试卡准备好了，放好材料就能开始",
+  });
+  assert.equal(readyState.matrixStatusKind, "preview_ready");
+  const clearedReady = labMatrixReducer(readyState, { type: "CLEAR_READY_STATUS" });
+  assert.equal(clearedReady.matrixStatus, "", "纯就绪提示应在切步/开始读卡时从源头清掉");
+
+  const stopState = labMatrixReducer(readyState, {
+    type: "SET_STATUS",
+    status: "停止请求未确认",
+  });
+  assert.equal(labMatrixReducer(stopState, { type: "CLEAR_READY_STATUS" }).matrixStatus, "停止请求未确认", "清理绝不得抹掉停止信息");
+
+  const lostState = labMatrixReducer(readyState, {
+    type: "APPLY_POLL_RESULT",
+    jobState: { status: "sending", connectionLost: true },
+    outcome: {
+      sendState: { status: "sending", lines_sent: 10, total_lines: 100 },
+      status: "没收到机器回应",
+      terminal: false,
+    },
+  });
+  assert.equal(lostState.matrixStatusKind, "alert");
+  assert.equal(lostState.matrixSendState.connectionLost, true);
+  assert.equal(labMatrixReducer(lostState, { type: "CLEAR_READY_STATUS" }).matrixStatus, "没收到机器回应", "清理绝不得抹掉断联信息");
+
+  const failedState = labMatrixReducer(readyState, {
+    type: "APPLY_SEND_OUTCOME",
+    outcome: { kind: "failed", sendState: { status: "failed", error: "door open" }, status: "没能开始试刻：门开了" },
+  });
+  assert.equal(failedState.matrixStatusKind, "error");
+  assert.equal(labMatrixReducer(failedState, { type: "CLEAR_READY_STATUS" }).matrixStatus, "没能开始试刻：门开了", "清理绝不得抹掉失败信息");
+});
+
+test("B-08：试刻第 3 步底栏主保存按钮严格区分读卡推荐与手动选格，切换方式绝不混存", async () => {
+  const { resolveTestBurnStep2SaveAction } = await import("../src/features/materials/testBurnSession.js");
+
+  // 1. 读卡未出结果：始终走手动选格，未选格禁用，选格后写明具体格号
+  const manualEmpty = resolveTestBurnStep2SaveAction({
+    isCardTest: true,
+    pickMode: "manual",
+    hasCardReading: false,
+    pickedCellIndex: null,
+  });
+  assert.equal(manualEmpty.mode, "manual");
+  assert.equal(manualEmpty.visible, true);
+  assert.equal(manualEmpty.disabled, true);
+  assert.equal(manualEmpty.label, "保存选中的格子");
+  assert.equal(manualEmpty.testId, "test-burn-save-cell-btn");
+
+  const manualPicked = resolveTestBurnStep2SaveAction({
+    isCardTest: true,
+    pickMode: "manual",
+    hasCardReading: false,
+    pickedCellIndex: 12,
+  });
+  assert.equal(manualPicked.mode, "manual");
+  assert.equal(manualPicked.disabled, false);
+  assert.equal(manualPicked.label, "保存选中的第 #13 格");
+
+  // 2. 读卡出结果且处于读卡方式：只保存读卡推荐并写明保存的项，即使此前手动点过格子也不串
+  const cardReady = resolveTestBurnStep2SaveAction({
+    isCardTest: true,
+    pickMode: "card",
+    hasCardReading: true,
+    cardCanSave: true,
+    cardNothingChecked: false,
+    cardSaveLabels: ["涂满", "照片"],
+    pickedCellIndex: 12,
+  });
+  assert.equal(cardReady.mode, "card");
+  assert.equal(cardReady.visible, true);
+  assert.equal(cardReady.disabled, false);
+  assert.equal(cardReady.label, "保存读卡推荐（涂满、照片）");
+  assert.equal(cardReady.testId, "card-read-save-btn");
+
+  // 3. 切回手动选格方式：即使有读卡结果，按钮立即切回手动格保存且文案明确
+  const switchedManual = resolveTestBurnStep2SaveAction({
+    isCardTest: true,
+    pickMode: "manual",
+    hasCardReading: true,
+    cardCanSave: true,
+    cardSaveLabels: ["涂满", "照片"],
+    pickedCellIndex: 7,
+  });
+  assert.equal(switchedManual.mode, "manual");
+  assert.equal(switchedManual.label, "保存选中的第 #8 格");
+  assert.equal(switchedManual.testId, "test-burn-save-cell-btn");
+
+  // 4. 读卡一项未勾选时禁用保存，未连机/只读时隐藏主保存按钮
+  const cardUnchecked = resolveTestBurnStep2SaveAction({
+    historyMode: true,
+    hasCardReading: true,
+    cardCanSave: true,
+    cardNothingChecked: true,
+    cardSaveLabels: [],
+  });
+  assert.equal(cardUnchecked.mode, "card");
+  assert.equal(cardUnchecked.visible, true);
+  assert.equal(cardUnchecked.disabled, true);
+  assert.equal(cardUnchecked.label, "保存读卡推荐");
+
+  const cardDisconnected = resolveTestBurnStep2SaveAction({
+    historyMode: true,
+    hasCardReading: true,
+    cardCanSave: false,
+  });
+  assert.equal(cardDisconnected.mode, "card");
+  assert.equal(cardDisconnected.visible, false);
+
+  // 5. 只读连接禁止手动选格保存
+  const manualReadOnly = resolveTestBurnStep2SaveAction({
+    isCardTest: false,
+    pickedCellIndex: 3,
+    readOnly: true,
+  });
+  assert.equal(manualReadOnly.mode, "manual");
+  assert.equal(manualReadOnly.disabled, true);
+});
+
+test("B-09：FineCalibrationPage 支持带入初始材料与厚度（含浮点等价键与表面条目）及按来源显示返回文案", async () => {
+  const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { getViteSsrServer } = await import("./_viteSsr.mjs");
+  const server = await getViteSsrServer();
+  const { FineCalibrationPage } = await server.ssrLoadModule("/src/features/materials/FineCalibrationPage.jsx");
+
+  const library = {
+    ready: true,
+    loaded: true,
+    error: "",
+    readOnly: false,
+    materials: {
+      椴木: { thicknesses: { "3.0": {}, "5.0": {} } },
+      亚克力: { thicknesses: { "3.0": {}, "5": {} } },
+      阳极氧化铝: { thicknesses: { surface: {} } },
+    },
+  };
+  const machine = { connected: false, registeredMachine: null, target: "", form: {}, limits: {} };
+  const testBurn = { matrixPreview: null, generateWizardPattern: () => {} };
+
+  const fromMaterialsHtml = renderToStaticMarkup(
+    React.createElement(FineCalibrationPage, {
+      embedded: true,
+      initialMaterial: "亚克力",
+      initialThickness: "3",
+      backLabel: "材料",
+      onBack: () => {},
+      library,
+      machine,
+      testBurn,
+    }),
+  );
+  assert.match(fromMaterialsHtml, /data-cal-material="亚克力"/);
+  assert.match(fromMaterialsHtml, /data-cal-thickness="3\.0"/, "传入 3 应匹配材料库中的 3.0 厚度键");
+  assert.match(fromMaterialsHtml, /data-testid="fine-cal-back"[^>]*>[\s\S]*?材料/);
+
+  const fromLaserDefaultHtml = renderToStaticMarkup(
+    React.createElement(FineCalibrationPage, {
+      embedded: true,
+      initialMaterial: "阳极氧化铝",
+      initialThickness: "surface",
+      onBack: () => {},
+      library,
+      machine,
+      testBurn,
+    }),
+  );
+  assert.match(fromLaserDefaultHtml, /data-cal-material="阳极氧化铝"/);
+  assert.match(fromLaserDefaultHtml, /data-cal-thickness="surface"/);
+  assert.match(fromLaserDefaultHtml, /data-testid="fine-cal-back"[^>]*>[\s\S]*?雕刻机/, "默认返回文案归雕刻机");
 });

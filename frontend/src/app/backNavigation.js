@@ -27,7 +27,7 @@ function pressEscape(target) {
  * 返回 `"closed"`；`"blocked"` 表示最上层现在关不掉（正在发送、正在生成）；`"none"` 表示没有东西开着。
  */
 export function closeTopLayer() {
-  const modal = visible(".ob-select-popover") || getTopmostModalContainer() || visible(KEY_DRAWER);
+  const modal = getTopmostModalContainer() || visible(KEY_DRAWER);
   if (modal) {
     const focused = document.activeElement;
     const dialog = modal.matches('[role="dialog"], [role="alertdialog"]')

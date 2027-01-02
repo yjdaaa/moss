@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { decideHomeMakePick, routeMakeFile } from "../engrave/makeFileRouter.js";
 import { normalizeMakeTool } from "../features/home/makeBridge.js";
+import { emitDeviceLog } from "../shared/device/deviceConnection.js";
 import { recentTaskRecall } from "../shared/engrave/workbenchParams.js";
 import { showAlert } from "../ui/appDialog.js";
 
@@ -19,6 +21,7 @@ export function useShellSheets({
   const [drawAiSlotJump, setDrawAiSlotJump] = useState(null);
   const [makeSheet, setMakeSheet] = useState({ open: false, tool: "text" });
   const [incomingFile, setIncomingFile] = useState(null);
+  const [sentDraftPaths, setSentDraftPaths] = useState({ image: "", gcode: "" });
   const incomingFileSeqRef = useRef(0);
   const [testBurnSheet, setTestBurnSheet] = useState({
     open: false,
@@ -72,6 +75,7 @@ export function useShellSheets({
       }
       let finalNorm = normalized;
       if (draft) {
+        setSentDraftPaths({ image: "", gcode: "" });
         const recall = recentTaskRecall(draft);
         if (recall) {
           engraveRef.current?.draft?.recallFromWorkflow(recall, draft);
@@ -92,9 +96,43 @@ export function useShellSheets({
     if (!file) return;
     const normalizedMode = mode === "image" ? "image" : "file";
     const seq = ++incomingFileSeqRef.current;
+    setSentDraftPaths((prev) => ({
+      ...prev,
+      [normalizedMode === "image" ? "image" : "gcode"]: "",
+    }));
     setIncomingFile({ seq, file, mode: normalizedMode });
     setMakeSheet({ open: true, tool: normalizedMode });
   }, []);
+
+  /**
+   * 首页「刻张照片 / 打开文件」直选文件后的统一分流（复用 makeFileRouter 与 incomingFile）。
+   */
+  const pickMakeFileFromHome = useCallback(
+    (file, mode) => {
+      const decision = decideHomeMakePick(file, mode);
+      if (decision.action === "ignore") return;
+      if (decision.action === "open_make") {
+        openMakeWithFile(decision.file, decision.mode);
+        return;
+      }
+      void routeMakeFile(decision.file, {
+        mode: decision.mode,
+        onNavigate: navigateRef.current,
+        addLog: emitDeviceLog,
+        alert: showAlert,
+      });
+    },
+    [navigateRef, openMakeWithFile],
+  );
+
+  const markMakeDraftSent = useCallback(() => {
+    const d = engraveRef.current?.draft;
+    if (d?.activeTool === "image" && d.uploadedImagePath) {
+      setSentDraftPaths((prev) => ({ ...prev, image: d.uploadedImagePath }));
+    } else if (d?.activeTool === "gcode" && d.uploadedGcodePath) {
+      setSentDraftPaths((prev) => ({ ...prev, gcode: d.uploadedGcodePath }));
+    }
+  }, [engraveRef]);
 
   const closeMakeSheet = useCallback(() => {
     setMakeSheet((prev) => ({ ...prev, open: false }));
@@ -191,8 +229,11 @@ export function useShellSheets({
     makeSheet,
     setMakeSheet,
     incomingFile,
+    sentDraftPaths,
     openMake,
     openMakeWithFile,
+    pickMakeFileFromHome,
+    markMakeDraftSent,
     closeMakeSheet,
     testBurnSheet,
     setTestBurnSheet,

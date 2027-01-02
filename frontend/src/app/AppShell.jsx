@@ -9,11 +9,13 @@ import { AiPreviewCenter } from "./AiPreviewCenter.jsx";
 import { AlertStack } from "./AlertStack.jsx";
 import { ApprovalCenter } from "./ApprovalCenter.jsx";
 import { DialogEstop } from "./DialogEstop.jsx";
+import { EmergencyAlertBar } from "./EmergencyAlertBar.jsx";
 import { useRunPanel } from "./JobProgressDock.jsx";
 import { VoiceRuntimeProvider } from "../features/voice/VoiceRuntimeProvider.jsx";
 import { VoiceErrorBoundary } from "./VoiceErrorBoundary.jsx";
 import { DeviceHome } from "../features/device/DeviceHome.jsx";
 import { HomePageV3 } from "../features/home/HomePageV3.jsx";
+import { buildHomeRunItems, resolveHomeRunHeading } from "../features/home/homeState.js";
 import { useLaserProbe } from "../features/device/useLaserProbe.js";
 import { LaserPage } from "../features/device/LaserPage.jsx";
 import { WorksPage } from "../features/home/WorksPage.jsx";
@@ -42,8 +44,9 @@ import { ShellAuxiliaryOverlays } from "./ShellAuxiliaryOverlays.jsx";
 import { PhoneTabBar, ShellTopBar } from "./ShellChrome.jsx";
 import { SplitTabView } from "./SplitTabView.jsx";
 import { derivePillStatus } from "./connectionReducer.js";
-import { detectCameraEnabled, isAndroidClient, routeLabel } from "./routes.js";
+import { buildLaserFixPath, detectCameraEnabled, isAndroidClient, routeLabel } from "./routes.js";
 import { useAlertNavigation } from "./useAlertNavigation.js";
+import { useEmergencyAlerts } from "./useEmergencyAlerts.js";
 import {
   AiCenterPage,
   CameraPage,
@@ -101,6 +104,10 @@ export function AppShell() {
     legacyRedirectRef.current?.(params);
   }, []);
 
+  const connTargetKeyRef = useRef("");
+  const sys = useSystemInfo({ targetKeyRef: connTargetKeyRef });
+  const { connectionStatus, setConnectionStatus, connectionStatusRef, dryRunStatus, mcpStatus, voiceStatus } = sys;
+
   const {
     path: currentPath,
     route: resolvedRoute,
@@ -112,14 +119,12 @@ export function AppShell() {
   } = useAppRouter({
     voiceEnabled,
     cameraEnabled,
+    voiceMode: voiceStatus?.mode || "",
     mainRef,
     onLegacyRedirect: handleLegacyRedirect,
   });
   navigateRef.current = navigateTo;
 
-  const connTargetKeyRef = useRef("");
-  const sys = useSystemInfo({ targetKeyRef: connTargetKeyRef });
-  const { connectionStatus, setConnectionStatus, connectionStatusRef, dryRunStatus, mcpStatus, voiceStatus } = sys;
   const activeJobsState = useActiveJobs({ activeJobCount: sys.hints.activeJobCount });
   const activeJobs = activeJobsState.jobs;
   activeJobsRef.current = activeJobs;
@@ -156,6 +161,8 @@ export function AppShell() {
     }
   }, [resolvedRoute.tab, resolvedRoute.page]);
 
+  const [matAddOpen, setMatAddOpen] = useState(false);
+  const testBurnOpenSeqRef = useRef(0);
   const sheets = useShellSheets({
     engraveRef,
     activeJobsRef,
@@ -164,7 +171,20 @@ export function AppShell() {
     cancelStartupProbeRef,
     activateMaterials,
   });
-  legacyRedirectRef.current = sheets.handleLegacyRedirect;
+  legacyRedirectRef.current = (params) => {
+    sheets.handleLegacyRedirect(params);
+    if (params?.openTestBurn === "card" || params?.openTestBurn === "read") {
+      activateMaterials();
+      const nonce = ++testBurnOpenSeqRef.current;
+      sheets.setTestBurnSheet((prev) => ({
+        ...prev,
+        open: true,
+        purpose: "raster",
+        initialMode: params.openTestBurn,
+        openNonce: nonce,
+      }));
+    }
+  };
 
   const approvalsEnabled = hasDesktopSession();
   const { openConnectionModal, openMake, closeMakeSheet, openTestBurn, openTwinFromMake } = sheets;
@@ -208,6 +228,7 @@ export function AppShell() {
     explicitImageOrigin: true,
     confirmStyle: "sheet",
     onSendAccepted: () => {
+      sheets.markMakeDraftSent();
       run.open();
       closeMakeSheet();
       void homeDataReloadRef.current?.({ silent: true });
@@ -215,6 +236,12 @@ export function AppShell() {
     onLog: emitDeviceLog,
   });
   engraveRef.current = engrave;
+  const hasImageDraft = Boolean(
+    engrave.draft.uploadedImagePath && engrave.draft.uploadedImagePath !== sheets.sentDraftPaths.image,
+  );
+  const hasFileDraft = Boolean(
+    engrave.draft.uploadedGcodePath && engrave.draft.uploadedGcodePath !== sheets.sentDraftPaths.gcode,
+  );
 
   const homeData = useHomeData({
     connectionStatus,
@@ -231,12 +258,13 @@ export function AppShell() {
   const isDesktopWritable =
     hasDesktopSession() && !isReadOnlyReferenceClient() && dryRunStatus?.can_edit_operator_settings !== false;
 
-  // 只收起首页停稳横幅正在展示的那一条；另一台也没停稳时，它的红色提醒照常显示
-  const homeHaltSuppressKeys = useMemo(() => {
-    const primary = homeData.banners?.primary;
-    if (resolvedRoute.page !== "home" || run.expanded || primary?.kind !== "halt") return [];
-    return [primary.job.workflowId, primary.job.jobId].filter(Boolean).map((id) => `job-abnormal:${id}`);
-  }, [resolvedRoute.page, run.expanded, homeData.banners?.primary]);
+  const emergency = useEmergencyAlerts({
+    activeJobs,
+    airAlerts: activeJobsState.airAlerts,
+    connectionStatus,
+    homeData,
+    resolveMachineNameFromRun: run.resolveMachineName,
+  });
 
   const alerts = useAlertNavigation({
     currentPath,
@@ -247,10 +275,8 @@ export function AppShell() {
     openApprovals: sheets.openApprovals,
     setDrawAiSlotJump: sheets.setDrawAiSlotJump,
     approvalOpen: sheets.approvalOpen,
-    suppressKeys: homeHaltSuppressKeys,
     approvalSig: sys.hints.pendingApprovalSig,
     activeJobs,
-    manualAirOffAlerts: activeJobsState.airAlerts,
     voiceStatus,
     lowDisk: sys.hints.processTraceLowDisk,
   });
@@ -299,11 +325,19 @@ export function AppShell() {
   const splitTab = split && ["device", "settings", "materials"].includes(resolvedRoute.tab)
     ? resolvedRoute.tab
     : "";
+  const homeRunItems = useMemo(
+    () => (run?.banner ? buildHomeRunItems({ ...run.banner, recentWorks: homeData.recentWorks }) : []),
+    [run?.banner, homeData.recentWorks],
+  );
+  const homeHeading = useMemo(() => resolveHomeRunHeading(homeRunItems), [homeRunItems]);
+
   const singlePaneKey = isModelPage(currentPath)
     ? "voice-models"
     : currentPath.startsWith("/device/voice/home")
       ? "voice-home"
-      : currentPath;
+      : resolvedRoute.page === "works"
+        ? "works"
+        : currentPath;
 
   const renderMainPage = () => {
     const { page, params } = resolvedRoute;
@@ -312,10 +346,14 @@ export function AppShell() {
       return (
         <HomePageV3
           homeData={{ ...homeData, banners: { ...homeData.banners, run: run.banner } }}
+          runItems={homeRunItems}
           hasRunningJob={hasRunningJob}
           resumeBusy={engrave.send.isPreparing}
+          hasImageDraft={hasImageDraft}
+          hasFileDraft={hasFileDraft}
           onResumeWork={sheets.handleResumeWork}
           onOpenMake={openMake}
+          onPickMakeFile={sheets.pickMakeFileFromHome}
           onNavigate={navigateTo}
           onOpenConnection={openConnectionModal}
         />
@@ -326,6 +364,8 @@ export function AppShell() {
       return (
         <WorksPage
           homeData={homeData}
+          initialTab={params?.tab || "all"}
+          initialQuery={params?.q || ""}
           onOpenMake={openMake}
           onNavigate={navigateTo}
           onBack={goUp}
@@ -335,24 +375,6 @@ export function AppShell() {
 
     if (resolvedRoute.tab === "materials") {
       const sub = params?.subpath || "";
-      if (page === "material-lab-fix" || sub === "fix") {
-        return (
-          <FineCalibrationPage
-            connectionStatus={connectionStatus}
-            dryRunStatus={dryRunStatus}
-            initialMaterial={params?.mat || ""}
-            library={materialsLibrary}
-            machine={materialsMachine}
-            testBurn={shellTestBurn}
-            hideInlineBack={phone}
-            backLabel="材料"
-            onBack={goUp}
-            onStartTestBurn={openTestBurn}
-            onOpenJog={() => navigateTo("/device/laser/jog")}
-            onOpenConnection={openConnectionModal}
-          />
-        );
-      }
       const detailName = page === "material-lab-detail" ? params?.mat : safeDecodeSegment(sub);
       if (detailName) {
         return (
@@ -373,11 +395,15 @@ export function AppShell() {
         <MaterialsPage
           connectionStatus={connectionStatus}
           hidePageTitle={phone}
+          addSheetOpen={matAddOpen}
+          onAddSheetOpenChange={setMatAddOpen}
           library={materialsLibrary}
           machine={materialsMachine}
           onSelectMaterial={(name) => navigateTo(`/material-lab?mat=${encodeURIComponent(name)}`)}
           onStartTestBurn={openTestBurn}
-          onOpenFineCalibration={() => navigateTo("/material-lab?view=fix")}
+          onOpenFineCalibration={({ material, thickness } = {}) =>
+            navigateTo(buildLaserFixPath({ mat: material || "", thick: thickness || "", from: "materials" }))
+          }
         />
       );
     }
@@ -394,7 +420,6 @@ export function AppShell() {
           activeJobs={activeJobs}
           airAlerts={activeJobsState.airAlerts}
           hasInflightJob={hasInflightJob}
-          homeData={homeData}
           onNavigate={navigateTo}
           onOpenConnection={openConnectionModal}
         />
@@ -406,11 +431,13 @@ export function AppShell() {
         <FineCalibrationPage
           connectionStatus={connectionStatus}
           dryRunStatus={dryRunStatus}
+          initialMaterial={params?.mat || ""}
+          initialThickness={params?.thick || ""}
           library={materialsLibrary}
           machine={materialsMachine}
           testBurn={shellTestBurn}
           hideInlineBack={phone}
-          backLabel="雕刻机"
+          backLabel={params?.from === "materials" ? "材料" : "雕刻机"}
           onBack={goUp}
           onStartTestBurn={openTestBurn}
           onOpenJog={() => navigateTo("/device/laser/jog")}
@@ -426,7 +453,7 @@ export function AppShell() {
           onOpenTask={activeJobs.length || run.lostSend ? () => { run.setShowSend(false); run.open(); } : null}
           connectionStatus={connectionStatus} setConnectionStatus={setConnectionStatus}
           activeJobs={activeJobs} airAlerts={activeJobsState.airAlerts} hasInflightJob={hasInflightJob}
-          homeData={homeData} onOpenConnection={openConnectionModal}
+          onOpenConnection={openConnectionModal}
           mcpStatus={mcpStatus} voiceStatus={voiceStatus}
           onOpenVoice={voiceEnabled ? () => navigateTo("/device/voice") : null} />
       );
@@ -503,6 +530,7 @@ export function AppShell() {
           <ShellTopBar
             run={run}
             activeTab={resolvedRoute.tab}
+            homeTitle={homeHeading}
             parentPath={splitTab ? null : parentPath}
             phone={phone}
             onNavigate={navigateTo}
@@ -524,6 +552,13 @@ export function AppShell() {
             aiPreviewWaiting={sheets.aiPreviewWaiting}
             onOpenAiPreview={sheets.reopenAiPreview}
             hasUpdate={Boolean(sys.startupUpdate?.has_update)}
+            hasEmergency={emergency.items.length > 0}
+          />
+
+          <div
+            className="m-emergency-spacer"
+            style={{ height: "var(--m-emergency-bar-h, 0px)" }}
+            aria-hidden="true"
           />
 
           <AlertStack
@@ -577,7 +612,6 @@ export function AppShell() {
                 activeJobs={activeJobs}
                 airAlerts={activeJobsState.airAlerts}
                 hasInflightJob={hasInflightJob}
-                homeData={homeData}
                 engrave={engrave}
                 laserProbe={laserProbe}
                 run={run}
@@ -585,6 +619,8 @@ export function AppShell() {
                 materialsLibrary={materialsLibrary}
                 materialsMachine={materialsMachine}
                 shellTestBurn={shellTestBurn}
+                matAddOpen={matAddOpen}
+                onMatAddOpenChange={setMatAddOpen}
                 navigateTo={navigateTo}
                 replacePath={replacePath}
                 goUp={goUp}
@@ -663,11 +699,17 @@ export function AppShell() {
             material={sheets.testBurnSheet.material}
             thickness={sheets.testBurnSheet.thickness}
             purpose={sheets.testBurnSheet.purpose}
+            initialMode={sheets.testBurnSheet.initialMode || ""}
+            openNonce={sheets.testBurnSheet.openNonce || 0}
             connectionStatus={connectionStatus}
             dryRunStatus={dryRunStatus}
             library={materialsLibrary}
             machine={materialsMachine}
             testBurn={shellTestBurn}
+            onRequestAddMaterial={() => {
+              navigateTo("/material-lab");
+              setMatAddOpen(true);
+            }}
             onSelectionChange={({ material, thickness }) =>
               sheets.setTestBurnSheet((prev) => ({
                 ...prev,
@@ -721,6 +763,7 @@ export function AppShell() {
             />
           ) : null}
           <DialogEstop />
+          <EmergencyAlertBar {...emergency} />
           <ShellAuxiliaryOverlays
             showAuthModal={sheets.showAuthModal}
             onCloseAuth={() => sheets.setShowAuthModal(false)}

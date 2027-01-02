@@ -19,7 +19,7 @@ const sources = {
 
 function VoiceJevFrame({ title, summary, dirty, children }) {
   return (
-    <VoiceGroup id="official-jev" title={title} summary={summary} dirty={dirty} persistFold={false}>
+    <VoiceGroup id="official-jev" title={title} summary={summary} dirty={dirty} defaultOpen persistFold={false}>
       {children}
     </VoiceGroup>
   );

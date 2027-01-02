@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, CheckCircle2, Info, ShieldAlert, X } from "lucide-react";
-import { abandonDialogs, enterKeyOutcome, getCurrentDialog, resolveDialog, subscribe, trapTabTarget } from "./appDialog.js";
+import { abandonDialogs, enterKeyOutcome, getCurrentDialog, resolveDialog, setDialogDraftValue, subscribe, trapTabTarget } from "./appDialog.js";
 import { useEstopAbandon } from "../shared/job/usePageEstop.js";
 import { useOverlayCloseGhost } from "./overlayGhost.js";
 import { Button } from "./controls/Button.jsx";
@@ -9,7 +9,9 @@ import { Check, Field } from "./controls/Inputs.jsx";
 import { Warn } from "./controls/Display.jsx";
 import { OriginBadge } from "./OriginBadge.jsx";
 
-export { getTopmostModalContainer, isTopmostModalBackdrop } from "./modalStack.js";
+import { getTopmostModalContainer, getVisibleEmergencyBarFocusables, isTopmostModalBackdrop } from "./modalStack.js";
+
+export { getTopmostModalContainer, isTopmostModalBackdrop };
 
 const TONE_META = {
   info: { Icon: Info, cls: "" },
@@ -38,7 +40,7 @@ export function AppDialogHost() {
 }
 
 function AppDialogPortal({ dialog }) {
-  const [promptText, setPromptText] = useState(() => (dialog.kind === "prompt" ? String(dialog.defaultValue ?? "") : ""));
+  const [promptText, setPromptText] = useState(() => (dialog.kind === "prompt" ? String(dialog.draftValue ?? dialog.defaultValue ?? "") : ""));
   const [checked, setChecked] = useState(false);
   const promptTextRef = useRef(promptText);
   const checkedRef = useRef(false);
@@ -56,7 +58,7 @@ function AppDialogPortal({ dialog }) {
 
   useEffect(() => {
     const previousFocus = typeof document !== "undefined" ? document.activeElement : null;
-    const initialText = dialog.kind === "prompt" ? String(dialog.defaultValue ?? "") : "";
+    const initialText = dialog.kind === "prompt" ? String(dialog.draftValue ?? dialog.defaultValue ?? "") : "";
     setPromptText(initialText);
     promptTextRef.current = initialText;
     setChecked(false);
@@ -65,7 +67,7 @@ function AppDialogPortal({ dialog }) {
     const timer = window.setTimeout(() => {
       if (dialog.kind === "prompt") {
         inputRef.current?.focus();
-        inputRef.current?.select?.();
+        if (dialog.draftValue === undefined) inputRef.current?.select?.();
       } else if (dialog.defaultFocus === "cancel" && cancelRef.current) {
         cancelRef.current.focus();
       } else if (dialog.requireCheck) {
@@ -77,12 +79,15 @@ function AppDialogPortal({ dialog }) {
 
     const onKey = (e) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      const inEmergencyBar = Boolean(e.target?.closest?.("#emergency-alert-bar"));
       if (e.key === "Escape") {
+        if (inEmergencyBar && document.getElementById("emergency-alert-list")) return;
         e.preventDefault();
         e.stopPropagation();
         // Esc 等同关闭：confirm 视为取消；choice 返回 "dismiss"；prompt 返回 null
         resolveDialog(dialog.id, null);
       } else if (e.key === "Enter") {
+        if (inEmergencyBar) return;
         const action = e.target?.closest?.("[data-dialog-action]")?.getAttribute("data-dialog-action");
         e.preventDefault();
         e.stopPropagation();
@@ -102,10 +107,17 @@ function AppDialogPortal({ dialog }) {
           resolveDialog(dialog.id, dialog.kind === "prompt" ? promptTextRef.current : true);
         }
       } else if (e.key === "Tab") {
-        // 模态弹窗：焦点在弹窗内循环，不跑到背后的页面
+        // 模态弹窗：焦点在弹窗与可见紧急红条内循环，不跑到背后的页面
         const root = dialogRef.current;
-        const items = root ? Array.from(root.querySelectorAll(DIALOG_FOCUSABLE)) : [];
-        const target = trapTabTarget(items.length, items.indexOf(document.activeElement), e.shiftKey);
+        const dialogItems = root ? Array.from(root.querySelectorAll(DIALOG_FOCUSABLE)) : [];
+        const barItems = getVisibleEmergencyBarFocusables(DIALOG_FOCUSABLE, document, window);
+        const items = barItems.length > 0 ? [...dialogItems, ...barItems] : dialogItems;
+        const curIdx = items.indexOf(document.activeElement);
+        let target = trapTabTarget(items.length, curIdx, e.shiftKey);
+        if (target === null && barItems.length > 0) {
+          if (!e.shiftKey && curIdx === dialogItems.length - 1) target = dialogItems.length;
+          else if (e.shiftKey && curIdx === dialogItems.length) target = dialogItems.length - 1;
+        }
         if (target !== null) {
           e.preventDefault();
           items[target]?.focus();
@@ -191,7 +203,10 @@ function AppDialogPortal({ dialog }) {
               {dialog.items.map((item, idx) => (
                 <div key={idx} className="m-row">
                   <span className="m-row-t">{item.label}</span>
-                  <span className={`m-row-v ${item.mono ? "m-mono" : "m-num"}`}>{item.value}</span>
+                  <span className={`m-row-v ${item.mono ? "m-mono" : "m-num"}${item.origin ? " m-dlg-origin-val" : ""}`}>
+                    {item.origin ? <OriginBadge origin={item.origin} /> : null}
+                    {item.value}
+                  </span>
                 </div>
               ))}
             </div>
@@ -227,6 +242,7 @@ function AppDialogPortal({ dialog }) {
               onChange={(val) => {
                 setPromptText(val);
                 promptTextRef.current = val;
+                setDialogDraftValue(dialog.id, val);
               }}
               data-testid="app-dialog-input"
             />

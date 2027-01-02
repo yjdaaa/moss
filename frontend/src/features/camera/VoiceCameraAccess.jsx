@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronRight } from "lucide-react";
-import { CardBlock, Check, IconButton, LinkButton, Row, Warn } from "../../ui/index.js";
+import { CardBlock, Check, IconButton, LinkButton, PickerSelect, Row, Warn } from "../../ui/index.js";
 import { showConfirm } from "../../ui/appDialog.js";
 import { cameraDevicesView } from "./cameraState.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
@@ -196,21 +196,19 @@ export function VoiceCameraSwitch({ source, access, usbWatch = null, usbLabel = 
         <Row
           title={<label htmlFor="camera-usb-voice-choice">给小智用哪一台</label>}
           trailing={(
-            <select
+            <PickerSelect
               id="camera-usb-voice-choice"
+              title="给小智用哪一台"
               className="m-camera-select"
               value=""
+              placeholder="请选择"
               disabled={busy}
-              onChange={(e) => {
-                const id = e.target.value;
-                void access.run(() => allowUsb(id));
-              }}
-            >
-              <option value="" disabled>请选择</option>
-              {selectable.map((item) => (
-                <option key={item.id} value={item.id}>{item.name}</option>
-              ))}
-            </select>
+              options={[
+                { value: "", label: "请选择", disabled: true },
+                ...selectable.map((item) => ({ value: item.id, label: item.name })),
+              ]}
+              onSelect={(id) => { void access.run(() => allowUsb(id)); }}
+            />
           )}
         />
       ) : null}
@@ -276,19 +274,20 @@ export function VoiceCameraPreferences({ access }) {
       <Row
         title={<label htmlFor="camera-voice-default">小智默认用哪个摄像头</label>}
         trailing={(
-          <select
+          <PickerSelect
             id="camera-voice-default"
+            title="小智默认用哪个摄像头"
             className="m-camera-select"
             value={cameras.default_source}
             disabled={busy}
-            onChange={(e) => save({ default_source: e.target.value })}
-          >
-            {VOICE_CAMERA_DEFAULT_OPTIONS.filter((item) => usable(item.value) || item.value === cameras.default_source).map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}{usable(item.value) ? "" : "（未允许）"}
-              </option>
-            ))}
-          </select>
+            options={VOICE_CAMERA_DEFAULT_OPTIONS
+              .filter((item) => usable(item.value) || item.value === cameras.default_source)
+              .map((item) => ({
+                value: item.value,
+                label: `${item.label}${usable(item.value) ? "" : "（未允许）"}`,
+              }))}
+            onSelect={(next) => save({ default_source: next })}
+          />
         )}
       />
       <div className={`m-disclosure${open ? " is-open" : ""}`}>
@@ -338,16 +337,18 @@ export function VoiceCameraPreferences({ access }) {
               <Row
                 title={<label htmlFor="camera-voice-allowed">哪些小智可以用</label>}
                 trailing={(
-                  <select
+                  <PickerSelect
                     id="camera-voice-allowed"
+                    title="哪些小智可以用"
                     className="m-camera-select"
                     value={limited ? "some" : "all"}
                     disabled={busy || rows.length === 0}
-                    onChange={(e) => save({ allowed_devices: e.target.value === "all" ? [] : rows.map((item) => item.id) })}
-                  >
-                    <option value="all">所有已允许的小智</option>
-                    <option value="some">只限下面勾选的</option>
-                  </select>
+                    options={[
+                      { value: "all", label: "所有已允许的小智" },
+                      { value: "some", label: "只限下面勾选的" },
+                    ]}
+                    onSelect={(next) => save({ allowed_devices: next === "all" ? [] : rows.map((item) => item.id) })}
+                  />
                 )}
               />
               {limited ? rows.map((item) => {

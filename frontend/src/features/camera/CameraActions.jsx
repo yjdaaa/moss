@@ -66,7 +66,7 @@ export function CameraActions({
             aria-pressed="true"
             icon={<Square aria-hidden="true" />}
             onClick={() => mjpeg.stop()}
-            title={mjpegCaps.canWatchShare ? "断开观看电脑分享画面" : "断开局域网视频并释放摄像头连接"}
+            title={mjpegCaps.canWatchShare ? "断开观看电脑分享画面" : "断开网络摄像头并释放连接"}
           >
             {mjpegCaps.canWatchShare ? "断开观看" : "断开"}
           </Button>
@@ -130,39 +130,41 @@ export function CameraActions({
           {OVERLAY_LABELS[overlayMode]}
         </Button>
 
-        <IconButton
-          size="sm"
-          id="camera-zoom-out"
-          label="缩小预览"
-          title="缩小预览（滚轮也可缩放）"
-          disabled={zoomState.scale <= ZOOM_MIN}
-          onClick={() => adjustZoom(-ZOOM_STEP)}
-        >
-          <ZoomOut aria-hidden="true" />
-        </IconButton>
+        <span className="m-camera-zoom-group">
+          <IconButton
+            size="sm"
+            id="camera-zoom-out"
+            label="缩小预览"
+            title="缩小预览（滚轮也可缩放）"
+            disabled={zoomState.scale <= ZOOM_MIN}
+            onClick={() => adjustZoom(-ZOOM_STEP)}
+          >
+            <ZoomOut aria-hidden="true" />
+          </IconButton>
 
-        <Button
-          size="sm"
-          variant="sec"
-          id="camera-zoom-reset"
-          aria-label="重置预览缩放"
-          title="双击画面或点击此处重置为 100%"
-          disabled={zoomState.scale === ZOOM_MIN}
-          onClick={resetZoom}
-        >
-          <span className="m-num">{Math.round(zoomState.scale * 100)}%</span>
-        </Button>
+          <Button
+            size="sm"
+            variant="sec"
+            id="camera-zoom-reset"
+            aria-label="重置预览缩放"
+            title="双击画面或点击此处重置为 100%"
+            disabled={zoomState.scale === ZOOM_MIN}
+            onClick={resetZoom}
+          >
+            <span className="m-num">{Math.round(zoomState.scale * 100)}%</span>
+          </Button>
 
-        <IconButton
-          size="sm"
-          id="camera-zoom-in"
-          label="放大预览"
-          title="放大预览（最高 400%，放大后可拖动画面；不影响保存与垫图）"
-          disabled={zoomState.scale >= ZOOM_MAX}
-          onClick={() => adjustZoom(ZOOM_STEP)}
-        >
-          <ZoomIn aria-hidden="true" />
-        </IconButton>
+          <IconButton
+            size="sm"
+            id="camera-zoom-in"
+            label="放大预览"
+            title="放大预览（最高 400%，放大后可拖动画面；不影响保存与垫图）"
+            disabled={zoomState.scale >= ZOOM_MAX}
+            onClick={() => adjustZoom(ZOOM_STEP)}
+          >
+            <ZoomIn aria-hidden="true" />
+          </IconButton>
+        </span>
 
         <Button
           size="sm"
@@ -174,7 +176,7 @@ export function CameraActions({
           disabled={savingFrame}
           onClick={() => void handleDownloadFrame()}
         >
-          {isXiaozhiSource ? "保存图片" : "拍照保存"}
+          保存图片
         </Button>
 
         {onNavigate ? (

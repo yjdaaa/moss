@@ -24,7 +24,7 @@
   height: auto;
   object-fit: contain;
   border-radius: var(--m-r-in);
-  background: #ffffff;
+  background: var(--m-on-red);
 }
 
 .m-preview-empty {
@@ -51,20 +51,21 @@
 }
 
 .preview-box--dark .m-preview-title {
-  color: #d4d4d8;
+  color: var(--m-on-red);
+  opacity: 0.86;
 }
 
 .preview-box--dark img { background: transparent; max-height: 320px; filter: none; }
 
 /* 光栅扫描的黑白位图（白底黑点）反成黑底白点 */
 .preview-box--dark.is-invert img {
-  background: #ffffff;
+  background: var(--m-on-red);
   filter: invert(1);
 }
 
 .preview-box--dark .m-preview-empty {
   padding: 36px 8px;
-  color: #9a9aa3;
+  color: var(--m-faint);
 }
 
 .m-preview-legend {
@@ -81,8 +82,8 @@
 }
 
 .preview-box--dark .m-preview-legend {
-  border-top-color: rgba(255, 255, 255, 0.12);
-  color: #b4b4bd;
+  border-top-color: var(--m-line);
+  color: var(--m-faint);
 }
 
 .m-preview-legend-item {
@@ -95,18 +96,18 @@
   display: inline-block;
   width: 10px;
   height: 10px;
-  border-radius: 3px;
+  border-radius: var(--m-r-sw-sm);
 }
 
 .m-preview-swatch.is-image {
-  background: #8c8c96;
-  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: var(--m-faint);
+  border: 1px solid var(--m-line-2);
 }
 
 .m-preview-swatch.is-engrave {
-  background: #1971c2;
+  background: var(--m-primary);
 }
 
 .m-preview-swatch.is-cut {
-  background: #e03131;
+  background: var(--m-red);
 }

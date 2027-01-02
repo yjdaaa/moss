@@ -158,8 +158,7 @@ function formatRelativeTime(unixSec, nowMs = Date.now()) {
 function workBadge(workflow) {
   const status = String(workflow?.status || "").toLowerCase();
   if (status === "sending") return "正在刻";
-  if (status === "cancelled") return "没刻完";
-  if (status === "failed") return "未完成";
+  if (status === "cancelled" || status === "failed") return "没刻完";
   if (isAiOrigin(workflow)) return "小智刻的";
   return null;
 }
@@ -206,15 +205,6 @@ export function filterWorks(works, { tab = "all", query = "" } = {}) {
   return filterWorksByQuery(filterWorksByTab(works, tab), query);
 }
 
-/** 仅按控制器真实上报的 pins 推导报警线索；拿不到原因返回空串，绝不编造。 */
-function resolveAlarmReason(liveStatus) {
-  const pins = typeof liveStatus?.pins === "string" ? liveStatus.pins.toUpperCase() : "";
-  if (pins.includes("E")) return "检测到急停信号";
-  if (pins.includes("D")) return "检测到安全门打开";
-  if (/[XYZ]/.test(pins)) return "触发限位开关";
-  return "";
-}
-
 function resumablePercent(sendProgress) {
   const total = Number(sendProgress?.total) || 0;
   const done = Number(sendProgress?.resumable_from_line) || 0;
@@ -222,33 +212,19 @@ function resumablePercent(sendProgress) {
   return Math.max(1, Math.min(99, Math.floor((done / total) * 100)));
 }
 
-function jobLooksLikeEstop(job, wf, estopCount) {
-  if (estopCount > 0) return true;
-  const err = String(wf?.send_result?.error || wf?.send_result?.reason || job?.phaseText || "");
-  return /急停|0x18|estop/i.test(err);
-}
-
 /**
- * 首页顶部横条优先级队列（按重要程度只展示第一条，其余收成“还有 N 条”）：
- * 1. 手动关气泵（air-off）
- * 2. 按过急停 / 停机未确认要确认停稳（halt）
- * 3. 机器报警（alarm）
- * 4. 停在 N% 可以接着刻（stopped）
- * 5. 没连机器（disconnected）
- * 6. 刻好了（done）
- * 7. 有没做完的草稿（draft）
- *
- * 区分“停下来可续雕”与“按过急停 / 未确认停机”时，严格结合记录状态 `status === "cancelled"` 与 `canResumeJob`，
- * 不单看 `stop-targets` 里是否有未知任务。
+ * 首页非紧急状态横条优先级队列（紧急的停机未确认、气泵未关、机器报警已统一迁至全站唯一顶部红条）：
+ * 1. 停在 N% 可以接着刻（stopped，仅限可续雕的温和取消）
+ * 2. 没连机器（disconnected）
+ * 3. 刻好了（done）
+ * 4. 有没做完的草稿（draft）
  */
 export function resolveHomeBanners({
-  airAlerts = [],
   activeJobs = [],
   connectionStatus = null,
   recentWorks = [],
   latestDraft = null,
   dryRunEnabled = false,
-  estopCount = 0,
   justCompletedId = "",
   dismissedStoppedIds = null,
   dismissedDoneIds = null,
@@ -271,53 +247,7 @@ export function resolveHomeBanners({
     return canResumeJob(progress, "cancelled", dryRunEnabled);
   };
 
-  // 1. 手动关气泵
-  if (Array.isArray(airAlerts) && airAlerts.length > 0) {
-    const first = airAlerts[0];
-    items.push({
-      id: `air-off:${first.jobId}`,
-      kind: "air-off",
-      bad: true,
-      title: "请手动关闭气泵",
-      detail: first.hint,
-      alert: first,
-      canAcknowledge: first.canAcknowledge !== false,
-    });
-  }
-
-  // 2. 按过急停 / 停机未确认要确认停稳（排除已证实为温和取消可续雕的那一条）
-  const haltJobs = unknownJobs.filter((job) => {
-    const matchedWf = job.workflowId ? worksById.get(job.workflowId) : null;
-    return !isResumableCancelWorkflow(matchedWf);
-  });
-  if (haltJobs.length > 0) {
-    const first = haltJobs[0];
-    const matchedWf = first.workflowId ? worksById.get(first.workflowId) : null;
-    const isEstop = jobLooksLikeEstop(first, matchedWf, estopCount);
-    items.push({
-      id: `halt:${first.jobId}`,
-      kind: "halt",
-      bad: true,
-      title: isEstop ? "已经按了急停" : "停机结果未确认",
-      detail: "连接可能中断，机器可能仍在运行。请到机器旁确认激光已灭、激光头停稳（必要时按实体急停），再点「已经停稳」。",
-      job: first,
-      canAcknowledge: first.canAcknowledgeStop !== false,
-    });
-  }
-
-  // 3. 机器报警（拿不到原因只说“雕刻机报警了”，不编造）
-  if (connectionStatus?.connected === true && connectionStatus?.liveStatus?.state === "Alarm") {
-    const reason = resolveAlarmReason(connectionStatus.liveStatus);
-    items.push({
-      id: "alarm",
-      kind: "alarm",
-      bad: true,
-      title: reason ? `雕刻机报警了：${reason}` : "雕刻机报警了",
-      detail: "先看看激光头有没有卡住东西，再解除。解除后位置会丢，要重新对准。",
-    });
-  }
-
-  // 4. 停在 N% 可以接着刻（最新一条已刻记录为可续雕的温和取消，或未知任务对应可续雕的温和取消）
+  // 1. 停在 N% 可以接着刻（最新一条已刻记录为可续雕的温和取消，或未知任务对应可续雕的温和取消）
   let stoppedWf = null;
   if (!hasRunningJob) {
     const fromUnknown = unknownJobs
@@ -354,7 +284,7 @@ export function resolveHomeBanners({
       kind: "disconnected",
       bad: false,
       title: "先连上雕刻机",
-      detail: "给机器通电，和电脑连同一个 Wi-Fi，或者插 USB 线。也可以先看效果，回头再连。",
+      detail: "给机器通电，连同一 Wi-Fi 或插 USB 线；也可先看效果。",
     });
   }
 

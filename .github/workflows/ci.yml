@@ -465,6 +465,30 @@ jobs:
           rm -f ~/.gradle/caches/modules-2/modules-2.lock ~/.gradle/caches/modules-2/gc.properties
           find ~/.gradle/caches/ -name "*.lock" -delete || true
 
+  # 收集重跑后才通过的测试，合成一份名单。只等会重跑的任务，不拖慢 CI；只读，失败不影响 CI 结论。
+  # 任务名被 scripts/flaky-tests.mjs 用来查名单，改名要同步。
+  flaky-summary:
+    needs: [frontend-browser, macos-workspace, windows-workspace]
+    if: always()
+    continue-on-error: true
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: List tests that passed only on retry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/flaky-tests.mjs summarize
+
   # 等写缓存的任务都结束（含保存步骤）再清理同组旧版本。清理失败不影响 CI 结论。
   cache-prune:
     needs: [macos-archive, windows-archive, rust-lint, windows-test, windows-release-e2e, android-build]

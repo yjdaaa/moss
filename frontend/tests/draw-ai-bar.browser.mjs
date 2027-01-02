@@ -218,11 +218,18 @@ try {
       document.querySelector("#draw-keepalive").parentElement.scrollTo(0, 0);
       window.scrollTo(0, 0);
       window.dispatchEvent(new Event("resize"));
+      window.dispatchEvent(new Event("pagehide"));
     });
     await waitTwoFrames();
     const box = await canvas.boundingBox();
+    const scene = await savedScene();
+    const scrollX = Number(scene?.appState?.scrollX) || 0;
+    const scrollY = Number(scene?.appState?.scrollY) || 0;
+    const zoom = Number(scene?.appState?.zoom?.value) || 1;
+    const clientX = box.x + (x + scrollX) * zoom;
+    const clientY = box.y + (y + scrollY) * zoom;
     for (const key of modifiers) await page.keyboard.down(key);
-    await page.mouse.click(box.x + x, box.y + y);
+    await page.mouse.click(clientX, clientY);
     for (const key of modifiers) await page.keyboard.up(key);
   };
   // 读本机保存的画布（onChange 后 600 ms 防抖写入）
@@ -240,12 +247,11 @@ try {
   const byId = (scene, id) => (scene.elements || []).find((el) => el.id === id);
   const bar = page.locator("#draw-ai-bar");
 
-  // 1. 未选中不显示；多选提示；矢量单选去杂点禁用
+  // 1. 未选中不显示；多选提示；矢量单选不渲染仅用于位图的去杂点
   assert.equal(await bar.count(), 0, "未选中时不显示浮条");
   await clickAt(800, 200);
   await bar.waitFor({ state: "visible" });
-  assert.equal(await page.locator("#draw-ai-bar-denoise").isDisabled(), true, "矢量不能去杂点");
-  assert.match(await page.locator("#draw-ai-bar-denoise").getAttribute("title"), /只用于位图/);
+  assert.equal(await page.locator("#draw-ai-bar-denoise").count(), 0, "矢量不渲染仅用于位图的去杂点按钮");
   await clickAt(640, 200, ["Shift"]);
   await page.locator("#draw-ai-bar-hint").waitFor({ state: "visible" });
   assert.match(await page.locator("#draw-ai-bar-hint").innerText(), /请单选 1 个图形/);
@@ -420,7 +426,7 @@ try {
   for (const edit of aiEdits) assert.deepEqual(edit.expected_target, aiEdits[0].expected_target);
 
   // 画布上方只有一条 13px 单行状态条：同步正常无告警段，工具提示随工具切换，Excalidraw 自带提示不重复出现
-  await clickAt(1000, 500); // 点空白处取消选中
+  await page.locator("#draw-ai-bar-clear-sel").click(); // 取消选中
   const statusBar = page.locator("#draw-status-bar");
   const barReport = () => statusBar.evaluate((bar) => {
     const main = document.querySelector("#draw-keepalive").parentElement;

@@ -1,8 +1,9 @@
 import React, { useState } from "react";
 import { Button, CardBlock, Chip, Disclosure, Group, Row, Switch, Warn } from "../../ui/index.js";
+import { useRecordFilters } from "../../shared/voice/useRecordFilters.js";
 import { kindLabel, sourceLabel } from "../../shared/job/approvalState.js";
-import { serviceActions } from "./builtin/BuiltinServicePanel.jsx";
-import { useDiagnosticsExport } from "./builtin/BuiltinEvents.jsx";
+import { serviceActions } from "./builtin/serviceActions.js";
+import { useDiagnosticsExport } from "./builtin/useDiagnosticsExport.js";
 import { voiceApi } from "../../shared/voice/voiceApi.js";
 import {
   VOICE_EVENT_SOURCES, approvalHistoryStatus, approvalListSummary, approvalOutcomeReason, builtinModeView,
@@ -73,8 +74,10 @@ export function OtaPage() {
 
 function Events() {
   const status = useVoiceBuiltin((s) => s.status);
-  const [onlyProblems, setOnlyProblems] = useState(false);
-  const [source, setSource] = useState("all");
+  const [params, change] = useRecordFilters();
+  const onlyProblems = params.get("problems") === "1";
+  const selected = params.get("source");
+  const source = Object.hasOwn(VOICE_EVENT_SOURCES, selected) ? selected : "all";
   const [limit, setLimit] = useState(30);
   const events = status?.events || [];
   const counts = voiceEventSourceCounts(events);
@@ -84,20 +87,20 @@ function Events() {
       <CardBlock>
         <div className="m-voice-actions" id="voice-events-source-filter">
           {Object.entries({ all: { label: "全部" }, ...VOICE_EVENT_SOURCES }).map(([key, entry]) => <Chip key={key}
-            id={`voice-events-source-${key}`} active={key === source} onClick={() => { setSource(key); setLimit(30); }}>
+            id={`voice-events-source-${key}`} active={key === source} onClick={() => { change("source", key); setLimit(30); }}>
             {entry.label} {counts[key]?.total ?? events.length}{counts[key]?.problems > 0 && " · 问题 " + counts[key].problems}
           </Chip>)}
         </div>
       </CardBlock>
       <Row title="只看错误和警告" trailing={<Switch label="只看错误和警告" id="voice-events-only-problems"
-        checked={onlyProblems} onChange={(value) => { setOnlyProblems(value); setLimit(30); }} />} />
+        checked={onlyProblems} onChange={(value) => { change("problems", value ? "1" : ""); setLimit(30); }} />} />
     </Group>
     {[...(status?.warnings || []), ...voiceEventDropNotices(status?.events_dropped)].map((text) => <Warn key={text}>{text}</Warn>)}
     <Group id="voice-builtin-events">
       {!filtered.length && <Row title={onlyProblems ? "没有错误或警告" : "暂无事件"} id="voice-events-empty" />}
       {filtered.slice(0, limit).map(voiceEventView).map((item) => <div key={item.key} className="m-voice-event" data-level={item.level} data-category={item.category} data-source={item.source}>
         <Row title={<><span className="m-voice-event-source">{item.sourceLabel}</span> · {item.text}</>}
-          subtitle={[item.levelText, item.categoryLabel, item.cause, item.hint && "怎么办：" + item.hint].filter(Boolean).join(" · ")}
+          subtitle={[item.level !== "info" && item.levelText, item.category !== "general" && item.categoryLabel, item.cause, item.hint && "怎么办：" + item.hint].filter(Boolean).join(" · ")}
           value={item.time} />
         {item.detail && <Disclosure title="技术细节"><CardBlock><pre className="m-log">{item.detail}</pre></CardBlock></Disclosure>}
       </div>)}

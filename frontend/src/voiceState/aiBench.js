@@ -95,7 +95,7 @@ export function regressionSummaryView(status) {
 
   let statusText = "暂无用例";
   let fixHint =
-    "平时和小智说话发现不对，在「语音中心 → 记录与诊断 › 对话记录与排障」点“这轮有问题”即自动收入回归集。";
+    "平时和小智说话发现不对，在「小智 → 对话记录」点“这轮有问题”即自动收入回归集。";
   if (totalCases > 0 && checkedCount > 0) {
     statusText = `共 ${totalCases} 条 · 最近通过 ${passedCount} / ${checkedCount}`;
     fixHint =
@@ -257,7 +257,7 @@ export function sanitizeUserIssueNote(raw) {
   return Array.from(redacted).slice(0, 240).join("").trim();
 }
 
-/** 4 种对话/过程记录音源标签（供对话记录与排障、过程记录及离线识别测评统一展示）。 */
+/** 4 种对话/过程记录音源标签（供对话记录、过程记录及离线识别测评统一展示）。 */
 export const VOICE_INPUT_SOURCE_LABELS = {
   live_mic: { text: "小智实时说话", tone: "ok" },
   e2e_playback: { text: "整体测试外放录音", tone: "warn" },
@@ -524,12 +524,12 @@ export function aiBenchSummaryView({ mode = "builtin", status = null, connection
     connected: Boolean(connectionStatus?.connected),
     dryRun: dryRunStatus,
   });
-  let summary = `激光雕刻机测试 · ${laserLine}`;
+  let summary = `雕刻机测试 · ${laserLine}`;
   let benchWindow = false;
   if (failed) {
-    summary = `小智语音联调状态读取失败 · 激光雕刻机测试（${laserLine}）`;
+    summary = `小智语音联调状态读取失败 · 雕刻机测试（${laserLine}）`;
   } else if (isBuiltin && !status) {
-    summary = `小智语音联调（正在读取状态…） · 激光雕刻机测试（${laserLine}）`;
+    summary = `小智语音联调（正在读取状态…） · 雕刻机测试（${laserLine}）`;
   } else if (isBuiltin) {
     const checklist = aiBenchChecklistView(status);
     benchWindow = checklist.activeBenchWindows.length > 0;
@@ -541,7 +541,7 @@ export function aiBenchSummaryView({ mode = "builtin", status = null, connection
         ? `小智语音联调 · 激光空跑开启（${formatDryRunFeedSummary(dryRunStatus)}）`
         : checklist.regression.totalCases > 0
           ? `小智语音联调 · ${checklist.regression.statusText}`
-          : "小智语音联调与激光雕刻机测试（空跑开关、一键复制提示词）";
+          : "小智语音联调与雕刻机测试（空跑开关、一键复制提示词）";
   }
   const benchOrDryRunActive = benchWindow || dryRun;
   return { summary, tone: benchOrDryRunActive || failed ? "warn" : undefined, benchOrDryRunActive };
@@ -576,7 +576,7 @@ export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}
 
   const debugStateText = view.debugEnabled
     ? "已开启"
-    : "未开启（需用户在「AI 中心 › AI 测试与验收」开启）";
+    : "未开启（需用户在「设置 → 高级 › AI 测试与验收」开启）";
   const deviceStateText =
     view.onlineDevices.length === 0
       ? "暂无在线小智（端到端回放需 1 台小智在线；离线仅测识别层可用 --asr-only）"
@@ -586,7 +586,7 @@ export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}
       ? view.regression.checkedCount > 0
         ? `回归集 ${view.regression.totalCases} 条（最近通过 ${view.regression.passedCount} / ${view.regression.checkedCount}，未测 ${view.regression.untestedCount} 条）`
         : `回归集 ${view.regression.totalCases} 条（尚未回放）`
-      : "回归集暂无用例（需用户在「对话记录与排障」对有录音的问题轮次点“这轮有问题”）";
+      : "回归集暂无用例（需用户在「对话记录」对有录音的问题轮次点“这轮有问题”）";
   const localModelsArg = resolveLocalAsrBenchModelsArg(status);
   const wakePromptText = view.wakeWordRecorded
     ? "唤醒词已录"
@@ -624,7 +624,7 @@ export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}
       "2. **识别与热词**：核查错字、静音幻觉、脏热词或中英混读异常。",
       "3. **唤醒、判停与旁人插嘴**：核查误唤醒、话没说完被截断抢答、跟旁人聊天时误插嘴（`ignore_bystanders` / `stay_silent`）或被打断比例。",
       "4. **合成与听感**：核查不出声、供流卡顿、音色或说话风格（如机械腔 / AI 味）。",
-      "5. **可执行优化建议**：直接给出在语音中心点哪里能立刻改善（区分“改设置即可生效”与“需改代码”，只给结论与依据，不擅自动手改）。",
+      "5. **可执行优化建议**：直接给出在小智页面点哪里能立刻改善（区分“改设置即可生效”与“需改代码”，只给结论与依据，不擅自动手改）。",
     ].join("\n");
     return stripSecretsAndPaths(prompt);
   }
@@ -637,7 +637,7 @@ export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}
       "遵守仓库 `AGENTS.md` 与 `docs/developer/safety.md`（含 §4.6 / §4.7 联调与录音隐私边界）。",
       "",
       "## 目标",
-      "读取我在「对话记录与排障」标记的真实对话问题与回归集，按问题类型诊断根因、做最小对症修改，并用回归集回放验证修复效果。",
+      "读取我在「对话记录」标记的真实对话问题与回归集，按问题类型诊断根因、做最小对症修改，并用回归集回放验证修复效果。",
       "",
       ...issueNoteLines,
       "## 前提与范围",
@@ -720,7 +720,7 @@ export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}
       typeof options?.labeledCount === "number" && Number.isFinite(options.labeledCount)
         ? Math.max(0, Math.floor(options.labeledCount))
         : null;
-    const noneHint = "可先跑整体测试或在「记录与诊断 › 对话记录与排障」确认真值。";
+    const noneHint = "可先跑整体测试或在「小智 → 对话记录」确认真值。";
     const corpusLine =
       totalLabeled !== null
         ? totalLabeled > 0

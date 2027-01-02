@@ -255,7 +255,7 @@ export function AiBenchAssistantCard({
           <Group label="小智语音联调" id="voice-ai-bench-checklist" role="list" aria-label="AI 联调前状态清单">
             {checklist.items.map((item) => {
               const isRegression = item.key === "regression";
-              const visualOk = item.ok;
+              const visualOk = item.ok && (!isRegression || checklist.regression.checkedCount > 0);
               const pillTone = item.active || item.warn ? "warn" : visualOk ? "ok" : "neutral";
               const isDebug = item.key === "debug_inject";
               const rowNode = (
@@ -267,9 +267,9 @@ export function AiBenchAssistantCard({
                   subtitle={item.fixHint}
                   trailing={(
                     <div className="m-advanced-actions">
-                      <Pill tone={pillTone} aria-label={item.warn ? "需处理" : visualOk ? "已就绪" : "待处理"}>
+                      {!isDebug && <Pill tone={pillTone} aria-label={item.warn ? "需处理" : visualOk ? "已就绪" : "待处理"}>
                         {item.statusText}
-                      </Pill>
+                      </Pill>}
                       {isDebug ? (
                         <Switch
                           id="voice-debug-inject-switch"
@@ -359,7 +359,7 @@ export function AiBenchAssistantCard({
             <Disclosure
               id="voice-ai-bench-advanced-fold"
               keepMounted
-              title="高级：外放全链路联调、网上真人语音、13 句标准语料录音台与合成横评"
+              title="标准语料录音台与外放联调"
               summary={
                 checklist.staleRecordingsCount > 0
                   ? `${checklist.staleRecordingsCount} 句需重录`
@@ -414,9 +414,6 @@ export function AiBenchAssistantCard({
                 subtitle={item.fixHint}
                 trailing={(
                   <div className="m-advanced-actions">
-                    <Pill tone={item.ok ? "ok" : "neutral"} aria-label={item.ok ? "已就绪" : "待处理"}>
-                      {item.statusText}
-                    </Pill>
                     <Switch
                       id="voice-debug-inject-switch"
                       checked={debugInject.enabled}
@@ -434,7 +431,7 @@ export function AiBenchAssistantCard({
         );
       })() : null}
 
-      {/* 5. LD（2026-11-28 用户决定）：激光雕刻机空跑与测试说明，所有语音链路下始终显示 */}
+      {/* 5. LD（2026-11-28 用户决定）：雕刻机空跑与测试说明，所有语音链路下始终显示 */}
       <LaserBenchSection
         embedded
         connectionStatus={connectionStatus}

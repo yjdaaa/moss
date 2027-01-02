@@ -1,17 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Bell,
-  Folder,
   KeyRound,
   Monitor,
   RefreshCw,
   ShieldCheck,
   Smartphone,
-  Sparkles,
   Sun,
   Wrench,
 } from "lucide-react";
-import { openKeyManagerDrawer, useAiRegistry } from "../../shared/ai/aiRegistryStore.js";
+import { KeyManagerContent } from "../../shared/ai/components/KeyManagerDrawer.jsx";
+import { useAiRegistry } from "../../shared/ai/aiRegistryStore.js";
 import { readDesktopNotify, writeDesktopNotify } from "../../shared/alerts/alertsState.js";
 import { getJson, postJson } from "../../api/client.js";
 import { showAlert } from "../../ui/appDialog.js";
@@ -108,7 +107,7 @@ function SubPageShell({
                 </LinkButton>
               </div>
             ) : null}
-            <h1 className="m-page-h1">{title}</h1>
+            {actions ? <div className="m-ai-km-phone-top"><h1 className="m-page-h1">{title}</h1>{actions}</div> : <h1 className="m-page-h1">{title}</h1>}
             {subtitle ? <p className="m-page-sub">{subtitle}</p> : null}
           </>
         )}
@@ -132,7 +131,7 @@ function SettingsAdvancedExtras({ systemInfo, voiceEnabled, canEdit }) {
   const portInput = portDraft ?? String(savedPort);
   const portDirty = Number(portInput.trim()) !== savedPort;
   useVoiceLeaveGuard(canEdit && portDirty && "端口还没保存。");
-  useVoiceLeaveGuard(canEdit && !voiceEnabled && mcpInput.trim() && "小智网关地址还没保存。");
+  useVoiceLeaveGuard(canEdit && !voiceEnabled && mcpInput.trim() && "小智接入地址还没保存。");
 
   if (!canEdit) return null;
 
@@ -160,8 +159,8 @@ function SettingsAdvancedExtras({ systemInfo, voiceEnabled, canEdit }) {
   const saveMcp = async () => {
     const endpoint = mcpInput.trim();
     if (endpoint && !/^wss?:\/\//i.test(endpoint)) {
-      await showAlert("请输入 ws:// 或 wss:// 开头的小智 MCP 地址；留空可关闭桥接", {
-        title: "MCP 端点无效",
+      await showAlert("请输入 ws:// 或 wss:// 开头的小智接入地址；留空可关闭桥接", {
+        title: "小智接入地址无效",
         tone: "warning",
       });
       return;
@@ -174,7 +173,7 @@ function SettingsAdvancedExtras({ systemInfo, voiceEnabled, canEdit }) {
         setMcpInput("");
         setMcpNote(endpoint ? "已保存，重启后连接" : "已关闭桥接");
       } else {
-        await showAlert(res?.data?.result || "保存失败", { title: "MCP 端点保存失败", tone: "error" });
+        await showAlert(res?.data?.result || "保存失败", { title: "小智接入地址保存失败", tone: "error" });
       }
     } finally {
       setSavingMcp(false);
@@ -190,7 +189,7 @@ function SettingsAdvancedExtras({ systemInfo, voiceEnabled, canEdit }) {
           : `当前运行端口：${systemInfo?.actual_port || savedPort}`
       }
     >
-      <CardBlock>
+      <CardBlock className="m-settings-port">
         <Field
           type="number"
           label="服务端口（重启后生效）"
@@ -209,14 +208,14 @@ function SettingsAdvancedExtras({ systemInfo, voiceEnabled, canEdit }) {
       {!voiceEnabled ? (
         <CardBlock>
           <Field
-            label="小智 MCP 网关端点（留空关闭桥接）"
+            label="小智接入地址（留空关闭桥接）"
             value={mcpInput}
             onChange={setMcpInput}
             placeholder="wss://example.com/mcp/?token=..."
           />
           <div className="m-sub-actions">
             <Button size="sm" variant="sec" busy={savingMcp} onClick={() => void saveMcp()}>
-              保存端点
+              保存接入地址
             </Button>
             {mcpNote ? <span className="m-muted">{mcpNote}</span> : null}
           </div>
@@ -231,7 +230,7 @@ function SettingsAdvancedExtras({ systemInfo, voiceEnabled, canEdit }) {
 /**
  * 新「设置」首页（`/settings`）及其各子页（`/settings/{phone,ai,out,update,advanced}`）：
  * - 电脑两栏（`embedded`）：`/settings` 直接在右栏展示「常用」（外观、通知、导出到哪里、关窗口时），
- *   各第二层分区无返回链接，第三层（导出到哪里、高级工具子页）保留返回链接；
+ *   各第二层分区无返回链接，第三层（高级工具子页）保留返回链接；
  * - 手机端与窄窗口单列：保持一层层列表与原有返回导航。
  */
 export function SettingsHome({
@@ -262,9 +261,19 @@ export function SettingsHome({
   const canManageAiModels = hasDesktopSession() && canEdit;
   const showDesktopTray = shouldShowExportSettings() && !isRemoteMode();
   const showExport = shouldShowExportSettings();
+  const exportRef = useRef(null);
+  useEffect(() => {
+    if (section === "out") exportRef.current?.scrollIntoView({ block: "center" });
+  }, [section, embedded]);
+  const exportPanel = (showExport || section === "out") && (
+    <section ref={exportRef} className="m-group" aria-label="导出到哪里" data-testid="settings-export-location">
+      <h2 className="m-glabel">导出到哪里</h2>
+      {showExport ? <ExportSettingsSection /> : <p>保存位置由浏览器或系统决定。</p>}
+    </section>
+  );
   const showJev = preferencesShowJev({ hasVoiceCenter: voiceEnabled });
 
-  const { snapshot: aiSnapshot } = useAiRegistry({
+  const { snapshot: aiSnapshot, error: aiError } = useAiRegistry({
     enabled: canManageAiModels,
     autoLoad: canManageAiModels,
   });
@@ -285,7 +294,7 @@ export function SettingsHome({
   const keyedProviders = providers.filter((p) => p.has_key).length;
   const aiValue = !canManageAiModels
     ? "仅电脑可改"
-    : keyedProviders > 0
+    : aiError ? "读取失败" : !aiSnapshot ? "读取中…" : keyedProviders > 0
       ? `${keyedProviders} 家`
       : "未添加";
   const currentVersion = systemInfo?.version || FALLBACK_APP_VERSION;
@@ -295,7 +304,6 @@ export function SettingsHome({
     return (
       <SubPageShell
         title={isRemoteMode() ? "连接电脑 MOSS" : "用手机控制"}
-        subtitle="和电脑连在同一个 Wi-Fi，用配对码安全连接。"
         onBack={onBack}
         phone={phone}
         embedded={embedded}
@@ -319,56 +327,12 @@ export function SettingsHome({
 
   if (section === "ai") {
     return (
-      <SubPageShell
-        title="AI 账号"
-        subtitle="密钥只存在这台电脑，填一次画图、对话和反馈都能用。"
-        onBack={onBack}
-        phone={phone}
-        embedded={embedded}
-      >
-        <Group>
-          <Row
-            tile={<Tile tone="gray" icon={<KeyRound />} />}
-            title="管理服务商与密钥"
-            subtitle={
-              canManageAiModels
-                ? `已接入 ${providers.length} 家服务商，${keyedProviders} 家已存密钥`
-                : "仅支持在电脑端主窗口修改模型与密钥"
-            }
-            trailing={
-              <Button
-                size="sm"
-                variant="pri"
-                id="settings-open-key-manager-btn"
-                onClick={() => openKeyManagerDrawer()}
-              >
-                {canManageAiModels ? "管理" : "查看"}
-              </Button>
-            }
-          />
-        </Group>
-        {showJev && canEdit ? (
-          <div className="m-settings-sub-gap">
-            <JevSettingsSection frame="settings" />
-          </div>
-        ) : null}
-      </SubPageShell>
-    );
-  }
-
-  if (section === "out") {
-    return (
-      <SubPageShell
-        title="导出到哪里"
-        parentLabel={embedded ? "常用" : "设置"}
-        subtitle="画板导图、G 码和材料库导出都会存到这里。"
-        onBack={onBack}
-        phone={phone}
-        embedded={embedded}
-        showEmbeddedBack={embedded}
-      >
-        <ExportSettingsSection />
-      </SubPageShell>
+      <KeyManagerContent disabled={!canManageAiModels} renderPage={({ actions, content }) => (
+        <SubPageShell title="AI 账号" onBack={onBack} phone={phone} embedded={embedded} actions={actions}>
+          {content}
+          {showJev && canEdit && <div className="m-settings-sub-gap"><JevSettingsSection frame="settings" /></div>}
+        </SubPageShell>
+      )} />
     );
   }
 
@@ -391,7 +355,7 @@ export function SettingsHome({
       <SubPageShell
         title={advancedTitle || "高级"}
         parentLabel={advancedTitle ? "高级" : "设置"}
-        subtitle={advancedTitle ? "" : "一般不用动"}
+        subtitle={advancedTitle ? "" : "调机、测试与运行设置"}
         onBack={onBack}
         phone={phone}
         embedded={embedded}
@@ -492,15 +456,6 @@ export function SettingsHome({
                 }
               />
             ) : null}
-            {showExport ? (
-              <Row
-                title="导出到哪里"
-                subtitle="图片、G 码和材料库保存位置"
-                chevron
-                data-testid="settings-entry-out"
-                onClick={() => onNavigate?.("/settings/out")}
-              />
-            ) : null}
             {showDesktopTray ? (
               <Row
                 ref={closeRowRef}
@@ -513,6 +468,7 @@ export function SettingsHome({
             ) : null}
           </Group>
 
+          {exportPanel}
           {!voiceEnabled ? (
             <Group>
               <Row
@@ -574,7 +530,7 @@ export function SettingsHome({
             />
           ) : null}
           <Row
-            tile={<Tile tone="gray" icon={<Sparkles />} />}
+            tile={<Tile tone="gray" icon={<KeyRound />} />}
             title="AI 账号"
             subtitle="画图、对话和反馈用哪家的"
             value={aiValue}
@@ -602,18 +558,9 @@ export function SettingsHome({
           ) : null}
         </Group>
 
-        {showExport || showDesktopTray || canEdit ? (
+        {exportPanel}
+        {showDesktopTray || canEdit ? (
           <Group>
-            {showExport ? (
-              <Row
-                tile={<Tile tone="gray" icon={<Folder />} />}
-                title="导出到哪里"
-                subtitle="图片、G 码和材料库保存位置"
-                chevron
-                data-testid="settings-entry-out"
-                onClick={() => onNavigate?.("/settings/out")}
-              />
-            ) : null}
             {showDesktopTray ? (
               <Row
                 ref={closeRowRef}
@@ -629,7 +576,7 @@ export function SettingsHome({
               <Row
                 tile={<Tile tone="gray" icon={<RefreshCw />} />}
                 title="软件更新"
-                subtitle={`现在是 ${currentVersion}`}
+                subtitle={`现在是 v${currentVersion}`}
                 value={updateValue}
                 chevron
                 data-testid="settings-entry-update"

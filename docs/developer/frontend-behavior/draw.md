@@ -5,7 +5,7 @@
 ## 3.1 全局“小智 · 雕刻同步”小窗与画板矢量模式（2026-11-16，融合技术书 r33）
 
 - **全局“小智 · 雕刻同步”小窗**：
-  - `app/VoiceActivityDock.jsx` 显示右下角小智活动条，手机避开底栏。任务收回顶栏后，点活动条的进度可重新打开任务面板。活动条只读，不发写请求，不显示对话内容。
+  - `app/VoiceActivityDock.jsx` 显示右下角小智活动条，手机避开底栏；可见时实时测量自身相对主内容区底边的占用高度写入 `--m-voice-dock-safe-bottom`，由外壳单列（`.m-page`）、两栏（`.m-split`）、滚动避让（`.m-main`）与吸底保存栏（`.m-vsave[data-dirty="true"]`）统一预留底部避让空间，确保任何页面滚到底时主按钮与吸底操作条都能完整露在浮条上方且可点。任务收回顶栏后，点活动条的进度可重新打开任务面板。活动条只读，不发写请求，不显示对话内容。
   - 语音部分只在 `isVoiceCenterAvailable()`、`voice.mode === "builtin"` 且 `device_sessions > 0` 时显示：阶段取自 `/api/system/info` 的 `voice.phase`；
   - 工具名只在非空闲时每 1.5 s 读一次 `voiceApi.builtinStatus({lite:true})` 的 `sessions[].active_tool`（n226 / r104 起后端在 `ToolsStarted` 瞬间即写入实时工具名，不再等到工具执行完毕），按 `voiceDockState.js` 的激光工具表译成中文，非激光工具不显示，一轮结束后“刚才调用”保留 20 s；
   - 多台小智同时在线且有会话处于非空闲对话态时，`voice.devicesText` 前置点名当前活跃设备名称（`activeVoiceDeviceTitle`，如 `<设备名> · 2 台小智在线`）。
@@ -16,7 +16,7 @@
   - 浏览器测试 `tests/voice-dock.browser.mjs`，单元测试 `tests/voiceDockState.test.mjs`。
 - **雕刻路线开关“矢量 / 转图片”**（r45，2026-11-17 用户决定）：
   - 一个全局值存在后端（`GET/POST /api/engrave-route`，`settings.json` 的 `laser_engrave_route`），前端只读写它、不存本地。
-  - 创作弹层「更多设置」（`MakeMoreSheet.jsx` 里的“线条画法”，手机只读禁用）与画板「怎么刻 → 更多设置」（`DrawCraftPanel.jsx` 里的“处理方式” `#draw-engrave-route`，写作“沿线条走 / 转成图片”，并写明写字和小智也会跟着改）是同一个值的两处入口；
+  - 创作弹层「更多设置」（`MakeMoreSheet.jsx` 里的“线条画法”，手机只读禁用）与画板「怎么刻 → 更多设置」（`DrawCraftPanel.jsx` 里的“线条画法” `#draw-engrave-route`）均统一写作“沿线条走 / 转成图片”，并写明写字和小智也会跟着改，读写同一个全局值；
   - `useEngraveRoute.js` 在挂载、窗口获得焦点、页面重新可见时重读，并由 `main.jsx` 轮询 `/api/system/info` 的 `laser_engrave_route`（`syncEngraveRouteFromSystemInfo`）跨窗口联动，切换时立即生效并以 window 事件 `moss:engrave-route` 广播给另一页，保存失败回到原值并弹提示（403 时“连接电脑时只能查看雕刻路线，请在电脑上的 MOSS 里切换”）；局域网（手机）模式禁用。
   - 纯逻辑在 `engraveRoute.js`（`normalizeEngraveRoute`、`engraveRouteSaveOutcome`、`effectiveTextStyle` 等，单元测试 `tests/engraveRoute.test.mjs`）。
   - 语音 / AI 生成的文字任务在后端按同一个值生成，AI 预览窗注明“雕刻路线：转图片（文字渲染成位图逐行扫描）”与后端的 `route_note`。
@@ -32,7 +32,7 @@
   - 文字请求不带 `engrave_route`（始终跟开关），开关值计入预览签名；结果的 `route_note` 显示在监控卡 `#wb-route-note`。
   - **工作台照片**：图片工具下方显示同一份扫描设置 `#wb-img-fill-options`（`scanOnly`），上传图片时作为 `fill_options` 发送（`fillOptions.js::rasterScanPayload`，计入图片预览签名 `rasterScanSignature`）。
 - **画板刻法**（r45 去掉“生成策略”里的矢量，r46 统一成“刻法”并按路线只列能用的；r63 补齐位图/表面材料与光栅细项门禁）：
-  - 开关为矢量时“刻法” `#draw-vector-style` 有「只描边」（默认，闭合图形与文字只描边）/「涂满」（闭合图形与文字都填满并描边；白色不刻，盖住的部分留白，r139）/「切下来」（r47，沿闭合图形与文字切穿、先内后外；下面显示切缝、桥位、引线、过切等切割设置与走刀选项，请求带 `laser_mode=cut` 与 `cut_options`，材料推荐查该厚度切割参数，“保存到材料库”写切割条目；画布含插入图片或所选材料仅含 `surface` 表面通用条目时隐藏“切割”并自动回落为轮廓）（`drawConnection.js::DRAW_VECTOR_STYLES`，存 `laserLab.vector_style`，进过期签名，请求带 `vector_style`，材料推荐按 `drawRecommendEngravingMode`：填充用 raster），非切割刻法下手绘、直线与箭头始终刻一笔；
+  - 开关为矢量时“刻法” `#draw-vector-style` 有「只描边」（默认，闭合图形与文字只描边）/「填满」（闭合图形与文字都填满并描边；白色不刻，盖住的部分留白，r139）/「切下来」（r47，沿闭合图形与文字切穿、先内后外；下面显示切缝、桥位、引线、过切等切割设置与走刀选项，请求带 `laser_mode=cut` 与 `cut_options`，材料推荐查该厚度切割参数，“保存到材料库”写切割条目；画布含插入图片或所选材料仅含 `surface` 表面通用条目时隐藏“切割”并自动回落为轮廓）（`drawConnection.js::DRAW_VECTOR_STYLES`，存 `laserLab.vector_style`，进过期签名，请求带 `vector_style`，材料推荐按 `drawRecommendEngravingMode`：填充用 raster），非切割刻法下手绘、直线与箭头始终刻一笔；
   - 轮廓时下面只有走刀选项且不显示“保存到材料库”（无图层字段可存），填充时才显示填充设置与质量预设；无插入图片时另有“只刻选中的图形”，请求 `mode=vector`（场景含插入图片时隐藏“只刻选中的图形”、展示 `#draw-vector-image-note` 扫描提示与 `scanOnly` 扫描设置，后端改光栅并返回 `vector_note`）。
   - 转图片时“刻法” `#draw-image-strategy` 是轮廓（描出深色边缘，`outline`，下面只有轮廓平滑度）/ 填充（逐行扫描，`raster`，默认）；
   - 填充时显示质量预设 `#draw-image-preset`（快速 / 均衡 / 精细，倍数 ≠ 1 时发 `line_interval_scale`）、转换方式 `#draw-image-mode`、行间距倍数 `#draw-image-interval-scale`、按模式动态出现的网点网格/角度（`#draw-image-halftone-cell` / `#draw-image-halftone-angle`）或灰度最小功率（`#draw-image-gray-min`）以及扫描设置 `#draw-scan-fill-options`（`scanOnly`），请求另带 `image_mode` 等图片参数与扫描 `fill_options`；
@@ -46,7 +46,7 @@
   - 材料底板不再是固定居中的装饰背景，而是绑定在画布场景坐标系中，监听 Excalidraw `onScrollChange` / `onChange` 直接更新 DOM `transform` 与尺寸，随画布同步平移、缩放（不触发 `DrawPage` 每帧重渲染，与图案相对误差 ≤ 1 px）。
   - **真实毫米比例不变量**：屏幕上“图案 : 板子”的比例等于“成品 : 真实材料”的比例（`resolveDrawBoardScale`：空画布按 `SVG_CANVAS_PX_PER_MM = 4`；有未过期预览时以预览的 `actual_width_mm / actual_height_mm` 为准——含旧算法生成的未过期预览，重新预览后切到新尺寸；手填成品宽 / 高时按锁定比例即时换算；宽高留空时，手画图形、照片与导入 SVG / DXF 统一按画板原比例 `0.25 mm/单位`（导入图沿用自带 `canvas_mm_per_unit`），超机器行程按后端余量规则自动缩小；因此从空板画图到出预览全过程板子屏幕尺寸保持稳定，不忽大忽小）。宽高留空按图片加工（光栅、轮廓、矢量回退光栅或图片层）时，`useDrawBoardIO.js` 统一带紧致 `image_frame`（有描边的图形四周补半个线宽留白防切线，照片无描边差异为 0）。
   - **尺寸、拖动、改大小与锁定**：默认 `100 × 80 mm`，在「刻在什么上」面板顶部（`#draw-board-width-mm` / `#draw-board-height-mm` / `#draw-board-lock-switch`）可改宽、高（校验 `1 ~ 2000 mm`，清空或非法输入保留原尺寸不让板子消失；右下角把手滑出画面时也可在面板改宽和高）与锁住，点击板子外沿小标签 `#draw-board-handle` 也能打开面板；外沿标签平时贴在板子左上外沿，放不下时自动夹进画布可见安全区（避开顶部工具条、状态条、底部撤销/缩放条与左右边缘，直接更新样式不触发 `DrawPage` 重渲染），板子完全出画时才隐藏；拖外沿标签移动位置、拖右下角把手 `#draw-board-resize-handle` 改大小，鼠标与触屏均可用（触屏 / 手机端标签与锁按钮高 ≥ 44 px、角把手可点区 ≥ 44×44 px，电脑端尺寸不变），把手支持键盘聚焦后方向键微调（按住 `Shift` 步长 10 mm）；锁住后（`#draw-board-lock-btn` 或面板开关）隐藏角把手、标签显示「已锁」且不可拖、不响应方向键，随时可解锁；换材料只换底板样图和名字，不改尺寸和位置。
-  - **越界提醒、视图居中与触屏首次适配**：图案（计入旋转与多图形外接框，忽略临时与持久参考底图）任一部分超出板子时，状态条显示 `#draw-board-overflow`「图案有一部分在板子外面」（手机竖屏自动换行、横屏矮画布隐藏次要提示，始终完整显示不被省略号截断）且板子边框标琥珀色；只提醒，不拦预览、不拦开刻。「让图案回到画面中间」（`#draw-fit-view` / `#draw-fit-view-menu` / `#draw-return`）把图案与板子一起放进画面，空画布时把板子放进画面；电脑鼠标端画布就绪后立即按当前画布对齐并显示材料板（不等 `/api/draw/state`），手机与平板布局（`usePhoneLayout` / `useTabletLayout`）首次进入画板时等 Excalidraw 首次 `onChange`、`/api/draw/state` 场景应用（不等旧预览 `/api/workflow` 查询）及材料板对齐全部落定后自动居中一次再置 `data-ready="true"`——若 `/api/draw/state` 超过 600 ms 仍未返回则先按当前画布暂对齐并居中显示，待远端场景真正返回后仍重新对齐并居中一次；恢复途中或之后用户只要主动平移/缩放、拖过板子或画过图就不再干预；双指平移/缩放刚结束 350 ms 内的首次单指点选拦截 Excalidraw `onTouchStart` 残留的双击标记，避免误入容器文字编辑。
+  - **越界提醒、视图居中与首次适配**：图案（计入旋转与多图形外接框，忽略临时与持久参考底图）任一部分超出板子时，状态条显示 `#draw-board-overflow`「图案有一部分在板子外面」（手机竖屏自动换行、横屏矮画布隐藏次要提示，始终完整显示不被省略号截断）且板子边框标琥珀色；只提醒，不拦预览、不拦开刻。「让图案回到画面中间」（`#draw-fit-view` / `#draw-fit-view-menu` / `#draw-return`）把图案与板子一起放进画面，空画布时把板子放进画面；电脑端首次进入有图形且停在默认视口的画板时自动居中一次，手机与平板布局（`usePhoneLayout` / `useTabletLayout`）首次进入画板时等 Excalidraw 首次 `onChange`、`/api/draw/state` 场景应用（不等旧预览 `/api/workflow` 查询）及材料板对齐全部落定后自动居中一次再置 `data-ready="true"`——若 `/api/draw/state` 超过 600 ms 仍未返回则先按当前画布暂对齐并居中显示，待远端场景真正返回后仍重新对齐并居中一次；恢复途中或之后用户只要主动平移/缩放、拖过板子或画过图就不再干预；双指平移/缩放刚结束 350 ms 内的首次单指点选拦截 Excalidraw `onTouchStart` 残留的双击标记，避免误入容器文字编辑。
   - **只对照、不入场景**：板子不是 Excalidraw 元素，不进场景、导出图、刀路、撤销栈与 `sceneRev`，移动或改大小不会让预览过期，也不发任何请求；界面说明板子只用来对照摆放，刻在哪由「大小和起点」里的起点决定。位置、尺寸、锁定状态仅存本机 `localStorage` 的 `moss.draw.board.v1`（`DRAW_BOARD_KEY`），切页与刷新保留，损坏回退默认值；首次未保存过位置时，已有图案对齐图案中心，空画布居中。把手层级低于工具条、状态条、底栏与选中浮条，Excalidraw 侧栏 / 弹窗 / 右键菜单打开时随画板浮层一起隐藏。
 - **预览草稿**由 `features/draw/useAutoDrawDraft.js` 和 `useDrawPreview.js` 在恢复完成、停手约 500 ms 后生成。请求显式带 `origin` 和 `draft: true`。有旧草稿时传 `replace_draft_id`，仅在 404 `draft_not_found` 或 409 `workflow_id_conflict` 时去掉编号重试一次。设备忙等待手动重试或改图。迟到的响应不替换界面和发送目标，已被替换的编号不能因撤销重新启用。草稿默认不进最近任务。
 - **预览与任务**通过「看预览 / 移头」或「更多」进入。`DrawSendCard` 用 `path_preview_file` 和 `useBurnArt` 展示材料效果，保留原始刀路、分层图例、下载 G 码、移动激光头、两点对位、续雕、取消、实时倍率与反馈。状态未知时自动展开并继续核实。立体看看打开本次刀路的 `TwinSheet`，最近任务的逐行、循环与分层推演走 `/device/twin`。创作弹层的路线、扫描和中间调说明收在「更多设置」，需要处理的提醒仍在预览区。
@@ -61,13 +61,13 @@
   - Excalidraw 0.18 经 `updateScene` 的改动进不了它自己的撤销历史（实测 Cmd / Ctrl + Z 与撤销按钮都找不回），所以自己保存。
   - 清空后本机保存的画布随 `onChange` 一起清掉、已生成的预览因画布变化标为过期；清空后关掉页面再打开即为空白、不再能撤销。
 - **选中图形快捷修改**（r148）在画布下沿单独显示 `#draw-ai-bar`，不改变画布高度。
-  - 多选提示“请单选 1 个图形再微调”（`#draw-ai-bar-hint`，带文字的图形按容器算一个）并提供 `#draw-ai-bar-layer` 就地归层下拉；单选亮起 `#draw-ai-bar-thicken`「加粗线条」、`#draw-ai-bar-denoise`「去杂点」、`#draw-ai-bar-cut-frame`「加切割外框」、`#draw-ai-bar-layer` 就地归层下拉、一句话改图和 `#draw-ai-bar-clear-sel`，不可用时按钮置灰、悬停说明原因（去杂点只用于位图；导入的 SVG / DXF 与文字不能加粗）。
+  - 多选提示“请单选 1 个图形再微调”（`#draw-ai-bar-hint`，带文字的图形按容器算一个）并提供 `#draw-ai-bar-layer` 就地归层下拉；单选亮起 `#draw-ai-bar-thicken`「加粗线条」、位图专用 `#draw-ai-bar-denoise`「去杂点」（矢量不渲染）、`#draw-ai-bar-cut-frame`「加切割外框」、`#draw-ai-bar-layer` 就地归层下拉、一句话改图和 `#draw-ai-bar-clear-sel`（窄屏固定在浮条最右端），因业务限制不可用时按钮置灰、悬停说明原因（导入的 SVG / DXF 与文字不能加粗）。
   - 矢量加粗直接把线宽乘约 1.5（至少 +1，上限 16）；位图加粗与去杂点把图片送 `POST /api/draw/local-op`（尺寸按画布 1 mm = 4 单位换算，加粗半径约 0.2 mm 按图片分辨率换成像素），换成返回的黑白 PNG，补了白边时按新旧像素比例放大并保持中心不动；加切割外框外扩 2 mm（位图直接送原图并按元素旋转换回画布坐标，矢量先按画布外观导出成白底 PNG），外框作为闭合红线（`customData.moss_cut_frame`，宽高按点的范围给出）落画布并放进切割层；
   - 原来没分层时先把画布上所有未归层的可雕刻图形放进各自默认的层（位图 → 图片雕刻，其余 → 矢量雕刻，`drawAiEdit.js::assignUnlayeredToDefaultLayers`），状态栏写明“画布改为分层加工”，不会让别的图形变成“未归层、不雕刻”；矢量、裁剪或翻转过的图片按画布外观导出（导出长边不超过 4000 px）再算外框；所选材料为表面通用材料时浮条直接禁用「加切割外框」并复用 `SURFACE_CUT_DISABLED_REASON` 说明原因，不改动现有分层也不留下未归层外框。
   - 所有修改经 `updateScene` 带 `captureUpdate: CaptureUpdateAction.IMMEDIATELY` 写入，进 Excalidraw 原生撤销栈（实测 Cmd / Ctrl+Z 可找回）；浮条另有 `#draw-ai-bar-undo`「撤回本次修改（动作名）」，连图层归属一起还原，画布之后又有任何改动（`computeSceneRevision` 变化）即作废。改动后已生成的预览照常因画布变化标为过期。
 - **「让 AI 画」弹窗**（DA-09，2026-12-13；2026-12-14 r114 移至画板左上紧邻 `☰`；2026-12-15 r116 支持三协议；2026-12-16 PR-06 接入统一供应商账本；2026-12-22 n242～n244 / r123～r125 原地先选后确认；2026-12-24 n249 / r133 供应商列表 → 详情两层；2026-12-27 六种风格样图 + 底部合成模型行）：`#draw-ai-generate-btn` 位于顶部画板工具条，打开 `#draw-ai-modal`（电脑端宽约 820 px、风格卡 3 列，手机端 2 列），不再展示旧「模型设置 / 账号与模型」页签或画板总开关。
   - 首屏展示 6 张带样图的风格卡（`#draw-ai-preset-<id>`，5 种内联 SVG + 写实雕绘裁自首页照片素材），选中后在下方 `#draw-ai-style-hint` 显示一句说明与目标图层（勾选单线矢量时同步写明放线条雕刻层）。
-  - 原顶部三通道合成底部一行 `#draw-ai-footer-model`（用谁生图 + 改图/文字通道未设置或失效提醒 + 恒定保留「描述会发送给绑定的模型，可能产生费用」）与「换模型 / 查看模型」按钮 `#draw-ai-switch-model-btn`；当前预设所需通道未配好时首屏 `#draw-ai-not-ready` 直接写明原因并附桌面一键「去配置」按钮 `#draw-ai-setup-btn`。
+  - 原顶部三通道合成底部一行 `#draw-ai-footer-model`（仅报告当前预设用到的通道 + 恒定保留「描述会发送给绑定的模型，可能产生费用」）；当前预设所需通道未配好时首屏 `#draw-ai-not-ready` 简明写明原因，桌面可写态由底栏唯一蓝主按钮 `#draw-ai-setup-btn`「去选模型」原地展开三通道配置（已就绪时底栏提供「换模型 / 查看模型」`#draw-ai-switch-model-btn` 与「生成」）；三通道面板里仅就绪模型 ID 用等宽字体，中文状态不用等宽；尺寸输入标题为「图案大小（长边）」。
   - 点击「换模型 / 查看模型」、「去配置」、未配置时点「生成」或外部传入 `initialConfigSlot` 展开三通道模型面板 `#draw-ai-model-bar`（「生图 `#draw-ai-channel-draw_image` / 改图 `#draw-ai-channel-draw_edit` / 文字 `#draw-ai-channel-draw_text`」三通道就绪度胶囊 + `#draw-ai-config-collapse`「回到画图」）：桌面主窗口点击任一通道在 `#draw-ai-inline-config` 原地挂载 `InlineSlotConfigurator`，非桌面只读端保持胶囊不可编辑并展示 `#draw-ai-readonly-note`。
   - 原地配置采用「先选中待确认草稿 → 点击贴底锚点条『使用这个模型』落盘」闭环（点选模型不直接发 `PUT /api/ai/slots/*`，确认后留在当前供应商、模型列表不收起，`Esc` 仅取消草稿不关闭弹窗，`⌘/Ctrl + Enter` 确认；409 `registry_revision_conflict` 自动刷新快照并保留待确认选择不自动重试；`draw_text` 支持本机→云端单层备用出网确认且手填模型「添加并选中」复用 `buildSlotBindingPlan` 保留备用模型，深度思考模型附慢速提示）：若存在未确认模型草稿，切换三通道、点击 `#draw-ai-config-collapse`「回到画图」或关闭弹窗均弹 `showConfirm` 防误丢。
   - n253 起配置面板展开时整块只有模型配置，预设、描述、生成按钮和结果都不显示（已填的内容保留），所以不会带着没确认的模型去生成。宿主启动时自动迁移，无手动导入向导。
@@ -138,8 +138,8 @@
 - **画板弹层与提示**（2026-12-26，融合技术书 r149）：
   - 弹层一律用 `src/ui` 控件，每个先只露出最常用的几样。
   - ① 「怎么刻」（`DrawCraftPanel.jsx`）：刻法与“这次自定义功率和速度”直接可见，分层、图片怎么转、更多设置收进可展开行；填充、切割与走刀细项 `shared/engrave/components/FillFields.jsx` 与创作弹层共用。
-  - ② 「预览与任务」（`DrawSendCard.jsx`）：有任务时进度最前，其后依次是效果图、起点与走边框、移动激光头（`DrawJog.jsx`）、对准两个标记点（`DrawRegistration.jsx`，逻辑在 `useRegistration.js`，与工作台面板共用），原始刀路与导出放最后；材料、大小、功率不重复。
-  - ③ 开刻确认（`SendConfirmDialog.jsx`）的清单、提醒与措辞取自 `engrave/makeConfirmPrompt.js::buildMakeConfirmDialogOptions`，另加逐层参数、对位说明与 SD 卡开关；按钮为“确认开刻 / 确认空跑 / 存到 SD 卡里刻”，默认焦点、回车不发、重复刻勾选与急停收起不变。
+  - ② 「预览与任务」（`DrawSendCard.jsx`）：有任务时进度最前，其后依次是效果图、起点与走边框、移动激光头（`DrawJog.jsx`）、对准两个标记点（`shared/engrave/components/DrawRegistration.jsx`，逻辑在 `useRegistration.js`，与开刻弹层「更多设置」共用），默认收起的原始刀路与导出放最后；材料、大小、功率与设备连接不重复。
+  - ③ 开刻确认（`SendConfirmDialog.jsx`）通过共享 `ui/DialogFrame.jsx` 与开刻弹层 `AppDialog` 共用同一 `.m-dlg.m-raised` 确认框视觉壳、警告图标、右上角唯一关闭钮和字段顺序（刻什么、材料、大小、时间、功率和速度、激光头位置带 `OriginBadge`、目标设备，均取自 `engrave/makeConfirmPrompt.js::buildMakeConfirmDialogOptions`），画板另保留逐层参数（`#job-summary-layers`）、对位说明、SD 卡开关与重复发送防呆作为附加区；按钮为“确认开刻 / 确认空跑 / 存到 SD 卡里刻”，默认焦点、回车不发、重复刻勾选、发送前复核与急停收起不变。
   - ④ 画布提示（`useDrawStatus.js`）按字数停留几秒后消失；没同步、预览失败、状态未知，以及发送被拒、加工没完成等 `{ sticky: true }` 的提示一直留着。导入时有内容没能导入会弹窗说明。
   - ⑤ 尺寸最多一位小数，时间按整秒或“约 1 分 20 秒”。
 - **导入图形的框含线条粗细**（2026-12-26）：`svgImport.js::strokeMargins` / `dxfImport.js` 在 `moss_vector.size` 四周留出描边宽度，轮廓随之错开；画布与转图片导出不再裁掉最外侧线条的一半，按线条刻的刀路与成品尺寸不变。`content_mm` 记不含留边的图形尺寸，供“缩到 80 mm 宽”换算。旧画布里已导入的图形保持原样，需重新导入。
@@ -163,13 +163,13 @@
   - 展开结果全部再走原白名单清洗，输出不含 `<use>` / `<symbol>`。
   - ② **工作台图片入口支持 `.svg`**：`WorkbenchImageTool` 接受 `.svg`，经 `isSvgFile` 识别后不调用 `/api/upload`、不走位图流程，直接在浏览器本地 `extractSvgVectors` 解析清洗并经内存交接（`offerDrawVector` / `DRAW_VECTOR_EVENT`）跳到 `/draw` 放入画板（与 `CameraPage` 参考底图同模式；桌面、网页与手机局域网共用同一前端本地解析，不经后端中转）。
   - ③ **`<text>` 可见提示与统一摘要**：跳过 `<text>` 时摘录前 3 段非空文本（单段截断 16 字）并附引导“文字请用工作台『矢量文字』重新添加，或在设计软件里先把文字转曲再导出”；`ignoredSummary` 与 `formatSvgImportStatus` 统一区分已展开的复用图形数、因外部链接 / 超限 / 循环丢弃数、跳过文字段数与其他忽略标签。
-- **两点对位**（2026-11-16，对齐 LightBurn Print and Cut，无摄像头，融合技术书 r39）：
-  - 工作台生成预览后，加工监视舱辅助条下方出现默认收起的 `shared/engrave/components/RegistrationPanel.jsx`（`#wb-registration`，复用填充设置的折叠框样式），纯逻辑在 `registrationState.js`（单元测试 `tests/registrationState.test.mjs`）。步骤：
-  - ① 两个设计参考点 `#wb-reg-anchor-1/2` 从任务出光范围（`jobBounds`：优先 `frame_hull_mm` 外接矩形，不含光栅过扫描；否则 `frame_mm`）的左下 / 右下 / 右上 / 左上 / 中心中选，或“自定义（距左下角）”填 mm；
-  - ② 点动：先点 `#wb-reg-arm-jog` 弹 `showConfirm`（说明机器将移动、激光关闭）后才出现方向键 `#wb-reg-jog-{x-,x+,y+,y-}` 与步长 `#wb-reg-step`（0.1 / 1 / 10 mm），每次点击走既有 `/api/safe-action {action:"relative_move", confirmed:true, feed_rate:1000}`（`jogRequest` + `estopTargetArgs`，严格模式下照常按 R3 授权；失败即关闭点动）；
-  - ③ `#wb-reg-record-1` / `#wb-reg-record-2` 依次调 `/api/registration/read-position`（只发状态查询，机器不在 Idle 时后端拒绝），记下坐标与 MPos / WPos 类型；
-  - ④ 可勾选 `#wb-reg-allow-scale`；
-  - ⑤ `#wb-reg-preview` 先再读一次位置，离第 2 个标记点超过 0.1 mm（`START_DRIFT_TOLERANCE_MM`）或坐标类型变了就拒绝，再调 `/api/registration/preview`，成功后经 `adoptDerivedWorkflow`（与“采用调参建议”共用）把新 workflow 设为当前任务、重新加载预览图与 G-code，日志与面板 `#wb-reg-result` 写明旋转、缩放、残差与原起点偏移。
+- **两点对位**（2026-11-16，对齐 LightBurn Print and Cut，无摄像头，融合技术书 r39；2026-12-31 统一为单一共享组件）：
+  - 开刻弹层「更多设置」与画板「预览与任务」共用 `shared/engrave/components/DrawRegistration.jsx`（单层 `Disclosure`，点一次即展开；开刻弹层传 `rootId="wb-registration"` / `idPrefix="wb-reg"`，画板传 `rootId="draw-registration"` / `idPrefix="draw-reg"` 与 `onOpenJog`），纯逻辑在 `registrationState.js` 与 `useRegistration.js`（单元测试 `tests/registrationState.test.mjs`、`tests/drawRegistration.test.mjs`）。步骤：
+  - ① 两个设计参考点 `#*-anchor-1/2` 用 `ui/Picker`（`PickRow`）从任务出光范围（`jobBounds`：优先 `frame_hull_mm` 外接矩形，不含光栅过扫描；否则 `frame_mm`）的左下 / 右下 / 右上 / 左上 / 中心中选（副标题显示设计坐标 mm），或“自定义（距左下角）”填 mm；无相对起点范围时提示先生成轨迹或选自定义；
+  - ② 点动：画板内传 `onOpenJog` 提供「去移动」跳到上方 `DrawJog`；开刻弹层不传 `onOpenJog` 时内置点动——先点 `#wb-reg-arm-jog` 弹 `showConfirm`（说明机器将移动、激光关闭）后才出现步长分段 `#wb-reg-step`（0.1 / 1 / 10 mm）与十字方向键 `#wb-reg-jog-{x-,x+,y+,y-}`，每次点击走既有 `/api/safe-action {action:"relative_move", confirmed:true, feed_rate:1000}`（`jogRequest` + `estopTargetArgs`，严格模式下照常按 R3 授权；失败即关闭点动）；
+  - ③ `#*-record-1` / `#*-record-2` 依次调 `/api/registration/read-position`（只发状态查询，机器不在 Idle 时后端拒绝），记下坐标与 MPOS / WPOS 类型；
+  - ④ 可开启 `#*-allow-scale`（允许跟着放大缩小）；
+  - ⑤ `#*-preview` 先再读一次位置，离第 2 个标记点超过 0.1 mm（`START_DRIFT_TOLERANCE_MM`）或坐标类型变了就拒绝，再调 `/api/registration/preview`，成功后经 `adoptDerivedWorkflow`（画板经 `adoptRegistered`）把新 workflow 设为当前任务、重新加载预览图与 G-code，日志与面板 `#*-result` 写明旋转、缩放、残差与原起点偏移；「重新来」`#*-reset` 清除两点记录并关闭点动与点射。
   - 新任务的 `origin_note`（“开刻前激光头必须停在第 2 个对位标记上”）进入“开始雕刻”确认框的“对刀起点”。
   - 之后照常“先走边框”（范围为变换后的 `frame_mm` / `frame_hull_mm`，相对第 2 个标记点）与“开始雕刻”二次确认。
   - 原任务、设计点、记录点与“允许缩放”存在 `sessionStorage` 的 `moss-registration-v1`（关闭页面即清空；当前任务换成另一个非对位任务时清掉记录点）。加工中、预览过期或忙碌时整块禁用。不读摄像头。
