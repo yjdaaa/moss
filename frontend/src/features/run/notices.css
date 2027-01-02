@@ -70,7 +70,7 @@
 .m-activity-head .m-iconbtn { margin-left: auto; }
 #voice-dock-voice, #voice-dock-tool { color: var(--m-muted); font-size: var(--m-fs-13); }
 #voice-dock-tool[data-active="true"] { color: var(--m-acc); }
-#voice-dock-job { height: auto; padding: 8px 12px; }
+#voice-dock-job { height: auto; padding: 8px 12px; white-space: normal; text-align: left; }
 #voice-dock-job .m-btn-label { width: 100%; flex-direction: column; gap: 6px; }
 #voice-dock-job .m-bar { width: 100%; }
 html.is-phone .m-activity { right: 14px; bottom: calc(var(--m-h-tabs) + 10px); }

@@ -102,10 +102,10 @@ test("小智雕刻同步：雕刻进度直接用任务浮层视图，不编造�
     short: "37%",
     text: "雕刻 37% · 正在发送 G-code",
   });
-  assert.deepEqual(jobLine([{ percent: null, unknown: true, phaseText: "进度未知" }]), {
+  assert.deepEqual(jobLine([{ percent: null, unknown: true, stateUnknown: true, phaseText: "进度未知（连接异常）" }]), {
     percent: null,
     short: "雕刻中",
-    text: "雕刻 进度未知 · 进度未知",
+    text: "雕刻进度未知（连接异常）",
   });
   assert.equal(jobLine([{ percent: 1 }, { percent: 2 }]).text, "2 个雕刻任务进行中");
 });
