@@ -90,9 +90,6 @@ test("激光任务浮层：载荷与 G-code 地址复用既有接口，不新造
     action: "emergency_stop",
     confirmed: true,
     job_id: "job-9",
-    connection_mode: "network",
-    host: "127.0.0.1",
-    telnet_port: 2301,
   });
   assert.equal(estopPayload(view).confirmed, true, "急停必须显式 confirmed");
 
@@ -104,9 +101,15 @@ test("激光任务浮层：载荷与 G-code 地址复用既有接口，不新造
   assert.equal(jobGcodeUrl(null), "");
 });
 
-test("单台急停带上这台机器的地址，解析不出时仍只带任务编号，按钮键不跟凭证变", () => {
+test("单台急停不带地址，同一编号在两台机器上才带，解析不出时仍只带任务编号，按钮键不跟凭证变", () => {
   const view = jobView({ ...liveJob, state: "unknown", confirm_token: "tok-1" });
-  assert.deepEqual(estopPayload(view), {
+  assert.deepEqual(estopPayload(view, [view]), {
+    action: "emergency_stop",
+    confirmed: true,
+    job_id: "job-9",
+  });
+  const other = jobView({ ...liveJob, state: "unknown", target: "192.0.2.2:23", confirm_token: "tok-2" });
+  assert.deepEqual(estopPayload(view, [view, other]), {
     action: "emergency_stop",
     confirmed: true,
     job_id: "job-9",

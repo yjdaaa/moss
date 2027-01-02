@@ -187,10 +187,10 @@ export function useRunPanel(state, connectionStatus, homeData, send, activeJobCo
     setNote("");
     announceEstopPressed();
     const run = beginEstopRun();
-    const res = await trackEstop(() => sendEstopRequest("/api/safe-action", estopPayload(view)));
+    const res = await trackEstop(() => sendEstopRequest("/api/safe-action", estopPayload(view, jobs)));
     // 请求成功只证明实时指令已写出，不证明物理停机
     reportEstop(res, run, view.target);
-  }, [reportEstop, setNote]);
+  }, [jobs, reportEstop, setNote]);
 
   const estopExternal = useCallback(async () => {
     // 只认后端报告的正在运行的那台，绝不按表单里填的地址发

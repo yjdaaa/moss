@@ -19,10 +19,6 @@ function withRecovered(detail, source) {
   return source?.recovered === true ? `${detail}${recoveredStopNote(source.startedAt)}` : detail;
 }
 
-function machineKey(raw) {
-  return formatTargetAddress(raw).toLowerCase();
-}
-
 /** 合并后的恢复说明：停机或气泵任一是恢复出来的，就接上那一句。 */
 function recoveredSource(job, air) {
   if (job?.recovered === true) return job;
@@ -113,21 +109,33 @@ export function deriveEmergencyAlerts({
   // 1. 停机结果未确认 / 按过急停等确认停稳（后端不区分取消是否可续雕，凡 stateUnknown 一律要求确认；同 jobId 气泵合一）
   for (const job of unknownJobs) {
     const isEstop = estopCount > 0;
-    const jobMachine = machineKey(job.target);
     const candidates = [];
     airList.forEach((alert, index) => {
       if (usedAir.has(index) || alert.jobId !== job.jobId) return;
-      const airMachine = machineKey(alert.target);
-      const bothMissing = !jobMachine && !airMachine;
-      const same = Boolean(jobMachine && airMachine && jobMachine === airMachine);
-      if (same || bothMissing) candidates.push({ alert, index });
+      candidates.push({ alert, index });
     });
-    let paired = candidates.find((item) => job.confirmToken && item.alert.confirmToken === job.confirmToken) || null;
-    if (!paired && candidates.length) paired = candidates[candidates.length - 1];
+    const token = job.confirmToken || "";
+    const equal = token
+      ? candidates.find((item) => item.alert.confirmToken && item.alert.confirmToken === token) || null
+      : null;
+    const haltCountForJob = haltCount.get(job.jobId) || 0;
+    const missingToken = !token || candidates.some((item) => !item.alert.confirmToken);
+    let paired = equal;
+    let markAll = false;
+    if (!equal && missingToken) {
+      // 旧数据任一边没有凭证：沿用原来的配对。多条停机且自己有凭证时只认相等的；否则认最后一条。单条停机把同编号气泵都标成已用。
+      if (haltCountForJob > 1 && token) paired = candidates.find((item) => item.alert.confirmToken === token) || null;
+      else if (candidates.length) {
+        paired = candidates[candidates.length - 1];
+        markAll = haltCountForJob <= 1;
+      }
+    } else if (!equal && haltCountForJob <= 1 && candidates.length === 1) {
+      // 两边都有凭证但不相等，且这一编号只有一条停机、一条气泵：仍合并。地址写法不同的同机旧记录靠这个留在一条里。
+      paired = candidates[0];
+    }
     const pairedAir = paired?.alert || null;
     if (paired) {
-      // 两边都没有机器地址的旧数据：单条停机仍把同编号气泵都标成已用。有机器时只标真正合并的那一条。
-      if (!jobMachine && (haltCount.get(job.jobId) || 0) <= 1) candidates.forEach((item) => usedAir.add(item.index));
+      if (markAll) candidates.forEach((item) => usedAir.add(item.index));
       else usedAir.add(paired.index);
     }
     const rawTarget = job.target || pairedAir?.target || "";

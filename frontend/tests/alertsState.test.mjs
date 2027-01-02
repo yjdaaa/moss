@@ -245,6 +245,48 @@ test("jobs: stateUnknown emits system notification once without duplicating an i
   assert.deepEqual(pendingJobLookups(r.memory), []);
 });
 
+test("带真实机器地址的视图：刻完只通知一次并清空查询，同编号一台未知一台在刻也只通知一次", () => {
+  const done = runner();
+  const running = alertJobsFromViews([
+    jobView({
+      job_id: "job-9",
+      workflow_id: "wf-9",
+      state: "running",
+      target: "192.0.2.1:23",
+      lines_sent: 4,
+      total_lines: 10,
+    }),
+  ]);
+  assert.equal(running[0].machine, "192.0.2.1:23");
+  done.feed({ jobs: running }, T0);
+  done.feed({ jobs: [] }, T0 + 1000);
+  assert.deepEqual(pendingJobLookups(done.memory), ["wf-9"]);
+  done.feed({ outcomes: [{ workflowId: "wf-9", outcome: "completed" }] }, T0 + 2000);
+  assert.equal(done.notifications.filter((item) => item.category === "job-done").length, 1);
+  assert.deepEqual(pendingJobLookups(done.memory), []);
+
+  for (const targets of [
+    ["192.0.2.1:23", "192.0.2.2:23"],
+    ["192.0.2.1:23", "192.0.2.1:23"],
+  ]) {
+    const split = runner();
+    const jobs = alertJobsFromViews([
+      jobView({
+        job_id: "same",
+        workflow_id: "same",
+        state: "running",
+        target: targets[0],
+        lines_sent: 2,
+        total_lines: 8,
+      }),
+      jobView({ job_id: "same", workflow_id: "same", state: "unknown", target: targets[1] }),
+    ]);
+    assert.equal(jobs.length, 2);
+    for (let i = 0; i < 4; i += 1) split.feed({ jobs }, T0 + i * 1000);
+    assert.equal(split.notifications.filter((item) => item.category === "job-abnormal").length, 1);
+  }
+});
+
 test("jobs: framing jobs and unresolved lookups never raise alerts", () => {
   const r = runner();
   r.feed({ jobs: [{ jobId: "f-1", workflowId: "", framing: true, unknown: false }] }, T0);

@@ -816,7 +816,7 @@ test("解锁提示固定 6 秒，确认关气泵只更新该条错误", async (t
   });
 });
 
-test("同编号必须同一台机器才合并气泵，只标记真正合并的那一条", () => {
+test("两边都有凭证时只按凭证配对，没有凭证时按原来的规则合并", () => {
   const startedAt = Math.floor(new Date(2027, 0, 2, 8, 5, 0).getTime() / 1000);
   const split = deriveEmergencyAlerts({
     activeJobs: [
@@ -862,8 +862,9 @@ test("同编号必须同一台机器才合并气泵，只标记真正合并的�
     activeJobs: [{ jobId: "same", stateUnknown: true }],
     airAlerts: [{ jobId: "same", target: "192.0.2.1:23", hint: "有地址" }],
   });
-  assert.equal(oneSided.length, 2);
-  assert.equal(oneSided.find((item) => item.kind === "halt").includesAirOff, false);
+  assert.equal(oneSided.length, 1);
+  assert.equal(oneSided[0].includesAirOff, true);
+  assert.equal(oneSided[0].airAlert.hint, "有地址");
 
   const legacy = deriveEmergencyAlerts({
     activeJobs: [{ jobId: "same", stateUnknown: true }],

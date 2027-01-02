@@ -158,7 +158,8 @@ export function manualAirOffAlertsView(payload) {
       ? raw.manual_air_off_hint.trim()
       : DEFAULT_MANUAL_AIR_OFF_HINT;
     const token = typeof raw.confirm_token === "string" ? raw.confirm_token : "";
-    const dedupKey = token ? `token:${token}` : target ? `target:${target}` : `job:${jobId}`;
+    // 同一条提醒可能同时出现在气泵列表和任务上，按凭证加编号收成一条。凭证相同但编号不同是两台机器，不能并掉。
+    const dedupKey = token ? `token:${token}|job:${jobId}` : target ? `target:${target}` : `job:${jobId}`;
     byKey.set(dedupKey, {
       jobId,
       target,
@@ -183,9 +184,17 @@ export function cancelPayload(view) {
   return { action: "cancel", workflow_id: view?.workflowId || "" };
 }
 
-/** 急停：走既有 `/api/safe-action` 的实时 0x18 通道，必须显式 confirmed。能解析出地址就带上这台机器，解析不出只留任务编号。 */
-export function estopPayload(view) {
+/** 急停：走既有 `/api/safe-action` 的实时 0x18 通道，必须显式 confirmed。同一编号只在一台机器上时请求体与原来一样，只带任务编号；列表里同一编号出现在多台机器上才带这台的地址。 */
+export function estopPayload(view, jobs) {
   const body = { action: "emergency_stop", confirmed: true, job_id: view?.jobId || "" };
+  const id = view?.jobId || "";
+  const machines = new Set();
+  for (const job of Array.isArray(jobs) ? jobs : []) {
+    if ((job?.jobId || "") !== id) continue;
+    const target = typeof job?.target === "string" ? job.target.trim() : "";
+    if (target) machines.add(target);
+  }
+  if (machines.size <= 1) return body;
   const target = estopTargetFromDescription(view?.target);
   return target ? { ...body, ...target } : body;
 }

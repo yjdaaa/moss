@@ -293,11 +293,6 @@ function isAlertTarget(value) {
   return Boolean(value && typeof value === "object" && typeof value.kind === "string");
 }
 
-function jobStateKey(job) {
-  const id = job?.workflowId || job?.jobId, raw = (typeof job?.machine === "string" ? job.machine : typeof job?.target === "string" ? job.target : "").trim();
-  return !id ? "" : raw ? `${id}|${raw}` : id;
-}
-
 /** 按任务编号前缀推断默认来源页面：标定矩阵回材料实验室，画板预览回创作画板，其余回工作台。 */
 function jobTargetFromId(id) {
   const text = typeof id === "string" ? id.trim() : "";
@@ -399,11 +394,22 @@ function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
   if (!Array.isArray(jobs)) return events;
   const present = new Set();
   let hasActiveEngravingJob = false;
+  const byId = new Map();
   for (const job of jobs) {
-    const key = jobStateKey(job);
+    const key = job?.workflowId || job?.jobId;
     if (!key) continue;
+    const prev = byId.get(key);
+    const engraving = !job.unknown && !job.framing;
+    if (!prev) { byId.set(key, { ...job, engraving }); continue; }
+    if (job.unknown) prev.unknown = true;
+    if (engraving) { prev.engraving = true; prev.framing = false; }
+    if (!prev.workflowId && job.workflowId) prev.workflowId = job.workflowId;
+    if (!isAlertTarget(prev.target) && isAlertTarget(job.target)) prev.target = job.target;
+  }
+  for (const job of byId.values()) {
+    const key = job.workflowId || job.jobId;
     present.add(key);
-    if (!job.unknown && !job.framing) hasActiveEngravingJob = true;
+    if (job.engraving) hasActiveEngravingJob = true;
     const previous = state.seen[key];
     const workflowId = job.workflowId || previous?.workflowId || "";
     const jobTarget =
