@@ -11,14 +11,14 @@ fn agrees(label: &str, user: &str) -> bool {
     if user.is_empty()
         || user.contains(['？', '?'])
         || user.ends_with(['吗', '呢', '么'])
-        || matches!(user, "对吧" | "是的吧")
+        // 这几个词加“吧”是在反问，“好吧”“行吧”“开始吧”才是同意
+        || ["对吧", "是的吧", "没问题吧", "可以吧", "确定吧", "同意吧"]
+            .iter()
+            .any(|s| user.ends_with(s))
     {
         return false;
     }
     let user = user.strip_prefix("小智").unwrap_or(user);
-    if matches!(user, "对吧" | "是的吧") {
-        return false;
-    }
     let user = user.strip_suffix('吧').unwrap_or(user);
     let yes = [
         "好的",
@@ -259,6 +259,11 @@ mod tests {
             "确认？开始",
             "对吧",
             "小智，对吧",
+            "没问题吧",
+            "可以吧",
+            "确定吧",
+            "嗯，确定吧",
+            "小智，没问题吧",
             "开始吗",
             "没问题吗",
             "好，改一下",
