@@ -65,22 +65,29 @@ fn html_routes_carry_csp_and_static_and_preview_carry_nosniff() {
         );
     }
 
-    // 静态资源（JS / 首帧脚本 / Geist Mono / Xiaolai 中文字体分片）均带 nosniff 且返回准确 MIME，不附加 HTML CSP
+    // 页面实际引用的脚本与样式均带 nosniff 且 MIME 准确，不附加 HTML CSP。
+    // 只查首页引用的文件，不写死文件名，前端产物新旧都适用；字体分片由 csp-headers.browser.mjs 用真实构建验证
     let home_raw = service.handle_http(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     let home_html = String::from_utf8_lossy(&home_raw);
-    let main_js = home_html
+    let assets: Vec<_> = home_html
         .split('"')
-        .find(|part| part.starts_with("/assets/main-") && part.ends_with(".js"))
-        .expect("index.html 应引用构建后的 /assets/main-*.js");
-    for (asset_route, expected_mime) in [
-        (main_js, "text/javascript; charset=utf-8"),
-        ("/assets/theme-boot.js", "text/javascript; charset=utf-8"),
-        ("/assets/fonts/GeistMono-Variable.woff2", "font/woff2"),
-        (
-            "/assets/excalidraw-fonts/fonts/Xiaolai/Xiaolai-Regular-019d66dcad46dc156b162d267f981c20.woff2",
-            "font/woff2",
-        ),
-    ] {
+        .filter(|part| part.starts_with("/assets/"))
+        .filter_map(|route| {
+            let mime = match route.rsplit_once('.')?.1 {
+                "js" => "text/javascript; charset=utf-8",
+                "css" => "text/css; charset=utf-8",
+                _ => return None,
+            };
+            Some((route, mime))
+        })
+        .collect();
+    assert!(
+        assets.iter().any(|(route, _)| route.ends_with(".js"))
+            && assets.iter().any(|(route, _)| route.ends_with(".css")),
+        "首页应引用构建后的脚本与样式：{assets:?}"
+    );
+    assert_eq!(embedded_content_type("a.woff2"), "font/woff2");
+    for (asset_route, expected_mime) in assets {
         let raw = service.handle_http(
             format!("GET {asset_route} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes(),
         );
