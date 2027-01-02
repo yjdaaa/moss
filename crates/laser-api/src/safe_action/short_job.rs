@@ -201,6 +201,9 @@ impl ApiService {
                 if let Some(run) = &preflight_cleanup.run {
                     run.complete();
                 }
+                drop(preflight_cleanup);
+                drop(job);
+                drop(transport);
                 if channel_clean && let Some(raw) = recyclable_raw {
                     crate::service::recycle_clean_raw_transport(
                         &self.persistent_session,
@@ -244,6 +247,9 @@ impl ApiService {
                     &self.manual_air_off_alerts,
                     entry,
                 );
+                drop(preflight_cleanup);
+                drop(job);
+                drop(transport);
                 match result {
                     Err(e) => {
                         let fallback_note = match fallback_res {
