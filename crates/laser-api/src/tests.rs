@@ -4,6 +4,7 @@ mod ai_providers;
 mod bench_dry_run_gate;
 mod calibration_wizard;
 mod camera;
+mod csp_headers;
 mod draft_and_recent;
 mod draw_ai;
 mod draw_ai_cloud;

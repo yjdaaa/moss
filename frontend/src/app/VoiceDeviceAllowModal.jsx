@@ -174,6 +174,7 @@ export async function executeAllowVoiceDevice({
   alert = showAlert,
   onStart,
 }) {
+  const { device_id: targetId, client_id: expectedClientId } = device;
   if (autoAllowAll) {
     const confirmed = await confirm(
       AUTO_ALLOW_DEVICES_CONFIRM_TEXT,
@@ -182,15 +183,14 @@ export async function executeAllowVoiceDevice({
     if (!confirmed) return { cancelled: true, allowed: false, status: null };
   }
   if (typeof onStart === "function") onStart();
-  const targetId = device.device_id;
   const trimmedName = String(nameDraft ?? "").trim();
   const needRename = Boolean(trimmedName && trimmedName !== String(device.name ?? "").trim());
   let latestStatus;
   try {
-    latestStatus = await api.deviceSetStatus(targetId, "allowed");
+    latestStatus = await api.deviceSetStatus(targetId, "allowed", expectedClientId);
   } catch (error) {
     await alert(voiceErrorText(error), { title: "允许设备失败", tone: "error" });
-    return { cancelled: false, allowed: false, status: null };
+    return { cancelled: false, allowed: false, status: null, identityChanged: error?.code === "voice_device_identity_changed" };
   }
   const failedItems = [];
   const errorDetails = [];
@@ -390,7 +390,11 @@ function VoiceDeviceAllowModalDialog({
 
   const busy = Boolean(busyAction);
   const currentDevice = queue.current;
-  const activeDevice = allowFeedback?.device || currentDevice;
+  // 轮询可以立即标出冲突，但同编号的新客户端必须重新核对。
+  const [reviewed, setReviewed] = useState(currentDevice);
+  if (reviewed?.device_id !== currentDevice?.device_id) setReviewed(currentDevice);
+  const sameClient = reviewed?.client_id === currentDevice?.client_id;
+  const activeDevice = allowFeedback?.device || (sameClient || currentDevice?.identity_conflict ? currentDevice : reviewed);
   const activeDraft = readDeviceAllowDraft(draftsByDevice, activeDevice);
   const alreadyAutoAllow = builtinStatus?.local?.settings?.auto_allow_devices === true;
 
@@ -457,8 +461,8 @@ function VoiceDeviceAllowModalDialog({
   };
 
   const handleAllow = async () => {
-    if (!queue.current || busy || allowFeedback) return;
-    const targetDevice = queue.current;
+    if (!queue.current || queue.current.identity_conflict || busy || allowFeedback) return;
+    const targetDevice = activeDevice;
     const targetId = targetDevice.device_id;
     const nextId = nextPendingDeviceIdAfterAction(pendingList, targetId);
     const trimmedDraftName = activeDraft.nameDraft.trim();
@@ -470,6 +474,15 @@ function VoiceDeviceAllowModalDialog({
         onStart: () => setBusyAction("allow"),
       });
       if (!mountedRef.current || result.cancelled) return;
+      if (result.identityChanged) {
+        const next = await voiceApi.builtinStatus({ lite: true }).catch(() => null);
+        if (mountedRef.current && next?.devices) {
+          setBuiltinStatus(next);
+          setReviewed(next.devices.find((d) => d.device_id === targetId) ?? null);
+          setDraftsByDevice((prev) => dropDeviceAllowDraft(prev, targetId));
+        }
+        return;
+      }
       if (result.allowed) {
         dismissedRef.current.delete(targetId);
         setDraftsByDevice((prev) => dropDeviceAllowDraft(prev, targetId));
@@ -591,7 +604,7 @@ function VoiceDeviceAllowModalDialog({
             className="m-btn m-btn-pri"
             id="voice-device-allow-confirm"
             onClick={handleAllow}
-            disabled={busy || Boolean(allowFeedback)}
+            disabled={busy || Boolean(allowFeedback) || Boolean(activeDevice.identity_conflict)}
             aria-busy={busyAction === "allow" || undefined}
           >
             {allowFeedback ? (
@@ -680,7 +693,7 @@ function VoiceDeviceAllowModalDialog({
             id="voice-device-allow-verify-tip"
           >
             <AlertTriangle size={15} aria-hidden="true" />
-            <span>{ANTI_SPOOF_PROMPT_TEXT}</span>
+            <span>{builtinDeviceView(activeDevice).conflictHint || ANTI_SPOOF_PROMPT_TEXT}</span>
           </div>
         )}
 

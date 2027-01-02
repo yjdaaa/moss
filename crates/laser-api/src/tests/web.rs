@@ -720,12 +720,14 @@ fn http_preview_and_bootstrap_routes_enforce_contract() {
 #[test]
 fn auth_pairing_expires_locks_and_stores_only_hashes() {
     let auth = AuthManager::new();
-    let challenge = auth.issue_code(100).unwrap();
-    let (token, pairing_id) = auth.pair("127.0.0.1", &challenge.code, 101).unwrap();
+    let challenge = auth.issue_code(unix_seconds()).unwrap();
+    let (token, pairing_id) = auth
+        .pair("127.0.0.1", &challenge.code, unix_seconds())
+        .unwrap();
     assert!(pairing_id.starts_with("pair-"));
     assert!(auth.authorize(&token).is_ok());
     assert_eq!(
-        auth.pair("127.0.0.1", &challenge.code, 101),
+        auth.pair("127.0.0.1", &challenge.code, unix_seconds()),
         Err(AuthError::Invalid)
     );
 
@@ -782,8 +784,12 @@ fn auth_persistent_tokens_and_static_pin_survive_restart_and_support_revoke() {
     assert!(auth1.has_static_pin());
 
     // 使用自定义固定配对码可多次配对（不随 5 分钟过期）
-    let (token_a, _) = auth1.pair("192.168.1.50", "886699", 50_000).unwrap();
-    let (token_b, _) = auth1.pair("192.168.1.51", "886699", 99_999).unwrap();
+    let (token_a, _) = auth1
+        .pair("192.168.1.50", "886699", unix_seconds() - 50_000)
+        .unwrap();
+    let (token_b, _) = auth1
+        .pair("192.168.1.51", "886699", unix_seconds())
+        .unwrap();
     assert_eq!(auth1.paired_count(), 2);
 
     // 模拟软件重启或电脑重启：从同一 runtime_path 重新创建 AuthManager
@@ -805,13 +811,13 @@ fn auth_persist_failure_leaves_memory_unchanged() {
     let temp = tempfile::tempdir().unwrap();
     let auth = AuthManager::with_runtime_path(temp.path().to_path_buf());
     auth.set_static_pin(Some("886699")).unwrap();
-    let challenge = auth.issue_code(1_000).unwrap();
-    let (kept_token, _) = auth.pair("192.168.1.50", "886699", 1_010).unwrap();
+    let challenge = auth.issue_code(unix_seconds()).unwrap();
+    let (kept_token, _) = auth.pair("192.168.1.50", "886699", unix_seconds()).unwrap();
 
     // 让 settings.json 写入失败：持久化失败时内存状态不得提前变更，且一次性配对码不得被消费
     std::fs::write(temp.path().join("settings.json"), b"{corrupt").unwrap();
     assert_eq!(
-        auth.pair("192.168.1.51", &challenge.code, 1_020),
+        auth.pair("192.168.1.51", &challenge.code, unix_seconds()),
         Err(AuthError::Internal)
     );
     assert!(auth.set_static_pin(Some("123456")).is_err());
@@ -821,7 +827,9 @@ fn auth_persist_failure_leaves_memory_unchanged() {
 
     // 恢复正常配置文件后，原先未提交的那次动态配对码仍可正常使用
     std::fs::write(temp.path().join("settings.json"), b"{}").unwrap();
-    let (new_token, _) = auth.pair("192.168.1.51", &challenge.code, 1_030).unwrap();
+    let (new_token, _) = auth
+        .pair("192.168.1.51", &challenge.code, unix_seconds())
+        .unwrap();
     assert!(auth.authorize(&new_token).is_ok());
 }
 
@@ -834,7 +842,7 @@ fn auth_concurrent_pair_and_revoke_all_stay_consistent_after_restart() {
     let pair_auth = auth.clone();
     let t_pair = std::thread::spawn(move || {
         for i in 0..40u64 {
-            let _ = pair_auth.pair("192.168.1.60", "886699", 10_000 + i);
+            let _ = pair_auth.pair("192.168.1.60", "886699", unix_seconds() + i);
         }
     });
     let revoke_auth = auth.clone();

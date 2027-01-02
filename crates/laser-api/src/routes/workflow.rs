@@ -10,16 +10,7 @@ impl ApiService {
         if method != "GET" {
             return None;
         }
-        let asset = if route == "/" || is_spa_route(route) {
-            Some("index.html".to_owned())
-        } else if let Some(path) = route.strip_prefix("/assets/") {
-            safe_asset_path(path).map(|value| format!("assets/{value}"))
-        } else if let Some(path) = route.strip_prefix("/vendor/") {
-            safe_asset_path(path).map(|value| format!("vendor/{value}"))
-        } else {
-            None
-        };
-        if let Some(asset) = asset {
+        if let Some(asset) = resolve_embedded_asset(route) {
             return Some(match FrontendFixture::get(&asset) {
                 Some(file) => {
                     http_bytes_wire(200, embedded_content_type(&asset), file.data.to_vec())

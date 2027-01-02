@@ -2117,7 +2117,7 @@ mod tests {
             upgraded.schema_version().unwrap(),
             crate::db::SCHEMA_VERSION
         );
-        assert_eq!(upgraded.schema_version().unwrap(), 30);
+        assert_eq!(upgraded.schema_version().unwrap(), 32);
 
         let is_draft_of = |id: &str| -> i64 {
             upgraded

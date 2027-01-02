@@ -15,6 +15,7 @@ export function DevicesPage({ go }) {
   const state = useVoiceDevice({ builtin });
   const { status, activeDevices, revokedDevices, sessions, autoAllow, toggleAutoAllow, busy } = state;
   if (!status || status.error) return <Button onClick={builtin.refresh}>重新读取设备</Button>;
+  const autoAllowPaused = autoAllow && status.devices?.filter((device) => device.identity_conflict).length >= 64;
   const row = (device) => {
     const view = builtinDeviceView(device);
     const session = sessions.find((s) => s.device_id === device.device_id);
@@ -22,13 +23,13 @@ export function DevicesPage({ go }) {
     const phase = builtinDeviceLivePhaseView(session);
     const last = device.last_seen ? new Date(device.last_seen * 1000).toLocaleString() : "";
     return <Row key={device.device_id} title={view.title} chevron
-      subtitle={[device.firmware_version && "固件 " + device.firmware_version, bench?.text, !session && last && "上次连接 " + last].filter(Boolean).join(" · ")}
+      subtitle={view.conflictHint || [device.firmware_version && "固件 " + device.firmware_version, bench?.text, !session && last && "上次连接 " + last].filter(Boolean).join(" · ")}
       value={session ? phase?.text || "在线" : view.status === "allowed" ? "离线" : view.text}
       onClick={() => go("hw/one", device.device_id)} />;
   };
   return <>
     {activeDevices.length > 0 && <Group id="voice-builtin-devices" label="我的小智">{activeDevices.map(row)}</Group>}
-    <Group note={autoAllow ? "以后接入局域网的新小智会自动获得允许。已经撤销的设备仍会被拒绝。" : "允许一次就会记住这台设备。"}>
+    <Group note={autoAllowPaused ? "身份冲突记录已满，自动允许已暂停，请逐台手动允许。" : autoAllow ? "以后接入局域网的新小智会自动获得允许。已经撤销的设备仍会被拒绝。" : "允许一次就会记住这台设备。"}>
       <Row title="连接新的小智" subtitle="用 USB 线插上电脑，写好 Wi-Fi"
         chevron onClick={() => go("usb")} />
       <Row title="在小智上填地址" chevron onClick={() => go("ota")} />
@@ -153,7 +154,7 @@ export function DevicePage({ deviceId: id, go }) {
     </Group>
     <Group>
       {view.canAllow && <Row className="m-voice-action-row" leading={<Check size={16} className="m-voice-action-ic" aria-hidden="true" />}
-        title={device.status === "revoked" ? "重新允许" : "允许接入"} disabled={busy} onClick={() => state.allow(device)} />}
+        title={device.status === "revoked" ? "重新允许" : "允许接入"} subtitle={view.conflictHint} disabled={busy || Boolean(view.conflictHint)} onClick={() => state.allow(device)} />}
       {view.canRevoke && <Row title="撤销允许" danger disabled={busy} onClick={() => state.revoke(device)} />}
       {view.canRemove && <Row title="移除设备" danger disabled={busy} onClick={() => state.remove(device)} />}
     </Group>

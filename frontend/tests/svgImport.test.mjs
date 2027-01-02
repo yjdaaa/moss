@@ -31,7 +31,8 @@ import {
   svgUserUnitMm,
   takeDrawVector,
 } from "../src/shared/engrave/svgImport.js";
-import { hasSceneImageElements } from "../src/shared/engrave/drawConnection.js";
+import { hasSceneImageElements, parseImportedSceneJson } from "../src/shared/engrave/drawConnection.js";
+import { parseDrawScene, serializeDrawScene } from "../src/features/draw/drawScenePersist.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
@@ -272,8 +273,8 @@ test("白色填充与描边单独标记，透明与彩色不标", () => {
 });
 
 test("样式清洗去掉外链与 @import；r80 统一导入提示区分展开、丢弃原因与跳过文字", () => {
-  assert.equal(sanitizeStyleText("@import url(http://x/a.css); .a{fill:url(#g)}"), " .a{fill:#000000}");
-  assert.equal(sanitizeStyleText("background:url( 'http://x' )"), "background:#000000");
+  assert.equal(sanitizeStyleText("@import url(http://x/a.css); .a{fill:url(#g)}"), ".a{fill:#000000}");
+  assert.equal(sanitizeStyleText("background:url( 'http://x' )"), "");
 
   // 兼容旧入参
   const legacy = ignoredSummary({ text: 2, image: 1, use: 0 });
@@ -344,17 +345,17 @@ test("r80 内存展开 <use>/<symbol>（viewBox 缩放、嵌套、transform 叠�
           '<use xlink:href="#sym" x="20" y="0" width="10" height="10"/>' +
         '</g>' +
       '</defs>' +
-      '<use href="#pair" transform="rotate(90)" x="5" y="10" fill="url(http://example.invalid/x)" onclick="evil()"/>' +
+      '<use href="#pair" transform="rotate(90)" x="5" y="10" fill="url(#g)" stroke="url(http://example.invalid/x)" onclick="evil()"/>' +
     '</svg>';
 
   const { svg, report } = miniSanitize(raw);
   assert.equal(report.useExpanded, 3, "外层 pair + 内层 2 个 sym 均已展开");
   assert.equal(report.preserveAspectRatioFallback, 2);
   assert.equal(report.useDroppedExternal, 0);
-  assert.doesNotMatch(svg, /<use|<symbol|onclick|onload|href|example\.invalid/i);
+  assert.doesNotMatch(svg, /<use|<symbol|onclick|onload|href|example\.invalid|stroke=/i);
   assert.match(svg, /transform="rotate\(90\) translate\(5 10\)"/, "叠加 transform 与 x/y 平移");
   assert.match(svg, /transform="scale\(0\.1\)"/, "symbol viewBox 100→10 缩放到 0.1");
-  assert.match(svg, /fill="#000000"/, "展开后属性仍走样式白名单清洗");
+  assert.match(svg, /fill="#000000"/, "展开后本地 url(#g) 仍按有填充清洗，外链 stroke 已丢弃");
   assert.equal((svg.match(/<rect\b/g) || []).length, 2, "展开得到 2 个矩形");
 });
 
@@ -584,4 +585,103 @@ test("摄像头参考底图：默认可选中半透明垫底、按镜像 / 旋�
   offerDrawReference({ dataUrl: "data:image/jpeg;base64,AA" });
   assert.equal(takeDrawReference()?.dataUrl, "data:image/jpeg;base64,AA");
   assert.equal(takeDrawReference(), null, "取一次即清空");
+});
+
+test("SVG 样式白名单：拦截转义、@规则、image-set、src、cross-fade、var()、注释拆分与外链 presentation 属性", () => {
+  const bypassCases = [
+    ["CSS 十六进制转义 url", "a{fill:\\75rl(https://x.test/a)}"],
+    ["CSS 十六进制转义 @import", '@\\69mport "https://x.test/a";'],
+    ["background image-set", 'a{background:image-set("https://x.test/a" 1x)}'],
+    ["注释拆分 @import", '@/*c*/import "https://x.test/a";'],
+    ["注释拆分 url", "a{fill:/*c*/url(/*d*/https://x.test/a)}"],
+    ["大写 @IMPORT 与 URL", '@IMPORT url("HTTPS://X.TEST/A"); A{FILL:URL(HTTPS://X.TEST/B)}'],
+    ["src() 函数", 'a{fill:src("https://x.test/a")}'],
+    ["cross-fade() 函数", 'a{fill:cross-fade(url(https://x.test/a), #000)}'],
+    ["@font-face 外链字体", '@font-face{font-family:x;src:url("https://x.test/font.woff2")}'],
+    ["自定义属性加 var()", ":root{--u:url(https://x.test/a)} a{fill:var(--u)}"],
+    ["带片段的外链 url", 'a{fill:url("https://x.test/a#grad")}'],
+    ["行内 style 转义与 image-set", 'fill:\\75rl(https://x.test/a); background:image-set("https://x.test/b" 1x)'],
+  ];
+  for (const [label, css] of bypassCases) {
+    const cleaned = sanitizeStyleText(css);
+    assert.doesNotMatch(cleaned, /x\.test|https?:|@import|@font-face|image-set|cross-fade|\bsrc\s*\(|\bvar\s*\(/i, `${label} 清洗后不得残留外链或危险语法: ${cleaned}`);
+  }
+
+  // 设计软件常规 class + <style> 与 url(#渐变) 语义必须保留
+  const designCss =
+    '.st0, .cls-1{fill:url(#渐变);stroke:#231815;stroke-width:1.5mm;stroke-opacity:0.8;fill-rule:evenodd;opacity:0.9;stroke-linejoin:round;stroke-miterlimit:4;stroke-linecap:butt;transform:translate(10px, 20px) rotate(45deg);background:image-set("https://x.test/bg" 1x)}';
+  const cleanedDesign = sanitizeStyleText(designCss);
+  assert.doesNotMatch(cleanedDesign, /x\.test|background|image-set/i);
+  assert.match(cleanedDesign, /fill:\s*#000000/i, "url(#渐变) 保留按有填充处理");
+  assert.match(cleanedDesign, /stroke:\s*(?:#231815|rgb\(35,\s*24,\s*21\))/i);
+  assert.match(cleanedDesign, /stroke-width:\s*1\.5mm/i);
+  assert.match(cleanedDesign, /fill-rule:\s*evenodd/i);
+  assert.match(cleanedDesign, /transform:\s*translate\(10px,\s*20px\)\s*rotate\(45deg\)/i);
+
+  // presentation 属性（fill / stroke 等）也检查外链与转义，仅保留本地 url(#渐变)
+  const attrSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">' +
+      '<style>@\\69mport "https://x.test/s.css"; .a{fill:\\75rl(https://x.test/f);background:image-set("https://x.test/bg" 1x)}</style>' +
+      '<rect class="a" x="0" y="0" width="10" height="10" fill="url(https://x.test/attr)" stroke="\\75rl(https://x.test/stroke)"/>' +
+      '<rect x="10" y="0" width="10" height="10" fill="url(#渐变)" stroke="url(https://x.test/ext#g)"/>' +
+    "</svg>";
+  const attrRes = miniSanitize(attrSvg);
+  const attrSvgWithoutNs = attrRes.svg.replaceAll('xmlns="http://www.w3.org/2000/svg"', "");
+  assert.doesNotMatch(attrSvgWithoutNs, /x\.test|https?:|image-set|@\\?69mport|\\75rl/i);
+  assert.match(attrRes.svg, /fill="#000000"/, "本地 url(#渐变) 仍映射为 #000000");
+
+  // 画板场景存盘 / 重开 / 导入必须原样逐字节保留 data: SVG 条目（含文字、位图、渐变、损坏与超限 SVG），仅导入场景时拒绝非 data: 外链
+  const richSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60">' +
+      '<defs><linearGradient id="g"><stop offset="0%" stop-color="#000"/><stop offset="100%" stop-color="#fff"/></linearGradient></defs>' +
+      '<rect width="100" height="60" fill="url(#g)"/>' +
+      '<image href="data:image/png;base64,iVBORw0KGgo=" width="20" height="20"/>' +
+      '<text x="10" y="40">保留原样文字</text>' +
+    "</svg>";
+  const richUrl = `data:image/svg+xml;base64,${Buffer.from(richSvg, "utf8").toString("base64")}`;
+  const corruptUrl = `data:image/svg+xml;base64,${Buffer.from("<svg><unclosed-broken", "utf8").toString("base64")}`;
+  const oversizedSvg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${"M0 0 ".repeat(1_050_000)}"/></svg>`;
+  assert.ok(oversizedSvg.length > SVG_IMPORT_LIMITS.maxBytes, "超限样本应大于 5 MB");
+  const oversizedUrl = `data:image/svg+xml;base64,${Buffer.from(oversizedSvg, "utf8").toString("base64")}`;
+
+  // 1) serializeDrawScene -> parseDrawScene：含文字/内嵌位图/渐变与损坏 SVG 逐字节不变，条目一个不少
+  const persistElements = [
+    { id: "e-rich", type: "image", fileId: "f-rich", isDeleted: false },
+    { id: "e-corrupt", type: "image", fileId: "f-corrupt", isDeleted: false },
+  ];
+  const persistFiles = {
+    "f-rich": { id: "f-rich", mimeType: "image/svg+xml", dataURL: richUrl, created: 1 },
+    "f-corrupt": { id: "f-corrupt", mimeType: "image/svg+xml", dataURL: corruptUrl, created: 2 },
+  };
+  const savedRaw = serializeDrawScene(persistElements, {}, persistFiles);
+  const restored = parseDrawScene(savedRaw);
+  assert.deepEqual(Object.keys(restored.files).sort(), ["f-corrupt", "f-rich"]);
+  assert.equal(restored.files["f-rich"].dataURL, richUrl, "含文字/位图/渐变的 SVG 存盘重开后必须逐字节一致");
+  assert.equal(restored.files["f-corrupt"].dataURL, corruptUrl, "损坏 SVG 存盘重开后必须逐字节保留不丢条目");
+
+  // 2) parseImportedSceneJson：保留全部 data:（含超限 >5MB 与损坏 SVG），仅拒绝非 data: 外部链接并计数
+  const imported = parseImportedSceneJson(JSON.stringify({
+    type: "excalidraw",
+    elements: [
+      { id: "e-rich", type: "image", fileId: "f-rich" },
+      { id: "e-corrupt", type: "image", fileId: "f-corrupt" },
+      { id: "e-big", type: "image", fileId: "f-big" },
+    ],
+    files: {
+      "f-rich": { id: "f-rich", mimeType: "image/svg+xml", dataURL: richUrl },
+      "f-corrupt": { id: "f-corrupt", mimeType: "image/svg+xml", dataURL: corruptUrl },
+      "f-big": { id: "f-big", mimeType: "image/svg+xml", dataURL: oversizedUrl },
+      "f-png": { id: "f-png", mimeType: "image/png", dataURL: "data:image/png;base64,AAAA" },
+      "f-ext-https": { id: "f-ext-https", mimeType: "image/png", dataURL: "https://x.test/leak.png" },
+      "f-ext-http": { id: "f-ext-http", mimeType: "image/svg+xml", dataURL: "http://x.test/a.svg" },
+      "f-ext-js": { id: "f-ext-js", mimeType: "image/png", dataURL: "javascript:alert(1)" },
+    },
+  }));
+  assert.equal(imported.error, undefined);
+  assert.equal(imported.rejectedFilesCount, 3, "必须拒绝 3 条非 data: 外部/脚本链接并上报数量");
+  assert.deepEqual(Object.keys(imported.files).sort(), ["f-big", "f-corrupt", "f-png", "f-rich"]);
+  assert.equal(imported.files["f-rich"].dataURL, richUrl);
+  assert.equal(imported.files["f-corrupt"].dataURL, corruptUrl);
+  assert.equal(imported.files["f-big"].dataURL, oversizedUrl, "超限 SVG 场景条目不得被静默丢弃");
+  assert.equal(imported.files["f-png"].dataURL, "data:image/png;base64,AAAA");
 });

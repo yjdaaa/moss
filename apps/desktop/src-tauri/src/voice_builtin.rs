@@ -1,8 +1,7 @@
 //! 内置语音服务的 Tauri 命令（内置语音技术书 NV1 起）：启动 / 停止、状态、设备允许与撤销、模型配置（NV5）。
 //!
 //! 与 `voice.rs` 一样以 Tauri 命令提供，只有 MOSS 桌面窗口能调用；Android 不编译服务本身，命令直接返回错误。
-//! 设备登记存 SQLite `voice_devices`（schema v6），设备 token 的签名密钥与模型密钥存 `app_secrets`
-//! （`voice.device_token_secret`、`voice.llm.main` 等，任何命令都不返回原文）。
+//! 设备存于 SQLite `voice_devices`，令牌签名与模型密钥存于 `app_secrets`，命令不返回密钥原文。
 //!
 //! 识别、大模型、合成三项都可用时以对话模式启动，否则以回声模式启动；对话中调用 MOSS 工具时身份为
 //! `CallerContext::Voice`（运动与出光跟随严格模式开关）。语音链路为“内置服务”时随 MOSS 启动。
@@ -271,23 +270,24 @@ pub async fn voice_colab_export_notebook(
     result
 }
 
-/// 允许（`allowed`）或撤销（`revoked`）设备。允许后设备需重启以重新获取 token。
+/// 允许时核对桌面看到的客户端编号，撤销不依赖该编号。
 #[tauri::command]
 pub async fn voice_device_set_status(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     device_id: String,
     status: String,
+    expected_client_id: Option<String>,
 ) -> CmdResult {
     #[cfg(desktop)]
     require_main_window(&window)?;
     #[cfg(desktop)]
     let result = imp::run(app, move |builtin| {
-        builtin.set_device_status(&device_id, &status)
+        builtin.set_device_status_checked(&device_id, &status, expected_client_id.as_deref())
     })
     .await;
     #[cfg(mobile)]
-    let result = desktop_only((app, window, device_id, status));
+    let result = desktop_only((app, window, device_id, status, expected_client_id));
     result
 }
 
@@ -327,7 +327,7 @@ pub async fn voice_device_rename(
     result
 }
 
-/// n134：移除已允许或待允许的小智设备（断开在线会话、作废待消费审批、删除设备记录与快捷偏好；已撤销设备拒绝移除）。
+/// 移除小智设备，已撤销设备仅在身份冲突时可移除。
 #[tauri::command]
 pub async fn voice_device_remove(
     app: tauri::AppHandle,

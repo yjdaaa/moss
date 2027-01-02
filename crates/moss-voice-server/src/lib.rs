@@ -28,6 +28,7 @@ pub mod home_tools;
 pub mod host_camera; // n235 统一多源语音看图（局域网 MJPEG + 仅外置 USB 摄像头）
 pub mod jev;
 pub mod jobs; // 加工结束主动播报（2026-11-02 用户决定）
+mod limits;
 mod link; // n71 会话底下的设备连接：WebSocket 或常连模式
 pub mod memory;
 mod mqtt; // n71 常连模式：内置精简 MQTT 服务端 + UDP 语音（2026-11-08 用户决定）
@@ -736,7 +737,8 @@ pub(crate) struct Shared {
         Arc<std::sync::Mutex<std::collections::HashMap<(String, &'static str), u64>>>,
     /// 全网卡监听的并发连接与固件下载上限，防止局域网洪泛拖垮桌面主库或内存。
     pub ws_connections: Arc<tokio::sync::Semaphore>,
-    pub http_requests: Arc<tokio::sync::Semaphore>,
+    pub pending_ws: Arc<limits::Limit>,
+    pub http_requests: Arc<limits::Limit>,
     pub firmware_downloads: Arc<tokio::sync::Semaphore>,
     /// VA2/VC1 本机 127.0.0.1 调试入口鉴权门禁与测试时间窗存储。
     pub debug_gate: Arc<debug_api::DebugApiGate>,
@@ -1807,7 +1809,8 @@ impl VoiceServer {
             snapshot_seq: std::sync::atomic::AtomicU64::new(0),
             snapshot_write_gate: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             ws_connections: Arc::new(tokio::sync::Semaphore::new(64)),
-            http_requests: Arc::new(tokio::sync::Semaphore::new(64)),
+            pending_ws: limits::Limit::new(16, 4),
+            http_requests: limits::Limit::new(64, 16),
             firmware_downloads: Arc::new(tokio::sync::Semaphore::new(2)),
             debug_gate: config
                 .debug_gate
@@ -1831,19 +1834,9 @@ impl VoiceServer {
             .merge(wake_assets::router(shared.clone()))
             .merge(notify_audio::router(shared.clone()))
             .merge(preview_push::router(shared.clone()))
-            .layer(axum::middleware::from_fn(
-                move |req: axum::extract::Request, next: axum::middleware::Next| {
-                    let limit = http_limit.clone();
-                    async move {
-                        let Ok(_permit) = limit.try_acquire_owned() else {
-                            return axum::response::IntoResponse::into_response((
-                                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                                "并发请求过多，请稍后重试",
-                            ));
-                        };
-                        next.run(req).await
-                    }
-                },
+            .layer(axum::middleware::from_fn_with_state(
+                http_limit,
+                limits::http,
             ));
         let mut stop_ws = shutdown_tx.subscribe();
         let mut stop_http = shutdown_tx.subscribe();

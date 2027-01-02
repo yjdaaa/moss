@@ -219,25 +219,18 @@ impl ApiService {
         let saved_map = read_runtime_settings(self.runtime_path.as_deref());
         let saved = saved_map
             .get("lan_access")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
-        let static_pin_set = self
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        let now = unix_seconds();
+        let saved_expiry = saved_map
+            .get("lan_static_pin_expires_at")
+            .and_then(serde_json::Value::as_u64);
+        let (expires, paused) = self
             .auth
             .as_ref()
-            .map(|a| a.has_static_pin())
-            .unwrap_or_else(|| {
-                saved_map
-                    .get("lan_static_pin_hash")
-                    .and_then(|v| v.as_str())
-                    .is_some()
-            });
-        let paired_devices_count = self
-            .auth
-            .as_ref()
-            .map(|a| a.paired_count())
-            .unwrap_or_default();
+            .map_or((saved_expiry, None), |a| a.pin_status(now));
+        let paired_devices_count = self.auth.as_ref().map_or(0, |a| a.paired_count());
         let listening_all = matches!(self.settings.web_host.as_str(), "0.0.0.0" | "::" | "[::]");
-        let port = self.get_actual_port();
         let addresses: Vec<String> = primary_lan_ipv4()
             .into_iter()
             .map(|ip| ip.to_string())
@@ -248,10 +241,12 @@ impl ApiService {
                 "lan_access_saved": saved,
                 "lan_access_active": listening_all,
                 "web_host": self.settings.web_host,
-                "port": port,
+                "port": self.get_actual_port(),
                 "addresses": addresses,
                 "restart_required": saved != listening_all,
-                "static_pin_set": static_pin_set,
+                "static_pin_set": expires.is_some_and(|end| now < end),
+                "static_pin_expires_at": expires,
+                "static_pin_paused_until": paused,
                 "paired_devices_count": paired_devices_count,
             })),
         )
@@ -751,6 +746,10 @@ impl ApiService {
             } else {
                 let hash = (!trimmed.is_empty())
                     .then(|| serde_json::Value::String(crate::sha256_hex(trimmed.as_bytes())));
+                let end = hash
+                    .as_ref()
+                    .map(|_| (unix_seconds() + crate::auth::LIFETIME).into());
+                file_changes.push(("lan_static_pin_expires_at", end));
                 file_changes.push(("lan_static_pin_hash", hash));
             }
         }
