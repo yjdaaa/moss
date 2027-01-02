@@ -736,15 +736,16 @@ impl ConnectionSpec {
         }
     }
 
-    #[rustfmt::skip]
     pub fn matches_target(&self, recorded: &str) -> bool {
-        if targets_match_canonical(&self.canonical_target_key(), recorded) { return true; }
-        // 旧版将 IPv6 地址与端口直接拼接。只接受当前明确目标的同一旧格式，不猜端口边界。
-        if let Self::Tcp { host, port } = self
-            && host.contains(':')
-            && recorded.trim().eq_ignore_ascii_case(&format!("{host}:{port}"))
-        {
+        if targets_match_canonical(&self.canonical_target_key(), recorded) {
             return true;
+        }
+        // 旧版将 IPv6 地址与端口直接拼接。只接受当前明确目标的同一旧格式，不猜端口边界。
+        if let Self::Tcp { host, port } = self {
+            let legacy = format!("{host}:{port}");
+            if host.contains(':') && recorded.trim().eq_ignore_ascii_case(&legacy) {
+                return true;
+            }
         }
         let Some(parsed) = normalize_connection_target(recorded) else {
             return false;
@@ -760,10 +761,10 @@ impl ConnectionSpec {
             (
                 Self::Serial { port, baud_rate },
                 NormalizedTarget::Serial {
-                    port: rec_port,
+                    port: found,
                     baud_rate: rec_baud,
                 },
-            ) => normalize_serial_port(port) == rec_port && rec_baud.is_none_or(|b| b == *baud_rate),
+            ) => normalize_serial_port(port) == found && rec_baud.is_none_or(|b| b == *baud_rate),
             _ => false,
         }
     }
