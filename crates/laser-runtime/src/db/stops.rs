@@ -11,7 +11,7 @@ pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
 #[derive(Clone, Debug)]
 pub struct UnresolvedStop {
     /// 只有编号读不出来才有。合法文本是 `None`，一律按 `run_id` 改删。
-    pub rowid: Option<i64>,
+    pub rowid: Option<(i64, Vec<u8>)>,
     pub run_id: String,
     pub job_id: String,
     pub mode: String,
@@ -45,13 +45,13 @@ impl RuntimeDb {
     }
 
     /// 获得写连接后再取两位最新值，迟到 EOF 可以重建仅气泵行。
-    /// 合法文本编号按 `run_id` 改删。只有读不出来的编号才按 `rowid`，并且库里的 `run_id` 不能是文本，避免复用 rowid 时删掉别的机器刚插入的新行。
+    /// 合法文本编号按 `run_id` 改删。坏编号（含非法 UTF-8 文本）同时核对行号和原始字节，防止行号复用误删。
     pub fn sync_stop(&self, r: &UnresolvedStop, stop: bool, air: bool) -> Result<(), SchemaError> {
         if !stop && !air {
-            if let Some(rowid) = r.rowid {
+            if let Some((rowid, bytes)) = &r.rowid {
                 self.connection.execute(
-                    "DELETE FROM unresolved_stops WHERE rowid=?1 AND typeof(run_id)<>'text'",
-                    [rowid],
+                    "DELETE FROM unresolved_stops WHERE rowid=?1 AND CAST(run_id AS BLOB)=?2",
+                    params![rowid, bytes],
                 )?;
             } else {
                 self.connection
@@ -59,10 +59,10 @@ impl RuntimeDb {
             }
             return Ok(());
         }
-        if let Some(rowid) = r.rowid {
+        if let Some((rowid, bytes)) = &r.rowid {
             self.connection.execute(
-                "UPDATE unresolved_stops SET stop_pending=?1, air_pending=?2 WHERE rowid=?3 AND typeof(run_id)<>'text'",
-                params![stop, air, rowid],
+                "UPDATE unresolved_stops SET stop_pending=?1, air_pending=?2 WHERE rowid=?3 AND CAST(run_id AS BLOB)=?4",
+                params![stop, air, rowid, bytes],
             )?;
             return Ok(());
         }
@@ -95,7 +95,7 @@ fn read_unresolved_stops(
     connection: &rusqlite::Connection,
 ) -> Result<Vec<UnresolvedStop>, SchemaError> {
     let mut stmt = connection.prepare(
-        "SELECT rowid, run_id, job_id, mode, target, connection, stop_pending, air_pending, started_at \
+        "SELECT rowid, run_id, job_id, mode, target, connection, stop_pending, air_pending, started_at, CAST(run_id AS BLOB) \
          FROM unresolved_stops ORDER BY started_at, rowid",
     )?;
     let mut rows = stmt.query([])?;
@@ -115,7 +115,7 @@ fn read_unresolved_stops(
         };
         let (run_id, stored_rowid) = match row.get::<_, String>(1) {
             Ok(id) => (id, None),
-            Err(_) => (format!("row-{rowid}"), Some(rowid)),
+            Err(_) => (format!("row-{rowid}"), Some((rowid, row.get(9)?))),
         };
         let id: String = row.get(2).unwrap_or_default();
         let air = !matches!(row.get::<_, i64>(7), Ok(0));
@@ -332,6 +332,32 @@ mod tests {
         let left = db.unresolved_stops().unwrap();
         assert_eq!(left.len(), 1, "{left:?}");
         assert_eq!(left[0].run_id, "new");
+    }
+
+    #[test]
+    fn invalid_utf8_text_updates_and_deletes_only_original_row() {
+        let db = RuntimeDb::open_memory().unwrap();
+        let insert = |bytes: &[u8]| {
+            db.connection.execute(
+                "INSERT INTO unresolved_stops VALUES(CAST(?1 AS TEXT),'job','serial','target','spec',1,1,1)",
+                [bytes],
+            ).unwrap();
+            db.unresolved_stops().unwrap().pop().unwrap()
+        };
+        let bad = insert(&[0xff, 0]);
+        assert_eq!(bad.rowid, Some((1, vec![0xff, 0])));
+        db.sync_stop(&bad, false, true).unwrap();
+        let updated = db.unresolved_stops().unwrap().pop().unwrap();
+        assert!(!updated.stop_pending && updated.air_pending);
+        db.sync_stop(&bad, false, false).unwrap();
+        assert!(db.unresolved_stops().unwrap().is_empty());
+        let new = insert(&[0xff, 1]);
+        assert_eq!(new.rowid, Some((1, vec![0xff, 1])));
+        db.sync_stop(&bad, false, true).unwrap();
+        db.sync_stop(&bad, false, false).unwrap();
+        let kept = db.unresolved_stops().unwrap().pop().unwrap();
+        assert_eq!(kept.rowid, new.rowid);
+        assert!(kept.stop_pending && kept.air_pending);
     }
 
     #[test]
