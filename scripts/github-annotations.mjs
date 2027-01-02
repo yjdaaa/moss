@@ -2,7 +2,8 @@
 // 1) 作为 node:test 报告器（默认导出），只输出失败项，与 tap 报告器一起用：
 //    node --test --test-reporter=tap --test-reporter-destination=stdout \
 //      --test-reporter=<本文件> --test-reporter-destination=stdout <测试文件...>
-// 2) 作为 Rust 测试包装器（--rust），透传输出并保持原退出码，失败时按用例写 ::error 标注：
+// 2) 作为 Rust 测试包装器（--rust），透传输出并保持原退出码，失败时按用例写 ::error 标注，
+//    重跑后才通过的用例写 ::warning 标注（不稳定测试）：
 //    node scripts/github-annotations.mjs --rust [--cwd <相对目录>] [--] cargo nextest run ...
 import { spawn } from "node:child_process";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
@@ -12,14 +13,22 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MAX_RUST_ANNOTATIONS = 20;
 const MAX_CAPTURE_CHARS = 4 * 1024 * 1024;
 const ANSI_RE = /\u001b\[[0-9;?]*[A-Za-z]/g;
-const NEXTEST_FAIL_RE = /^\s*(FAIL|TIMEOUT|LEAK-FAIL|EXECFAIL|ABORT|SIG[A-Z0-9]+)\s+\[[^\]]+\]\s+(?:\[\s*\d+(?:\/\d+)?\]\s+)?(?:\(\s*\d+\/\d+\)\s+)?(\S+)\s+(.+?)\s*$/;
-const NEXTEST_STOP_RE = /^\s*(?:PASS|SKIP|FAIL|TIMEOUT|LEAK-FAIL|EXECFAIL|ABORT|SIG[A-Z0-9]+|SLOW|LEAK)\s+\[|^\s*(?:Cancelling|Summary|Stress test)\b|^─{4,}\s*$/;
+// 允许重跑时每次尝试带 TRY n 前缀，结果用缩写（TMT、ABRT、SEGV…），非末次尝试的序号位置是 (───)。
+const NEXTEST_TAIL = String.raw`\s+\[[^\]]+\]\s+(?:\[\s*\d+(?:\/\d+)?\]\s+)?(?:\([^)]*\)\s+)?(\S+)\s+(.+?)\s*$`;
+const NEXTEST_FAIL_RE = new RegExp(String.raw`^\s*(FAIL|TIMEOUT|LEAK-FAIL|EXECFAIL|ABORT|SIG[A-Z0-9]+|TRY \d+ (?!PASS|LEAK\s|SLOW)[A-Z][A-Z0-9-]*)` + NEXTEST_TAIL);
+const NEXTEST_FLAKY_RE = new RegExp(String.raw`^\s*(?:FLAKY \d+\/\d+|TRY (?:[2-9]|\d{2,}) (?:PASS|LEAK))` + NEXTEST_TAIL);
+const NEXTEST_SHORT_STATUS = { TMT: "TIMEOUT", ABRT: "ABORT" };
+const NEXTEST_STOP_RE = /^\s*(?:PASS|SKIP|FAIL|TIMEOUT|LEAK-FAIL|EXECFAIL|ABORT|SIG[A-Z0-9]+|SLOW|LEAK|TERMINATING|TRY \d+ [A-Z0-9-]+|FLAKY \d+\/\d+)\s+\[|^\s*DELAY \d+\/\d+ by\b|^\s*(?:Cancelling|Summary|Stress test)\b|^─{4,}\s*$/;
 const PANIC_LOC_RE = /panicked at\s+([^\r\n:]+?):(\d+):\d+:/;
 const RUSTC_ARROW_RE = /^\s*-->\s+([^\r\n:]+?):(\d+):\d+/m;
 const DOCTEST_LOC_RE = /^([^\s]+?\.rs)\s+-\s+.*?\(line\s+(\d+)\)/;
 
+export const FLAKY_TITLE = "不稳定测试：";
+// GitHub 每步每种级别最多保留 10 条标注，每条正文约 4000 字。
+const MAX_STEP_ANNOTATIONS = 10;
+
 /** 保留输出开头 3000 字，断言信息在那里。 */
-export function githubErrorAnnotation(file, title, output, line = undefined) {
+export function githubAnnotation(level, file, title, output, line = undefined) {
   const escape = (text) => text.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
   const property = (text) => escape(text).replace(/:/g, "%3A").replace(/,/g, "%2C");
   const props = [];
@@ -28,7 +37,26 @@ export function githubErrorAnnotation(file, title, output, line = undefined) {
     props.push(`line=${Math.trunc(Number(line))}`);
   }
   props.push(`title=${property(title)}`);
-  return `::error ${props.join(",")}::${escape(output.trim().slice(0, 3000) || title)}`;
+  return `::${level} ${props.join(",")}::${escape(output.trim().slice(0, 3000) || title)}`;
+}
+
+export function githubErrorAnnotation(file, title, output, line = undefined) {
+  return githubAnnotation("error", file, title, output, line);
+}
+
+/** 重跑后才通过的测试，每条带首次失败的原因。超过每步上限时，其余的合并进最后一条，每行一个名称。 */
+export function flakyAnnotations(items) {
+  const room = items.length > MAX_STEP_ANNOTATIONS ? MAX_STEP_ANNOTATIONS - 1 : items.length;
+  const lines = items.slice(0, room).map((item) =>
+    githubAnnotation("warning", item.file, `${FLAKY_TITLE}${item.title}`, item.output, item.line));
+  const rest = items.slice(room).map((item) => item.title);
+  if (rest.length > 0) {
+    let fit = 0;
+    for (let size = 0; fit < rest.length && size + rest[fit].length < 2800; fit += 1) size += rest[fit].length + 1;
+    const names = [...rest.slice(0, fit), ...(fit < rest.length ? [`还有 ${rest.length - fit} 个写不下，见运行日志`] : [])];
+    lines.push(githubAnnotation("warning", "", `${FLAKY_TITLE}另有 ${rest.length} 个`, names.join("\n")));
+  }
+  return lines;
 }
 
 export function stripAnsi(text) {
@@ -74,13 +102,11 @@ function cleanBlockLines(lines) {
     .trim();
 }
 
-/** 解析 cargo nextest / cargo test / cargo test --doc / 编译失败输出，提取失败条目。 */
-export function parseRustTestFailures(rawOutput, { cwd = "" } = {}) {
-  const text = stripAnsi(rawOutput);
-  const lines = text.split(/\r?\n/);
-
-  // 1. cargo nextest 输出（先抓带详情的失败段，再用 Summary 补齐无详情的超时/异常终止）
+/** 读 nextest 输出：失败过的用例（含首次失败的输出），以及其中重跑后通过的用例名。 */
+function readNextest(lines, cwd) {
+  // 先抓带详情的失败段，再用 Summary 补齐无详情的超时/异常终止
   const nextestMap = new Map();
+  const flaky = new Set();
   let inSummary = false;
   let active = null;
   let stream = null;
@@ -91,11 +117,15 @@ export function parseRustTestFailures(rawOutput, { cwd = "" } = {}) {
       stream = null;
       continue;
     }
+    const flakyMatch = line.match(NEXTEST_FLAKY_RE);
+    if (flakyMatch) flaky.add(`${flakyMatch[1]} ${flakyMatch[2]}`);
     const failMatch = line.match(NEXTEST_FAIL_RE);
     if (failMatch) {
-      const [, status, pkg, testName] = failMatch;
+      const [, rawStatus, pkg, testName] = failMatch;
+      const shortStatus = rawStatus.replace(/^TRY \d+ /, "");
+      const status = NEXTEST_SHORT_STATUS[shortStatus] ?? shortStatus;
       const key = `${pkg} ${testName}`;
-      // 重复运行（--stress-*）会多次报告同一用例，只留首次的断言输出。
+      // 重复运行（--stress-*）和重跑会多次报告同一用例，只留首次的断言输出。
       const repeated = nextestMap.has(key);
       if (!repeated) {
         nextestMap.set(key, { status, title: key, stdout: [], stderr: [] });
@@ -124,15 +154,36 @@ export function parseRustTestFailures(rawOutput, { cwd = "" } = {}) {
       else if (stream === "stdout") active.stdout.push(line);
     }
   }
-  if (nextestMap.size > 0) {
-    return [...nextestMap.values()].slice(0, MAX_RUST_ANNOTATIONS).map((item) => {
-      const stderrText = cleanBlockLines(item.stderr);
-      const stdoutText = cleanBlockLines(item.stdout);
-      const body = stderrText || stdoutText || `${item.status}: ${item.title}`;
-      const loc = extractLocation(`${stderrText}\n${stdoutText}`, item.title, cwd);
-      const title = item.status === "FAIL" ? item.title : `${item.title} (${item.status})`;
-      return { file: loc.file, line: loc.line, title, output: body };
-    });
+  const describe = (key) => {
+    const item = nextestMap.get(key) ?? { status: "", title: key, stdout: [], stderr: [] };
+    const stderrText = cleanBlockLines(item.stderr);
+    const stdoutText = cleanBlockLines(item.stdout);
+    const body = stderrText || stdoutText || (item.status ? `${item.status}: ${item.title}` : "没有取到首次失败的输出");
+    const loc = extractLocation(`${stderrText}\n${stdoutText}`, item.title, cwd);
+    return { file: loc.file, line: loc.line, title: item.title, status: item.status, output: body };
+  };
+  return {
+    flaky: [...flaky].map(describe),
+    failed: [...nextestMap.keys()].filter((key) => !flaky.has(key)).map(describe),
+  };
+}
+
+/** 重跑后才通过的 nextest 用例，附首次失败的状态与输出。 */
+export function parseFlakyTests(rawOutput, { cwd = "" } = {}) {
+  return readNextest(stripAnsi(rawOutput).split(/\r?\n/), cwd).flaky
+    .map(({ status, output, ...item }) => ({ ...item, output: status && status !== "FAIL" ? `${status}\n${output}` : output }));
+}
+
+/** 解析 cargo nextest / cargo test / cargo test --doc / 编译失败输出，提取失败条目。 */
+export function parseRustTestFailures(rawOutput, { cwd = "" } = {}) {
+  const text = stripAnsi(rawOutput);
+  const lines = text.split(/\r?\n/);
+
+  // 1. cargo nextest 输出
+  const { failed } = readNextest(lines, cwd);
+  if (failed.length > 0) {
+    return failed.slice(0, MAX_RUST_ANNOTATIONS).map(({ status, title, ...item }) => (
+      { ...item, title: status === "FAIL" ? title : `${title} (${status})` }));
   }
 
   // 2. 标准 cargo test / cargo test --doc (libtest)
@@ -285,10 +336,11 @@ export async function runRustWithAnnotations(argv, { annotate = true, onOutput =
       resolveExit(typeof code === "number" ? code : 1);
     });
   });
-  if (exitCode !== 0 && annotate) {
+  if (annotate) {
     const commandLabel = [command, ...args.slice(0, 2)].join(" ");
     const combined = [capturedErr, capturedOut].filter(Boolean).join("\n");
-    const lines = formatRustTestAnnotations(combined, { cwd, commandLabel, exitCode });
+    const lines = flakyAnnotations(parseFlakyTests(combined, { cwd }));
+    if (exitCode !== 0) lines.push(...formatRustTestAnnotations(combined, { cwd, commandLabel, exitCode }));
     for (const line of lines) {
       process.stdout.write(`${line}\n`);
     }

@@ -469,7 +469,7 @@ test("release-tag.ps1：CI 通过且就绪才打标签，未就绪须显式放�
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
   };
-  for (const rel of ["scripts/release-tag.ps1", "scripts/release-prebuilt.mjs", "scripts/voice-helper/check-sidecar-license-gate.mjs"]) {
+  for (const rel of ["scripts/release-tag.ps1", "scripts/release-prebuilt.mjs", "scripts/flaky-tests.mjs", "scripts/ci-fix-plan.mjs", "scripts/github-annotations.mjs", "scripts/voice-helper/check-sidecar-license-gate.mjs"]) {
     mkdirSync(dirname(join(work, rel)), { recursive: true });
     copyFileSync(join(ROOT, rel), join(work, rel));
   }
@@ -505,7 +505,7 @@ test("release-tag.ps1：CI 通过且就绪才打标签，未就绪须显式放�
   assert.match(mismatch.out, /Version mismatch/);
 
   assert.equal(dry.status, 0, dry.out);
-  assert.match(dry.out, /READY for v1\.2\.3[\s\S]*DRY RUN/);
+  assert.match(dry.out, /READY for v1\.2\.3[\s\S]*passed only on retry[\s\S]*DRY RUN/);
   assert.equal(spawnSync("git", ["branch"], { cwd: origin, encoding: "utf8" }).stdout, "", "预览不推送");
 
   const waiting = await release(pending);
@@ -521,6 +521,8 @@ test("release-tag.ps1：CI 通过且就绪才打标签，未就绪须显式放�
   const tagged = await release(ready);
   assert.equal(tagged.status, 0, tagged.out);
   assert.equal(tags(), "v1.2.3");
+  // 模拟接口没有名单数据，查询必然失败：要提示，但不拦发版
+  assert.match(tagged.out, /查询失败[\s\S]*does not block the release[\s\S]*Creating and pushing tag/);
   const again = await release(ready);
   assert.notEqual(again.status, 0);
   assert.match(again.out, /already exists/);
