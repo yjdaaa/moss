@@ -37,6 +37,7 @@
 | --- | --- | --- |
 | §3 | 完整发送的门禁（步骤 0–13 与固定规则） | [`safety/laser.md`](safety/laser.md) |
 | §4 开头 | 当前边界与已知未接线项（设备、审批、预览与工具总条目） | [`safety/laser.md`](safety/laser.md) |
+| §4 开头 | SVG 导入清洗与不上传边界 | [`safety/svg-import.md`](safety/svg-import.md) |
 | §4.1 | 语音授权与停止修补 | [`safety/voice.md`](safety/voice.md) |
 | §4.2 | 本机 Agent（NV13）执行与进程隔离边界 | [`safety/agent-home.md`](safety/agent-home.md) |
 | §4.3 | 本地音乐（NV14）隔离边界 | [`safety/agent-home.md`](safety/agent-home.md) |

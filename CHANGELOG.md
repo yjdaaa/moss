@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### 主界面 HTML 统一启用严格 CSP，静态资源与 `/preview` 补齐 `nosniff`
+
+- **现象**：桌面主窗口启动后导航至 `laser-api` 提供的本机页面，`tauri.conf.json` 的 CSP 不作用于该页面；同时 `laser-api` 返回 HTML 未带 CSP，静态资源与 `/preview` 未带 `X-Content-Type-Options: nosniff`，Excalidraw 生产构建还默认向 `https://esm.sh` 请求字体。
+- **根因与修复**：`laser-api` 在 `http_bytes_wire_with_cache` 对全部 HTML 响应附带 `UI_CONTENT_SECURITY_POLICY`（`default-src 'self'`、`script-src 'self' 'wasm-unsafe-eval'`、不含 `'unsafe-inline'`/`'unsafe-eval'`、`object-src 'none'`、`base-uri 'none'`、`frame-ancestors 'none'`，按最小集合放行 `data:`/`blob:`/Worker/Tauri IPC），对全部静态资源与 `/preview` 附带 `X-Content-Type-Options: nosniff` 并补齐 MIME 映射。Vite 生产构建将 Excalidraw 浏览器端 7 套 SIL OFL 1.1 / MIT 字体（含中文手写回退 `Xiaolai` 全部分片，排除 `serverSide` 专用 GPLv2 `Liberation` v1.05）及首帧脚本/图标/Geist Mono 自托管到 `/assets/`，消除 `esm.sh` 外链并保证局域网手机可用。`tauri.conf.json` 与 Android 配置暂保持不变待真机核验。
+- **验证**：`laser-api` 新增 HTTP 响应头单测与路由测试；新增 `csp-headers.browser.mjs` 基于真实生产构建产物与真实 CSP/`nosniff` 头覆盖首页、画板（含中文字体 `Xiaolai` 分片加载与导出字形像素比对、SVG 导入、PNG 与场景导出）、数字孪生 3D、摄像头、语音、设置与局域网手机视角，断言零 CSP 违规与控制台错误。未在 Windows WebView2 与 Android 真机实测。
+- **关联**：`crates/laser-api/src/http.rs`、`crates/laser-api/src/files.rs`、`crates/laser-api/src/routes/workflow.rs`、`frontend/vite.config.mjs`、`frontend/tests/csp-headers.browser.mjs`。
+
+### 导入 SVG 的样式清洗改为严格白名单，拦截 CSS 转义与外链绕过
+
+- **现象**：导入恶意 SVG 时，`<style>`、行内 `style` 或展示属性里的 CSS 转义（如 `\75rl(...)`、`@\69mport`）及 `image-set()` 等写法可绕过原有正则清洗，触发外部网络请求。
+- **根因与修复**：`sanitizeStyleText` 原先只按黑名单正则替换 `@import` 和 `url(...)`。现改由 `svgStyleSanitizer.js` 优先经浏览器原生 CSSOM（无浏览器环境则凡含反斜杠转义即丢弃）做严格白名单清洗，仅保留激光矢量测量与显示实际用到的绘制属性和颜色 / 数值 / 关键字值，丢弃全部 `@` 规则与外链 `url(...)`（本地 `url(#id)` 仍映射 `#000000`）；离屏测量改用 XML `DOMParser` + `importNode`；画板拖放与粘贴 `.svg` 依次走「导入图案」并保留忽略提示。已存盘与导出的画板场景 `files` 仅以 `<img>`/canvas 方式展示，不再二次改写（仅在导入场景 JSON 时拒绝非 `data:` 外部链接并提示）。
+- **验证**：`svgImport.test.mjs` 覆盖绕过与场景存盘原样保真单测（修前失败、修后通过）；`svg-import.browser.mjs` 实测导入全部变体与场景 SVG 经图片工具/存盘/重开/导出 PNG/预览外部请求均为 0、脚本不执行，并回归多文件拖放与画板浏览器测试。
+- **关联**：`svgStyleSanitizer.js`、`svgImport.js`、`drawConnection.js`、`useDrawBoardIO.js`、`DrawBoardCanvas.jsx`。
+
 ### 小智身份冲突满额时暂停自动允许，手动允许时复核客户端编号
 
 - **现象**：冲突满额时重新登记可能被自动允许，确认期间换了身份的同编号设备也可能获准。电脑时钟回拨还会延长手机配对锁定。

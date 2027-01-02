@@ -165,10 +165,7 @@
   - 写入走 `/api/settings` 的操作者设置门禁（`require_operator_settings_access`，仅允许经来源校验的桌面主窗口修改；局域网只读、语音、MCP 桥与无桌面会话回环一律 403）；请求未显式点名连接目标时优先取已握手目标、绝不枚举系统串口猜测其他机器档案；`machine_profiles_migrate` 仅迁入后端从未有过且未清空过的目标，避免其他可写客户端复活已清空字段或目标。
   - 非回环未鉴权调用 `GET /api/system/info` 时 `machine_profiles` 返回空对象且 `verified_connection_target_key` 返回 `null`，避免泄露串口号或局域网控制器地址。
   - 语音 `workflow(action=frame)` 在 `laser_framing_shape="hull"` 时只使用预览冻结的 `artifacts.frame_hull_mm`（并经 `framing_outline` 校验与 R3 摘要绑定），绝不信任请求自带的 `outline`，且服务端继续锁死 `power=0`。
-- SVG 不可信输入边界（r80 / r81，2026-11-28）：
-  - SVG 仅在浏览器内存中经 `frontend/src/shared/engrave/svgImport.js` 解析、展开与白名单清洗，再转为纯几何折线 `customData.moss_vector` 参与生成预览，绝不向硬件发数据；
-  - `<use>` / `<symbol>` 展开仅接受同文档 `#id`（外部 URL、`data:`、`javascript:` 及相对路径一律丢弃），并受嵌套深度 ≤ 8、展开元素 ≤ 20000、展开数据 ≤ 10 MB（`maxExpandedBytes`）、总路径段数 ≤ 250000（`maxPathSegments`）与循环检测约束，测量前再次校验总几何字节与路径段数（防小文件大放大卡死主线程与屏幕急停按钮），展开后所有节点仍须经过元素 / 属性 / 样式白名单清洗。
-  - **绝不把 `.svg` 加入后端 `IMAGE_UPLOAD_SUFFIXES`**，工作台选择 `.svg` 时在前端截断直接走本地矢量解析并内存交接给创作画板，不调用 `/api/upload`、不把原始 SVG 落盘到 `uploads/` 或由后端回传，避免存储型脚本风险；语音 `latest_upload` 仅认位图文件。
+- SVG 不可信输入边界（r80 / r81）：只在浏览器内存里清洗成几何折线，原始 SVG 不上传、不落盘、不发往硬件，规则见 [`svg-import.md`](svg-import.md)。
 - 经审批执行的动作在消费审批的同一事务里先原子写入 `phase=running`，发送入口 `mark_running` 绑定 `job_id` 失败时拒发并写入失败终态；进程重启后，恢复逻辑把所有仍处于 `running` 或缺失终态阶段的 `executed` 审批标为失败、`error_code=result_unknown`，workflow 同时记为 failed，任何一方都不会自动重发（A-33）。
 - 内置语音（NV4）以 `CallerContext::Voice` 调用工具。运动与出光（R3）**跟随 `MOSS_FUSION_STRICT`**（2026-10-07 用户决定）：
   - 开启时只生成审批（来源 `voice`），关闭时与官方接入点相同，模型带 `confirmed=true` 即执行——此时唯一的确认是系统提示要求模型先复述参数、等用户口头确认，没有桌面批准。
