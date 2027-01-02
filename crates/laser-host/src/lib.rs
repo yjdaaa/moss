@@ -1,6 +1,7 @@
 // 本机 Agent（NV13）在 `moss-agent`，家居控制（NV15）在 `moss-home`，由桌面壳直接组装。
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod external_mcp;
+mod shutdown_db;
 
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,6 +48,7 @@ pub struct ShutdownCoordinator {
     requested: Arc<AtomicBool>,
     raw_handles: Arc<Mutex<Vec<RegisteredAbort>>>,
     db: Arc<Mutex<Option<Arc<Mutex<RuntimeDb>>>>>,
+    stop_service: Mutex<std::sync::Weak<ApiService>>,
 }
 
 impl ShutdownCoordinator {
@@ -148,15 +150,7 @@ impl ShutdownCoordinator {
             Self::invoke_handles(&handles);
         }
 
-        // 步骤 2: 任务安全清零落库与 WAL 整理收尾（与发送线程终态写回共享状态转移锁，防止并发覆写 result_unknown）
-        let _transition = laser_api::record_transition_guard();
-        if let Ok(db_guard) = self.db.lock()
-            && let Some(db_arc) = db_guard.as_ref()
-            && let Ok(db) = db_arc.lock()
-        {
-            let _ = db.abort_active_records_on_shutdown();
-            db.maintenance_on_shutdown();
-        }
+        self.finish_database();
 
         let elapsed = start.elapsed();
         if elapsed > Duration::from_secs(2) {
@@ -1189,6 +1183,7 @@ impl HostApplication {
         }
 
         // 五条退出路径统一兜底：正常退出走完整急停，Panic Hook 走 try_lock 非阻塞裸句柄急停
+        coordinator.register_stop_service(&api_service);
         let abort_service = api_service.clone();
         let panic_service = api_service.clone();
         coordinator.register_shutdown_and_panic_abort(
