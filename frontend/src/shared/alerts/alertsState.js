@@ -1,4 +1,5 @@
 import { voicePathFor } from "../lib/voiceRoutePaths.js";
+import { mergeAlertJobsById } from "./alertJobMerge.js";
 // 全局醒目提示与系统通知的纯逻辑（融合技术书 r89，2026-12-05）。
 //
 // 只做展示和导航：这里没有任何网络请求、设备写入或“批准 / 开始 / 停止”的动作。
@@ -296,7 +297,9 @@ function isAlertTarget(value) {
 /** 按任务编号前缀推断默认来源页面：标定矩阵回材料实验室，画板预览回创作画板，其余回工作台。 */
 function jobTargetFromId(id) {
   const text = typeof id === "string" ? id.trim() : "";
-  return text.startsWith("cal-") ? TARGETS.materialLab : text.startsWith("draw-") ? TARGETS.draw : TARGETS.workbench;
+  if (text.startsWith("cal-")) return TARGETS.materialLab;
+  if (text.startsWith("draw-")) return TARGETS.draw;
+  return TARGETS.workbench;
 }
 
 function abnormalAlert(key, kind, now, target = TARGETS.workbench) {
@@ -321,9 +324,18 @@ export function alertJobsFromViews(views, { drawWorkflowId = "" } = {}) {
   return (Array.isArray(views) ? views : []).map((view) => {
     const jobId = view?.jobId || "";
     const workflowId = view?.workflowId || "";
-    const target = isAlertTarget(view?.target) ? view.target : drawId && (jobId === drawId || workflowId === drawId) ? TARGETS.draw : jobTargetFromId(workflowId || jobId);
-    const machine = typeof view?.target === "string" ? view.target.trim() : "";
-    return { jobId, workflowId, framing: Boolean(view?.framing), unknown: view?.stateUnknown === true, target, ...(machine ? { machine } : {}) };
+    const target = isAlertTarget(view?.target)
+      ? view.target
+      : drawId && (jobId === drawId || workflowId === drawId)
+        ? TARGETS.draw
+        : jobTargetFromId(workflowId || jobId);
+    return {
+      jobId,
+      workflowId,
+      framing: Boolean(view?.framing),
+      unknown: view?.stateUnknown === true,
+      target,
+    };
   });
 }
 
@@ -394,19 +406,7 @@ function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
   if (!Array.isArray(jobs)) return events;
   const present = new Set();
   let hasActiveEngravingJob = false;
-  const byId = new Map();
-  for (const job of jobs) {
-    const key = job?.workflowId || job?.jobId;
-    if (!key) continue;
-    const prev = byId.get(key);
-    const engraving = !job.unknown && !job.framing;
-    if (!prev) { byId.set(key, { ...job, engraving }); continue; }
-    if (job.unknown) prev.unknown = true;
-    if (engraving) { prev.engraving = true; prev.framing = false; }
-    if (!prev.workflowId && job.workflowId) prev.workflowId = job.workflowId;
-    if (!isAlertTarget(prev.target) && isAlertTarget(job.target)) prev.target = job.target;
-  }
-  for (const job of byId.values()) {
+  for (const job of mergeAlertJobsById(jobs)) {
     const key = job.workflowId || job.jobId;
     present.add(key);
     if (job.engraving) hasActiveEngravingJob = true;

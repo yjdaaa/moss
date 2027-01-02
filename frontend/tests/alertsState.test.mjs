@@ -257,7 +257,6 @@ test("带真实机器地址的视图：刻完只通知一次并清空查询，�
       total_lines: 10,
     }),
   ]);
-  assert.equal(running[0].machine, "192.0.2.1:23");
   done.feed({ jobs: running }, T0);
   done.feed({ jobs: [] }, T0 + 1000);
   assert.deepEqual(pendingJobLookups(done.memory), ["wf-9"]);
