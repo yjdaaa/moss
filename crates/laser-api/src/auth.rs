@@ -20,6 +20,8 @@ struct Phone {
     // 同一天内精确更新内存中的淘汰顺序，不随其他手机配对一起刷盘。
     #[serde(skip)]
     recent: u64,
+    #[serde(skip)]
+    retry_at: u64,
 }
 
 impl Phone {
@@ -38,6 +40,8 @@ struct PairState {
     static_pin_hash: Option<String>,
     expires_at: Option<u64>,
     window_end: u64,
+    observed_at: u64,
+    window_started: Option<std::time::Instant>,
     global_failures: u32,
     failures: HashMap<String, (u32, u64)>,
     tokens: HashMap<String, Phone>,
@@ -48,7 +52,21 @@ impl PairState {
         self.expires_at.is_some_and(|end| now < end)
     }
 
-    fn paused_until(&self, now: u64) -> Option<u64> {
+    fn paused_until(&mut self, now: u64) -> Option<u64> {
+        // 回拨不能增加上次已公布的剩余秒数，真实经过的时间也算入窗口。
+        if let Some(start) = self.window_started {
+            let remaining = self
+                .window_end
+                .saturating_sub(self.observed_at)
+                .min(3600_u64.saturating_sub(start.elapsed().as_secs()));
+            self.window_end = self.window_end.min(now.saturating_add(remaining));
+            self.observed_at = now;
+            if now >= self.window_end {
+                self.global_failures = 0;
+                self.window_started = None;
+                self.window_end = 0;
+            }
+        }
         (self.pin_active(now) && self.global_failures >= MAX_FAILURES && now < self.window_end)
             .then_some(self.window_end)
     }
@@ -56,6 +74,8 @@ impl PairState {
 
 #[derive(Debug)]
 pub struct AuthManager {
+    // 整表修改先取写锁再取 state。续期在 state 内只尝试取写锁，繁忙时留给下次请求。
+    writer: std::sync::Mutex<()>,
     state: std::sync::Mutex<PairState>,
     runtime_path: Option<std::path::PathBuf>,
 }
@@ -63,6 +83,7 @@ pub struct AuthManager {
 impl AuthManager {
     pub fn new() -> Self {
         Self {
+            writer: Default::default(),
             state: Default::default(),
             runtime_path: None,
         }
@@ -80,6 +101,7 @@ impl AuthManager {
             Err(error) => {
                 laser_runtime::app_log::warn("laser-api", format!("无法加载手机配对设置：{error}"));
                 return Self {
+                    writer: Default::default(),
                     state: Default::default(),
                     runtime_path: Some(path),
                 };
@@ -114,6 +136,7 @@ impl AuthManager {
                             id: id.to_owned(),
                             last_used_at: now,
                             recent: 0,
+                            retry_at: 0,
                         }
                     }
                     None => match serde_json::from_value(value.clone()) {
@@ -121,7 +144,7 @@ impl AuthManager {
                         Err(_) => continue,
                     },
                 };
-                if !phone.id.is_empty() && phone.active(now) {
+                if !phone.id.is_empty() {
                     state.tokens.insert(hash.to_ascii_lowercase(), phone);
                 }
             }
@@ -135,12 +158,12 @@ impl AuthManager {
             if let Err(error) = lock.write(map) {
                 laser_runtime::app_log::warn(
                     "laser-api",
-                    format!("手机配对有效期迁移失败，暂停加载旧凭据：{error}"),
+                    format!("手机配对有效期迁移失败，继续使用已加载的凭据：{error}"),
                 );
-                state = PairState::default();
             }
         }
         Self {
+            writer: Default::default(),
             state: std::sync::Mutex::new(state),
             runtime_path: Some(path),
         }
@@ -181,6 +204,10 @@ impl AuthManager {
             }
             Some(_) => return Err("自定义配对码必须是 6 位数字".into()),
         };
+        let _writer = self
+            .writer
+            .lock()
+            .map_err(|_| "auth writer lock poisoned")?;
         let mut state = self.state.lock().map_err(|_| "auth state lock poisoned")?;
         let expires = next_hash.as_ref().map(|_| now + LIFETIME);
         if let Some(path) = self.runtime_path.as_deref() {
@@ -205,6 +232,7 @@ impl AuthManager {
         state.expires_at = expires;
         state.global_failures = 0;
         state.window_end = 0;
+        state.window_started = None;
         state.failures.clear();
         Ok(())
     }
@@ -212,7 +240,7 @@ impl AuthManager {
     pub(crate) fn pin_status(&self, now: u64) -> (Option<u64>, Option<u64>) {
         self.state
             .lock()
-            .map(|s| (s.expires_at, s.paused_until(now)))
+            .map(|mut s| (s.expires_at, s.paused_until(now)))
             .unwrap_or_default()
     }
 
@@ -250,6 +278,10 @@ impl AuthManager {
 
     /// 撤销所有已配对设备的长久连接 Token（在 state 锁内同步写盘，防止与并发配对互相覆盖）。
     pub fn revoke_all_tokens(&self) -> Result<usize, String> {
+        let _writer = self
+            .writer
+            .lock()
+            .map_err(|_| "auth writer lock poisoned")?;
         let mut state = self
             .state
             .lock()
@@ -270,15 +302,16 @@ impl AuthManager {
         code: &str,
         now: u64,
     ) -> Result<(String, String), AuthError> {
+        let _writer = self.writer.lock().map_err(|_| AuthError::Internal)?;
         let mut state = self.state.lock().map_err(|_| AuthError::Internal)?;
         let code = code.trim();
+        let paused = state.paused_until(now);
         if let Some(&(count, end)) = state.failures.get(source_ip)
             && count >= 5
             && end > now
         {
-            return Err(AuthError::Locked(end - now));
+            return Err(AuthError::Locked((end - now).min(900)));
         }
-        let paused = state.paused_until(now);
         let dynamic = state
             .challenge
             .as_ref()
@@ -301,7 +334,9 @@ impl AuthManager {
             }
             if state.pin_active(now) && paused.is_none() {
                 if now >= state.window_end {
-                    state.window_end = now + 3600;
+                    state.window_end = now.saturating_add(3600);
+                    state.observed_at = now;
+                    state.window_started = Some(std::time::Instant::now());
                     state.global_failures = 0;
                 }
                 state.global_failures += 1;
@@ -316,7 +351,7 @@ impl AuthManager {
                     entry.1 = now + 900;
                 }
             }
-            if let Some(end) = state.paused_until(now) {
+            if !challenge_active && let Some(end) = state.paused_until(now) {
                 return Err(AuthError::Locked(end - now));
             }
             return Err(AuthError::Invalid);
@@ -327,7 +362,6 @@ impl AuthManager {
         let hash = crate::sha256_hex(&bytes);
         let id = format!("pair-{}", &hash[..12]);
         let mut next = state.tokens.clone();
-        next.retain(|_, p| p.active(now));
         if next.len() >= 64
             && let Some(old) = next
                 .iter()
@@ -342,10 +376,14 @@ impl AuthManager {
                 id: id.clone(),
                 last_used_at: now,
                 recent: 0,
+                retry_at: 0,
             },
         );
         if let Some(path) = self.runtime_path.as_deref() {
             update_runtime_settings(Some(path), |map| {
+                if let Some(end) = state.expires_at {
+                    map.entry("lan_static_pin_expires_at").or_insert(end.into());
+                }
                 map.insert("lan_paired_tokens".into(), serde_json::json!(next));
             })
             .map_err(|_| AuthError::Internal)?;
@@ -373,27 +411,52 @@ impl AuthManager {
             .get_mut(&hash)
             .filter(|p| p.active(now))
             .ok_or(AuthError::Unauthorized)?;
-        if now.saturating_sub(phone.last_used_at) >= DAY {
-            if let Some(path) = self.runtime_path.as_deref() {
-                // 撤销、配对和续期共用同一把锁；只改当前凭据的时间，绝不插回已删除的令牌。
-                laser_runtime::settings_store::update(
-                    &laser_runtime::settings_store::settings_path(path),
-                    |map| {
-                        let saved = map
-                            .get_mut("lan_paired_tokens")
-                            .and_then(|v| v.get_mut(&hash))
-                            .and_then(|v| v.get_mut("last_used_at"))
-                            .ok_or("找不到已配对设备")?;
-                        *saved = now.into();
-                        Ok(())
-                    },
-                )
-                .map_err(|_| AuthError::Internal)?;
-            }
-            phone.last_used_at = now;
-        }
         phone.recent = phone.recent.max(now);
-        Ok(phone.id.clone())
+        let id = phone.id.clone();
+        if now.saturating_sub(phone.last_used_at) < DAY || now < phone.retry_at {
+            return Ok(id);
+        }
+        let Some(path) = self.runtime_path.as_deref() else {
+            return Ok(id);
+        };
+        let Ok(_writer) = self.writer.try_lock() else {
+            return Ok(id);
+        };
+        phone.retry_at = now.saturating_add(60);
+        drop(state);
+
+        // 写锁覆盖落盘与内存时间同步，避免并发配对以旧时间覆盖续期。绝不插回缺失的令牌。
+        let result = laser_runtime::settings_store::update(
+            &laser_runtime::settings_store::settings_path(path),
+            |map| {
+                let saved = map
+                    .get_mut("lan_paired_tokens")
+                    .and_then(|v| v.get_mut(&hash))
+                    .ok_or("找不到已配对设备")?;
+                if saved.as_str() == Some(&id) {
+                    *saved = serde_json::json!({"id": id,"last_used_at": now});
+                } else if saved["id"].as_str() == Some(&id) {
+                    saved["last_used_at"] = now.into();
+                } else {
+                    return Err("手机配对记录已更改".into());
+                }
+                Ok(())
+            },
+        );
+        match result {
+            Ok(()) => {
+                if let Ok(mut state) = self.state.lock()
+                    && let Some(phone) = state.tokens.get_mut(&hash)
+                {
+                    phone.last_used_at = now;
+                }
+            }
+            Err(error) => laser_runtime::app_log::warn(
+                "laser-api",
+                format!("手机令牌续期写入失败，稍后重试：{error}"),
+            ),
+        }
+        Ok(id)
     }
 }
 

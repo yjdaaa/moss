@@ -18,10 +18,7 @@ fn global_pin_budget_survives_challenges_and_success() {
         Err(AuthError::Locked(3596))
     );
     let code = auth.issue_code(105).unwrap();
-    assert_eq!(
-        auth.pair("fresh", "357901", 106),
-        Err(AuthError::Locked(3594))
-    );
+    assert_eq!(auth.pair("fresh", "357901", 106), Err(AuthError::Invalid));
     auth.pair("phone", &code.code, 107).unwrap();
     assert_eq!(
         auth.pair("fresh", "357901", 108),
@@ -50,17 +47,7 @@ fn paused_pin_http_returns_retry_after() {
     for i in 0..20 {
         assert!(auth.pair(&format!("peer-{i}"), "wrong", now).is_err());
     }
-    let service = ApiService::new(
-        laser_runtime::LaserSettings {
-            default_connection_mode: "network".into(),
-            engraving_mode: "raster".into(),
-            web_host: "0.0.0.0".into(),
-            web_port: 8766,
-            material_params_file: None,
-        },
-        laser_contracts::builtin_material_library(),
-    )
-    .with_auth(auth);
+    let service = phone_service(auth.clone());
     let body = r#"{"pairing_code":"357901"}"#;
     let req = format!(
         "POST /v1/auth/pair HTTP/1.1\r\nHost: remote\r\nContent-Length: {}\r\n\r\n{}",
@@ -71,6 +58,14 @@ fn paused_pin_http_returns_retry_after() {
     let text = String::from_utf8_lossy(&response);
     assert!(text.starts_with("HTTP/1.1 429"));
     assert!(text.to_lowercase().contains("retry-after: "));
+    let code = auth.issue_code(now).unwrap().code;
+    let wrong = req.replace("357901", "xxxxxx");
+    let response = service.handle_http_from(wrong.as_bytes(), false, "192.0.2.1", None);
+    let text = String::from_utf8_lossy(&response);
+    assert!(text.starts_with("HTTP/1.1 400") && !text.to_lowercase().contains("retry-after"));
+    let right = req.replace("357901", &code);
+    let response = service.handle_http_from(right.as_bytes(), false, "192.0.2.1", None);
+    assert!(response.starts_with(b"HTTP/1.1 200"));
 }
 
 #[test]
@@ -171,7 +166,7 @@ fn paused_pin_still_counts_wrong_dynamic_attempts() {
     for i in 0..20 {
         assert_eq!(
             auth.pair(&format!("b-{i}"), "bad", 101),
-            Err(AuthError::Locked(3599))
+            Err(AuthError::Invalid)
         );
     }
     assert_eq!(
@@ -184,4 +179,179 @@ fn paused_pin_still_counts_wrong_dynamic_attempts() {
         auth.pair("p", "456789", 103 + LIFETIME),
         Err(AuthError::Invalid)
     );
+}
+
+fn phone_service(auth: std::sync::Arc<AuthManager>) -> ApiService {
+    ApiService::new(
+        laser_runtime::LaserSettings {
+            default_connection_mode: "network".into(),
+            engraving_mode: "raster".into(),
+            web_host: "0.0.0.0".into(),
+            web_port: 8766,
+            material_params_file: None,
+        },
+        laser_contracts::builtin_material_library(),
+    )
+    .with_auth(auth)
+}
+
+fn block_writes(path: &std::path::Path) -> std::path::PathBuf {
+    let temp = laser_runtime::settings_store::settings_path(path)
+        .with_extension(format!("json.tmp-{}", std::process::id()));
+    std::fs::create_dir(&temp).unwrap();
+    temp
+}
+
+fn paired_phone(
+    path: &std::path::Path,
+    start: u64,
+) -> (std::sync::Arc<AuthManager>, String, String) {
+    let auth = std::sync::Arc::new(AuthManager::load_at(path.to_owned(), start));
+    let code = auth.issue_code(start).unwrap();
+    let (token, id) = auth.pair("phone", &code.code, start).unwrap();
+    (auth, token, id)
+}
+
+#[test]
+fn failed_renewal_allows_estop_and_retries_with_backoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let now = unix_seconds();
+    let (auth, token, id) = paired_phone(path, now - DAY);
+    let service = phone_service(auth.clone())
+        .with_transport_factory(std::sync::Arc::new(|_| panic!("急停预演不应连接设备")));
+    service.set_laser_connected_spec(&laser_device::ConnectionSpec::Tcp {
+        host: "192.0.2.1".into(),
+        port: 23,
+    });
+    let temp = block_writes(path);
+    let body = r#"{"action":"emergency_stop","confirmed":true,"dry_run":true}"#;
+    let req = format!(
+        "POST /api/safe-action HTTP/1.1\r\nHost: remote\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let response = service.handle_http_from(req.as_bytes(), false, "192.0.2.1", None);
+    assert!(
+        response.starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
+    assert_eq!(auth.authorize_at(&token, now + 1), Ok(id.clone()));
+    assert!(auth.is_pairing_active_at(&id, now + LIFETIME - 1));
+    std::fs::remove_dir(temp).unwrap();
+    let before = read_runtime_settings(Some(path));
+    auth.authorize_at(&token, now + 2).unwrap();
+    assert_eq!(read_runtime_settings(Some(path)), before);
+    auth.authorize_at(&token, now + 120).unwrap();
+    assert!(
+        AuthManager::load_at(path.to_owned(), now + LIFETIME)
+            .is_pairing_active_at(&id, now + LIFETIME)
+    );
+}
+
+#[test]
+fn legacy_write_failure_keeps_every_phone_and_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    update_runtime_settings(Some(path), |map| {
+        map.insert(
+            "lan_static_pin_hash".into(),
+            crate::sha256_hex(b"357901").into(),
+        );
+        map.insert(
+            "lan_paired_tokens".into(),
+            serde_json::json!({
+                (crate::sha256_hex(b"a")):"first",(crate::sha256_hex(b"b")):"second"
+            }),
+        );
+    })
+    .unwrap();
+    let temp = block_writes(path);
+    let auth = AuthManager::load_at(path.to_owned(), 100);
+    let bearer = base64::engine::general_purpose::STANDARD.encode(b"a");
+    assert_eq!(auth.authorize_at(&bearer, 101).unwrap(), "first");
+    std::fs::remove_dir(temp).unwrap();
+    let (_, third) = auth.pair("new", "357901", 102).unwrap();
+    let restored = AuthManager::load_at(path.to_owned(), 103);
+    for id in ["first", "second", &third] {
+        assert!(restored.is_pairing_active_at(id, 103));
+    }
+    assert_eq!(restored.pin_status(103).0, Some(100 + LIFETIME));
+}
+
+#[test]
+fn clock_correction_preserves_loaded_and_paired_phones() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let (_, token, _) = paired_phone(path, 100);
+    let ahead = 101 + LIFETIME;
+    let auth = AuthManager::load_at(path.to_owned(), ahead);
+    auth.authorize_at(&token, 101).unwrap();
+    let code = auth.issue_code(ahead).unwrap();
+    auth.pair("new", &code.code, ahead).unwrap();
+    AuthManager::load_at(path.to_owned(), 102)
+        .authorize_at(&token, 102)
+        .unwrap();
+}
+
+#[test]
+fn pin_pause_does_not_grow_on_clock_rollback() {
+    let auth = AuthManager::new();
+    auth.set_static_pin_at(Some("357901"), 10_000).unwrap();
+    for i in 0..20 {
+        assert!(auth.pair(&format!("a-{i}"), "bad", 10_000).is_err());
+    }
+    assert_eq!(auth.pin_status(12_000).1, Some(13_600));
+    assert_eq!(
+        auth.pair("phone", "357901", 100),
+        Err(AuthError::Locked(1600))
+    );
+    assert_eq!(auth.pin_status(50).1, Some(1650));
+    auth.pair("phone", "357901", 1650).unwrap();
+}
+
+#[test]
+fn renewal_releases_state_during_concurrent_pair_and_revoke() {
+    for revoke in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let (auth, token, id) = paired_phone(path, 100);
+        let now = 100 + DAY;
+        let code = auth.issue_code(now).unwrap();
+        let file = laser_runtime::settings_store::settings_path(path);
+        let disk = laser_runtime::settings_store::lock(&file);
+        let other = auth.clone();
+        let renew = std::thread::spawn(move || other.authorize_at(&token, now));
+        let start = std::time::Instant::now();
+        let unlocked = loop {
+            if auth
+                .state
+                .try_lock()
+                .is_ok_and(|s| s.tokens.values().any(|p| p.recent == now))
+            {
+                break true;
+            }
+            if start.elapsed().as_secs() >= 2 {
+                break false;
+            }
+            std::thread::yield_now();
+        };
+        let writer = std::thread::spawn(move || {
+            if revoke {
+                auth.revoke_all_tokens().unwrap();
+                None
+            } else {
+                Some(auth.pair("other", &code.code, now).unwrap().1)
+            }
+        });
+        drop(disk);
+        assert_eq!(renew.join().unwrap(), Ok(id.clone()));
+        let new_id = writer.join().unwrap();
+        assert!(unlocked, "续期落盘期间无法读取鉴权状态");
+        let restored = AuthManager::load_at(path.to_owned(), now);
+        assert_eq!(restored.is_pairing_active_at(&id, 100 + LIFETIME), !revoke);
+        if let Some(new_id) = new_id {
+            assert!(restored.is_pairing_active_at(&new_id, now));
+        }
+    }
 }
