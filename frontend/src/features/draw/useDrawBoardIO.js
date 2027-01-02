@@ -1,5 +1,5 @@
 import { fitDrawContent } from "./fitDrawContent.js";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { convertToExcalidrawElements, exportToBlob, getCommonBounds, newElementWith, restoreElements } from "@excalidraw/excalidraw";
 import { apiFetch } from "../../api/client.js";
 import { showAlert } from "../../ui/appDialog.js";
@@ -120,7 +120,13 @@ export function useDrawBoardIO({
       setSceneRev(computeSceneRevision(parsed.elements));
       setHasSceneImages(hasSceneImageElements(parsed.elements));
       onImportLayers?.(parsed.layers || null, parsed.elements);
-      setStatus(`已导入场景：${file.name}`);
+      if (parsed.rejectedFilesCount > 0) {
+        const notice = `已忽略场景中 ${parsed.rejectedFilesCount} 个非 data: 链接的外部图片，其余内容已正常导入`;
+        setStatus(`已导入场景：${file.name}（${notice}）`);
+        void showAlert(`${notice}。仅允许内嵌的本地图片数据（data:）。`, { title: "已跳过外部图片链接", tone: "warning" });
+      } else {
+        setStatus(`已导入场景：${file.name}`);
+      }
     } catch (error) {
       const msg = error?.message || String(error);
       setStatus(`导入场景失败：${msg}`);
@@ -266,33 +272,82 @@ export function useDrawBoardIO({
     return () => window.removeEventListener(DRAW_VECTOR_EVENT, consume);
   }, [excalidrawAPI, placeImportedVector]);
 
-  const handleImportSvgFile = async (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file || !excalidrawAPI) return;
-    try {
-      const isDxf = /\.dxf$/i.test(file.name);
-      const kind = isDxf ? "DXF" : "SVG";
-      if (file.size > SVG_IMPORT_LIMITS.maxBytes) {
-        throw new Error(`${kind} 文件太大（上限 ${Math.round(SVG_IMPORT_LIMITS.maxBytes / 1024 / 1024)} MB），请先简化`);
-      }
-      const text = await file.text();
-      const parsed = isDxf ? extractDxfVectors(text) : extractSvgVectors(text);
-      placeImportedVector({
-        name: file.name,
-        kind,
-        data: parsed.data,
-        sizeMm: parsed.sizeMm,
-        ignored: parsed.ignored,
-        report: parsed.report || null,
-        svg: parsed.svg,
-        units: parsed.units || null,
+  const vectorImportQueueRef = useRef(Promise.resolve());
+
+  const importVectorFiles = useCallback(
+    (rawFiles) => {
+      const list = Array.from(rawFiles || []).filter(Boolean);
+      if (list.length === 0) return Promise.resolve();
+      const task = vectorImportQueueRef.current.then(async () => {
+        const api = excalidrawApiRef.current || excalidrawAPI;
+        if (!api) return;
+        const addedElements = [];
+        const importedNames = [];
+        const lostNotices = [];
+        const errors = [];
+        let singleStatus = "";
+
+        for (const file of list) {
+          try {
+            const isDxf = /\.dxf$/i.test(file.name);
+            const kind = isDxf ? "DXF" : "SVG";
+            if (file.size > SVG_IMPORT_LIMITS.maxBytes) {
+              throw new Error(`${kind} 文件太大（上限 ${Math.round(SVG_IMPORT_LIMITS.maxBytes / 1024 / 1024)} MB），请先简化`);
+            }
+            const text = await file.text();
+            const parsed = isDxf ? extractDxfVectors(text) : extractSvgVectors(text);
+            const element = buildImportedVectorElement({
+              name: file.name,
+              data: parsed.data,
+              sizeMm: parsed.sizeMm,
+              svg: parsed.svg,
+              api,
+            });
+            if (!element) continue;
+            // 读文件期间用户可能改过画布，以此刻的画布为准
+            const workingElements = [...api.getSceneElements(), element];
+            addedElements.push(element);
+            importedNames.push(file.name);
+            sceneDirtyRef.current = true;
+            api.updateScene({ elements: workingElements });
+            setSceneRev(computeSceneRevision(workingElements.filter((el) => !el.isDeleted)));
+            setHasSceneImages(hasSceneImageElements(workingElements));
+            const notice = kind === "DXF"
+              ? { status: `已导入 ${file.name}${parsed.units?.assumed ? "，文件没写单位，按毫米算" : ""}`, lost: ignoredDxfSummary(parsed.ignored) }
+              : svgImportNotice({ name: file.name, ignored: parsed.ignored, report: parsed.report || null });
+            singleStatus = notice.status;
+            if (notice.lost) {
+              lostNotices.push(list.length > 1 ? `${file.name}：${notice.lost}` : notice.lost);
+            }
+          } catch (error) {
+            const msg = error?.message || String(error);
+            errors.push(list.length > 1 ? `${file.name}：${msg}` : msg);
+          }
+        }
+
+        if (addedElements.length > 0) {
+          setTimeout(() => fitDrawContent(api, addedElements), 40);
+          setStatus(list.length === 1 ? singleStatus : `已导入 ${importedNames.join("、")}`);
+        } else if (errors.length > 0) {
+          setStatus(`导入矢量图失败：${errors[0]}`);
+        }
+        if (lostNotices.length > 0) {
+          void showAlert(`${lostNotices.join("；")}。这些不会刻出来。`, { title: "有内容没导入", tone: "warning" });
+        }
+        if (errors.length > 0) {
+          void showAlert(errors.join("\n"), { title: "无法导入矢量图", tone: "warning" });
+        }
       });
-    } catch (error) {
-      const msg = error?.message || String(error);
-      setStatus(`导入矢量图失败：${msg}`);
-      void showAlert(msg, { title: "无法导入矢量图", tone: "warning" });
-    }
+      vectorImportQueueRef.current = task.catch(() => {});
+      return task;
+    },
+    [excalidrawAPI, excalidrawApiRef, buildImportedVectorElement, sceneDirtyRef, setHasSceneImages, setSceneRev, setStatus],
+  );
+
+  const handleImportSvgFile = async (event) => {
+    const files = Array.from(event.target.files || []);
+    event.target.value = "";
+    await importVectorFiles(files);
   };
 
   const exportScene = async ({
@@ -427,6 +482,7 @@ export function useDrawBoardIO({
   return {
     handleImportSceneFile,
     handleImportSvgFile,
+    importVectorFiles,
     buildImportedVectorElement,
     clearReferenceElements,
     exportScene,

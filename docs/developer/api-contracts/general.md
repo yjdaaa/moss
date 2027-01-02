@@ -108,7 +108,7 @@ Rust 实现复刻这些规则（`parse_bool` / `parse_float` / `parse_int`），
 |---|---|---|---|
 | `/api/health` | 无 | `{"status":"ok"}` | 无 |
 | `/api/system/info` | 无 | 见下方「`/api/system/info`」详述 | 无；非回环也免鉴权 |
-| `/api/system/lan-info` | 无 | `{lan_access_saved, lan_access_active, web_host, port, addresses:[本机局域网 IPv4], restart_required, static_pin_set, paired_devices_count}`；`restart_required` 为保存值与当前监听不一致 | 非回环 403 `仅允许在电脑本机查看` |
+| `/api/system/lan-info` | 无 | `{lan_access_saved, lan_access_active, web_host, port, addresses:[本机局域网 IPv4], restart_required, static_pin_set, static_pin_expires_at, static_pin_paused_until, paired_devices_count}，到期和暂停截止为 Unix 秒或 null，已过期时 static_pin_set 为 false`；`restart_required` 为保存值与当前监听不一致 | 非回环 403 `仅允许在电脑本机查看` |
 | `/api/ui/runtime-config` | 无 | `{connection:{default_mode, preferred_modes:[默认, 另一], serial:{default_port:"", baudrate:115200}, network:{default_host:"", transport:"telnet", http_port:80, telnet_port:23, timeout:5.0}}, upload:{gcode_suffixes:[".gcode",".nc"]}}` | 无 |
 | `/api/ui/serial-ports` | 无 | `{ports:[…], default_port, baudrate}`；只列系统真实识别到的串口 | 无 |
 | `/api/ui/discover-controllers`（**POST**，body `{}`；用 POST 防止跨站页面用无 Origin 的 GET 触发扫描） | 无 | 见下方「`/api/ui/discover-controllers`（**POST**，body `{}`；用 POST 防止跨站页面用无 Origin 的 GET 触发扫描）」详述 |
@@ -158,16 +158,16 @@ Rust 实现复刻这些规则（`parse_bool` / `parse_float` / `parse_int`），
 1. 后缀属于 `.png .jpg .jpeg .bmp .gif .webp .gcode .nc .json`。
 2. 解析后位于运行目录的 `previews/`、`uploads/`、`generated_assets/` 之一（`ApiService::with_preview_roots`）。
 
-- 成功：文件原始字节，`Content-Type` 按扩展名。
+- 成功：文件原始字节，`Content-Type` 按扩展名（覆盖 `.png` / `.jpg` / `.jpeg` / `.webp` / `.gif` / `.bmp` / `.json` / `.gcode` / `.nc`），固定附带 `X-Content-Type-Options: nosniff`。
 - 请求 `.gcode` / `.nc` 且该文件由 `defer_gcode=true` 触发的后台异步物化尚未落盘时，后端自动阻塞等待物化落盘并冻结 SHA-256 后返回真实物理文件（若任务已取消/被覆盖返回 **409**，后台落盘失败返回 **500**，等待超时返回 **504**）。
 - 位于 `generated_assets/` 目录内且以内容唯一前缀（`img-` / `draw-` / `text-` / `gc-` / `cal-` / `reg-`）命名的非下载响应带 `Cache-Control: private, max-age=3600, immutable`；`download=1` 或其余目录（`uploads/`、`previews/`）保持 `Cache-Control: no-store`。
 - 其余校验/缺失失败一律 **404** JSON：`缺少 path` / `不支持预览该文件类型` / `文件不存在或不在允许的预览目录内` / `文件不存在`。
 
 ### 2.2 静态服务
 
-- `/`、`/draw`、`/draw/*`、`/material-lab`、`/twin`、`/voice`、`/camera`、`/ai`、`/ai/*`、`/device`、`/device/*`、`/settings`、`/settings/*`（`files::is_spa_route`，同步经 `safe_asset_path` 拒绝 `..`、`%2e%2e`、`\` 与控制字符）仅在 `GET` 时免鉴权并返回嵌入的 `frontend/dist/index.html`；
+- `/`、`/draw`、`/draw/*`、`/material-lab`、`/twin`、`/voice`、`/camera`、`/ai`、`/ai/*`、`/device`、`/device/*`、`/settings`、`/settings/*`（`files::is_spa_route`，同步经 `safe_asset_path` 拒绝 `..`、`%2e%2e`、`\` 与控制字符）仅在 `GET` 时免鉴权并返回嵌入的 `frontend/dist/index.html`，统一附带 `Content-Security-Policy`（`http.rs::UI_CONTENT_SECURITY_POLICY`：`default-src 'self'`、`script-src 'self' 'wasm-unsafe-eval'`、禁 `'unsafe-inline'`/`'unsafe-eval'`、`object-src 'none'`、`base-uri 'none'`、`frame-ancestors 'none'`）与 `X-Content-Type-Options: nosniff`；
 - 非 `GET` 请求、路径穿越或任何 `/api/*`、`/v1/*`、`/preview` 接口路径绝不因 SPA 放行而免鉴权。
-- `/assets/*`、`/vendor/*` 返回同目录静态资源（`rust-embed`，路径经 `safe_asset_path` 过滤）。
+- `/assets/*`、`/vendor/*`（及回环直访的 `/fonts/*`、`/theme-boot.js`、`/favicon.ico`）返回同目录静态资源（`rust-embed`，路径经 `safe_asset_path` 过滤），按扩展名返回准确 `Content-Type`（含 `.webp`/`.woff2`/`.ico`/`.wasm`）并固定附带 `X-Content-Type-Options: nosniff`。
 - `/material-lab` 是前端路由，首屏数据来自 §2.3。
 
 ## 4. 需要在实现时保持的怪异行为

@@ -15,6 +15,8 @@ use tungstenite::client::IntoClientRequest;
 
 use super::*;
 
+mod limits;
+
 const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef";
 const DEVICE: &str = "aa:bb:cc:dd:ee:ff";
 const CLIENT: &str = "uuid-device-1";
@@ -28,6 +30,8 @@ struct FakeRegistry {
     /// 按真实数据库语义登记：同 Device-Id、不同 Client-Id 的来访不改绑定，返回已绑定记录的状态
     /// （`laser_runtime::RuntimeDb::voice_device_seen`）。
     keep_binding: std::sync::atomic::AtomicBool,
+    auto_allow: std::sync::atomic::AtomicBool,
+    registration_error: Mutex<Option<String>>,
     /// 上位机为设备记忆的硬件偏好（n70 测试全屏画风包标记）
     hardware_prefs: Mutex<Option<HardwarePrefs>>,
     /// 整包下载完资源包的设备（2026-11-09）
@@ -91,10 +95,18 @@ impl DeviceRegistry for FakeRegistry {
             .push(device.to_owned());
     }
     fn seen(&self, visit: &DeviceVisit) -> Result<DeviceStatus, String> {
+        if let Some(error) = self.registration_error.lock().unwrap().clone() {
+            return Err(error);
+        }
         let mut devices = self.devices.lock().unwrap();
-        let entry = devices
-            .entry(visit.device_id.clone())
-            .or_insert_with(|| (visit.client_id.clone(), DeviceStatus::Pending));
+        let entry = devices.entry(visit.device_id.clone()).or_insert_with(|| {
+            let status = if self.auto_allow.load(std::sync::atomic::Ordering::Acquire) {
+                DeviceStatus::Allowed
+            } else {
+                DeviceStatus::Pending
+            };
+            (visit.client_id.clone(), status)
+        });
         if entry.0 != visit.client_id
             && self.keep_binding.load(std::sync::atomic::Ordering::Acquire)
         {
@@ -189,6 +201,68 @@ fn ota(server: &VoiceServer, device: Option<&str>) -> (u16, Value) {
         status,
         serde_json::from_str(&text).unwrap_or(Value::String(text)),
     )
+}
+
+#[test]
+fn browser_origin_rejected_before_auto_allow() {
+    let (server, registry) = start();
+    registry
+        .auto_allow
+        .store(true, std::sync::atomic::Ordering::Release);
+    let url = format!(
+        "ws://127.0.0.1:{}/xiaozhi/v1/?device-id={DEVICE}&client-id={CLIENT}",
+        server.ws_port()
+    );
+    let mut request = url.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("origin", "null".parse().unwrap());
+    let Err(tungstenite::Error::Http(response)) = tungstenite::connect(request) else {
+        panic!("带 Origin 的握手应拒绝");
+    };
+    assert_eq!(response.status().as_u16(), 403);
+    assert_eq!(
+        serde_json::from_slice::<Value>(response.body().as_ref().unwrap()).unwrap()["error"],
+        "origin_not_allowed"
+    );
+    assert_eq!(registry.status(DEVICE), None);
+    let http = reqwest::blocking::Client::new();
+    for suffix in ["", "/"] {
+        let url = format!(
+            "http://127.0.0.1:{}/xiaozhi/ota{suffix}",
+            server.http_port()
+        );
+        let reply = http
+            .post(&url)
+            .header("origin", "https://example.org")
+            .header("device-id", DEVICE)
+            .header("client-id", CLIENT)
+            .send()
+            .unwrap();
+        assert_eq!(reply.status().as_u16(), 403);
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply.text().unwrap()).unwrap()["error"],
+            "origin_not_allowed"
+        );
+        assert_eq!(
+            http.get(&url)
+                .header("origin", "null")
+                .send()
+                .unwrap()
+                .text()
+                .unwrap(),
+            "MOSS 内置语音服务：OTA 接口运行中"
+        );
+        assert_eq!(registry.status(DEVICE), None);
+    }
+    let (status, body) = ota(&server, Some(DEVICE));
+    assert_eq!(status, 200);
+    assert_eq!(registry.status(DEVICE), Some(DeviceStatus::Allowed));
+    let mut device = connect(
+        &server,
+        &device_headers(Some(body["websocket"]["token"].as_str().unwrap()), 1),
+    );
+    assert_eq!(hello(&mut device, 1)["type"], "hello");
 }
 
 type Device = tungstenite::WebSocket<TcpStream>;
@@ -1376,4 +1450,35 @@ fn has_active_turn_waits_for_user_speaking_but_ignores_ambient_listening_noise()
     server.shared.state.set_state("turn_s1", "idle");
     assert!(!server.has_active_turn());
     server.stop();
+}
+
+#[test]
+fn conflict_limit_events_explain_recovery_for_ota_and_ws() {
+    let (server, registry) = start();
+    *registry.registration_error.lock().unwrap() = Some("voice_device_conflict_limit".into());
+    let (status, body) = ota(&server, Some(DEVICE));
+    assert_eq!(status, 409);
+    assert_eq!(body, "voice_device_conflict_limit");
+    let _socket = connect(&server, &device_headers(None, 1));
+    let start = Instant::now();
+    loop {
+        let events = server.status().events;
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.text.contains("本机设备记录读写出错"))
+        );
+        if events
+            .iter()
+            .filter(|e| {
+                e.text.contains("身份冲突") && e.hint.as_deref().is_some_and(|h| h.contains("移除"))
+            })
+            .count()
+            >= 2
+        {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{events:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

@@ -221,7 +221,9 @@ export const voiceApi = {
   colabExportNotebook: () => invokeVoice("voice_colab_export_notebook"),
   builtinStart: () => invokeVoice("voice_builtin_start"),
   builtinStop: () => invokeVoice("voice_builtin_stop"),
-  deviceSetStatus: (deviceId, status) => invokeVoice("voice_device_set_status", { deviceId, status }),
+  deviceSetStatus: (deviceId, status, expectedClientId) => invokeVoice("voice_device_set_status", {
+    deviceId, status, ...(status === "allowed" ? { expectedClientId: expectedClientId ?? "" } : {}),
+  }),
   deviceRename: (deviceId, name) => invokeVoice("voice_device_rename", { deviceId, name }),
   deviceRemove: (deviceId) => invokeVoice("voice_device_remove", { deviceId }),
   /** 直接向一台在线设备发即时请求（`refresh_info` / `reboot` / `set_volume` / `set_brightness` / `set_theme` / `push_preview` / `capture_photo` / `camera_frame` / `clear_camera_frame`）。 */

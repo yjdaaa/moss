@@ -1,6 +1,6 @@
 # 数据库表结构与旧 JSON 字段映射
 
-状态：设计于 2026-09-14；2026-09-22 按 `crates/laser-runtime/src/db.rs` 现状核对并补充 schema v3 的 Jev 密钥表；2026-10-06 补充 schema v4（`approvals`、审计写入）；2026-11-15 按 schema v19 现状补齐声纹、固件推送基础列与语音对话记录表；2026-11-18 升级至 schema v20（`voice_devices.status_revision`）；2026-11-21 `db.rs` 按域拆成 `db/` 目录（`mod.rs` 连接与共享类型，`migrate`、`materials`、`approvals`、`voice`、`secrets`、`maintenance` 各一文件），对外接口与 schema 不变；2026-11-27 升级至 schema v21（`voice_chat_logs.simulated`，VA2 模拟联调标记）与 schema v22（`voice_chat_logs.bench_window`，VC1 整体测试时间窗标记）；2026-11-29 升级至 schema v23（`voice_chat_logs.voice_to_voice_ms`，n159 单轮说完到出声耗时）与 schema v24（`voice_chat_logs.audio_expected`，n173 本轮是否本应向设备出声）；2026-12-04 n213 语音对话记录取消 500 条上限，改为默认永久保存、按用户选的保留时长按天到期删除（不改表结构，仍为 v24）；2026-12-16（PR-04）升级至 schema v25，新增统一模型供应商账本表 `ai_registry_meta`、`ai_providers`、`ai_slots`、`ai_import_receipts`（与 `app_secrets` 下 `ai.provider.<id>.{api_key,binding_scope}` 同库单事务原子提交）；2026-12-20 升级至 schema v26，删除历史遗留且生产零读写的 `text_tasks` 与 `jobs` 表。v27 增加厂商与区域，2026-12-21 升至 v28（§3.22），2026-12-25 升至 v29（§3.2）。
+状态：表结构以代码常量 `laser_runtime::SCHEMA_VERSION` 为准，版本沿革见 §3.1。
 代码：`crates/laser-runtime/src/db/`（按域分文件）与 `crates/laser-runtime/src/{store,root,provider_registry}.rs`（`migration.rs` 已于 r82 清退）
 历史依据：旧 `.runtime/` 数据统计（652 条 workflow、379 个文字任务、65 个 job、22 个校准）来自迁移前的一次性采样
 
@@ -32,7 +32,7 @@
 
 | 列 | 类型 | 说明 |
 |---|---|---|
-| version | INTEGER PK | 当前版本见代码常量 `laser_runtime::SCHEMA_VERSION`。v1 建全部表并播种内置材料；v2 为 `jobs` 增加 `updated_at` 并创建 6 个基础索引；v3 新增 `app_secrets` 保存桌面端 Jev API Key；v4 新增 `approvals` 表（§3.12）与索引 `approvals(status,expires_at)`、`audit_log(at)`；v5 为 `approvals` 增加 `request` 列；v6 新增内置语音服务的设备登记表 `voice_devices`（§3.13）；v7 新增按设备保存摘要的 `voice_memory` 表（§3.14，NV10-1）；v8 新增独立的 `voice_agent_runs` 表（§3.15，NV13）；v9 新增 NV16 `voice_speakers`、`voice_person_memory`（§3.19）与 NV17 `voice_firmware_delivery`（§3.18）；v10 新增 NV19 `context_memories` 与 `context_extraction_runs`（§3.16）；v11 新增 FTS5 全文索引 `context_memories_fts` 与三个同步触发器（§3.16）；v12 新增 NV19-05 知识库 `context_knowledge_roots` / `_dirs` / `_files` 与 `context_knowledge_fts`（§3.17）；v13 新增 NV17 固件清单 `voice_firmware_artifacts`（§3.18），并为 `voice_firmware_delivery` 增加 `firmware_version`、`token`（部分唯一索引）与 `expires_at`；v14 为 `voice_devices` 增加设备快照六列 `info_json` / `info_at` / `hello_json` / `hello_at` / `status_json` / `status_at`（§3.13）；v15 为 `voice_devices` 增加实际拾音模式快照 `listen_json` / `listen_at`（§3.13）；v16 为 `context_knowledge_roots` 增加按目录独立启停列 `enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1))`（§3.17，n50）；v17 为 `context_memories` 增加 `supersedes` / `seen_count` / `last_seen_at`（§3.16），新增段落级索引 `context_knowledge_chunks` 与无正文 FTS5 `context_knowledge_chunks_fts`（§3.17，n57）；v18 删除 7 张日常无读写废弃表（`ai_state`、`gui_calibration`、`auth_pairings` 及 4 张未用 `*_history`），并新增 `workflows(updated_at DESC, workflow_id ASC)`、`approvals(created_at DESC, approval_id DESC)`、`approvals(status, created_at DESC, approval_id DESC)`、`material_aliases(material_name)` 索引；v19 新增有界语音对话记录表 `voice_chat_logs`（§3.20）与索引 `voice_chat_logs_at(at_ms DESC, id DESC)`（n81；2026-12-04 n213 起不再按条数定额，只按用户选的保留时长到期删除，见 §3.20）；v20 为 `voice_devices` 增加状态递增修订列 `status_revision INTEGER NOT NULL DEFAULT 0`（§3.13，防止 USB 自动放行与并发撤销互相覆盖）；v21 为 `voice_chat_logs` 增加模拟联调标记列 `simulated INTEGER NOT NULL DEFAULT 0 CHECK(simulated IN (0, 1))`（§3.20，n136 / VA2）；v22 为 `voice_chat_logs` 增加整体测试时间窗标记列 `bench_window INTEGER NOT NULL DEFAULT 0 CHECK(bench_window IN (0, 1))`（§3.20，n138 / VC1）；v23 为 `voice_chat_logs` 增加可空耗时列 `voice_to_voice_ms INTEGER`（§3.20，n159）；v24 为 `voice_chat_logs` 增加可空本应出声列 `audio_expected INTEGER CHECK(audio_expected IS NULL OR audio_expected IN (0, 1))`（§3.20，n173）；v25 新增统一模型供应商账本四张表 `ai_registry_meta`、`ai_providers`、`ai_slots`、`ai_import_receipts`（§3.22，PR-04）；v26 删除历史遗留且生产零读写的 `text_tasks`（§3.3）与 `jobs`（§3.4）表（若用 v25 旧程序打开 v26 库会重建空表，升回 v26 后空表会残留且无害，生产代码不读写）。v27 增加厂商与区域列，v28 迁移未绑定槽位并删除导入回执表（§3.22），v29 增加草稿标记和部分索引；v33 新增 unresolved_stops（§3.23，31 与 32 留给并行迁移） |
+| version | INTEGER PK | 当前版本见代码常量 `laser_runtime::SCHEMA_VERSION`。v1 建全部表并播种内置材料；v2 为 `jobs` 增加 `updated_at` 并创建 6 个基础索引；v3 新增 `app_secrets` 保存桌面端 Jev API Key；v4 新增 `approvals` 表（§3.12）与索引 `approvals(status,expires_at)`、`audit_log(at)`；v5 为 `approvals` 增加 `request` 列；v6 新增内置语音服务的设备登记表 `voice_devices`（§3.13）；v7 新增按设备保存摘要的 `voice_memory` 表（§3.14，NV10-1）；v8 新增独立的 `voice_agent_runs` 表（§3.15，NV13）；v9 新增 NV16 `voice_speakers`、`voice_person_memory`（§3.19）与 NV17 `voice_firmware_delivery`（§3.18）；v10 新增 NV19 `context_memories` 与 `context_extraction_runs`（§3.16）；v11 新增 FTS5 全文索引 `context_memories_fts` 与三个同步触发器（§3.16）；v12 新增 NV19-05 知识库 `context_knowledge_roots` / `_dirs` / `_files` 与 `context_knowledge_fts`（§3.17）；v13 新增 NV17 固件清单 `voice_firmware_artifacts`（§3.18），并为 `voice_firmware_delivery` 增加 `firmware_version`、`token`（部分唯一索引）与 `expires_at`；v14 为 `voice_devices` 增加设备快照六列 `info_json` / `info_at` / `hello_json` / `hello_at` / `status_json` / `status_at`（§3.13）；v15 为 `voice_devices` 增加实际拾音模式快照 `listen_json` / `listen_at`（§3.13）；v16 为 `context_knowledge_roots` 增加按目录独立启停列 `enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1))`（§3.17，n50）；v17 为 `context_memories` 增加 `supersedes` / `seen_count` / `last_seen_at`（§3.16），新增段落级索引 `context_knowledge_chunks` 与无正文 FTS5 `context_knowledge_chunks_fts`（§3.17，n57）；v18 删除 7 张日常无读写废弃表（`ai_state`、`gui_calibration`、`auth_pairings` 及 4 张未用 `*_history`），并新增 `workflows(updated_at DESC, workflow_id ASC)`、`approvals(created_at DESC, approval_id DESC)`、`approvals(status, created_at DESC, approval_id DESC)`、`material_aliases(material_name)` 索引；v19 新增有界语音对话记录表 `voice_chat_logs`（§3.20）与索引 `voice_chat_logs_at(at_ms DESC, id DESC)`（n81；2026-12-04 n213 起不再按条数定额，只按用户选的保留时长到期删除，见 §3.20）；v20 为 `voice_devices` 增加状态递增修订列 `status_revision INTEGER NOT NULL DEFAULT 0`（§3.13，防止 USB 自动放行与并发撤销互相覆盖）；v21 为 `voice_chat_logs` 增加模拟联调标记列 `simulated INTEGER NOT NULL DEFAULT 0 CHECK(simulated IN (0, 1))`（§3.20，n136 / VA2）；v22 为 `voice_chat_logs` 增加整体测试时间窗标记列 `bench_window INTEGER NOT NULL DEFAULT 0 CHECK(bench_window IN (0, 1))`（§3.20，n138 / VC1）；v23 为 `voice_chat_logs` 增加可空耗时列 `voice_to_voice_ms INTEGER`（§3.20，n159）；v24 为 `voice_chat_logs` 增加可空本应出声列 `audio_expected INTEGER CHECK(audio_expected IS NULL OR audio_expected IN (0, 1))`（§3.20，n173）；v25 新增统一模型供应商账本四张表 `ai_registry_meta`、`ai_providers`、`ai_slots`、`ai_import_receipts`（§3.22，PR-04）；v26 删除历史遗留且生产零读写的 `text_tasks`（§3.3）与 `jobs`（§3.4）表（若用 v25 旧程序打开 v26 库会重建空表，升回 v26 后空表会残留且无害，生产代码不读写）。v27 增加厂商与区域列，v28 迁移未绑定槽位并删除导入回执表（§3.22），v29 增加草稿标记和部分索引；v30 为 `voice_agent_runs` 增加 `permission_mode`；v31 为 `voice_devices` 增加 `identity_conflict`（§3.13）；v32 新增 `voice_device_manual_allow`（§3.13）；v33 新增 `unresolved_stops`（§3.23） |
 | applied_at | REAL | |
 
 Schema 迁移由 `laser-runtime` 自管，不引入 `refinery`。启动时读取已应用的最高版本，按版本号顺序执行内置迁移；每个版本在事务中完成，只有全部语句成功后才写入 `schema_version`。迁移失败必须回滚并阻止业务读写，不得把半完成的 schema 当作可用。迁移器需支持内存库测试、重复执行幂等和中断后重试。
@@ -206,7 +206,7 @@ Python 版把内置 `DEFAULT_MATERIAL_PARAMS`（椴木 3mm、亚克力 3mm、皮
 
 ### 3.10 已移除的 `auth_pairings` 表（局域网配对实际存 `settings.json`）
 
-原规格预建表无任何写入方，已在 schema v18 移除；`laser_api::AuthManager` 实际将自定义 6 位配对码与已配对 Bearer Token 的 SHA-256 哈希保存在运行目录 `settings.json`（`lan_static_pin_hash` / `lan_paired_tokens`），临时配对码仅在内存保留 5 分钟。
+原规格预建表无任何写入方，已在 schema v18 移除；`laser_api::AuthManager` 实际将自定义 6 位配对码与已配对 Bearer Token 的 SHA-256 哈希保存在运行目录 `settings.json`（`lan_static_pin_hash` / `lan_paired_tokens`），固定码到期时间为 `lan_static_pin_expires_at`，令牌哈希对应值为 `{id,last_used_at}`（Unix 秒）。旧固定码与仅存编号的令牌首次加载时原子补齐 90 天有效期起点。写入失败仍保留内存凭据，下次配对连同其余旧手机一起保存。加载和配对不清理过期记录，满 64 台时才按最近使用时间淘汰最久未用的一台。临时配对码仅在内存保留 5 分钟。
 
 ### 3.11 `audit_log`（新增，对应规格 §8 安全操作记录）
 
@@ -247,12 +247,15 @@ Python 版把内置 `DEFAULT_MATERIAL_PARAMS`（椴木 3mm、亚克力 3mm、皮
 
 ### 3.13 `voice_devices`（schema v6，内置语音技术书 NV1）
 
-内置语音服务登记的小智设备。新设备第一次请求 OTA 或连接时登记为待允许，桌面端允许后才签发 token。未认证的待允许记录最多保留 64 条，新登记超限时淘汰最近来访最早的待允许记录（2026-11-20，防止局域网刷量拖慢主库）。桌面端可通过 `RuntimeDb::delete_voice_device` 移除 `allowed` / `pending` 设备记录并同事务过期其未消费语音审批、清理待推送固件记录；`revoked` 记录禁止移除以免绕过撤销（n134）。
+内置语音服务登记的小智设备。新设备第一次请求 OTA 或连接时登记为待允许，桌面端允许后才签发 token。无冲突待允许记录最多 64 条，只淘汰其中最久未出现的一条。冲突记录（含已撤销）独立上限 64 条，满额后发生新争用则删除该编号的普通待允许记录，双方均未登记，原冲突不动。桌面端可通过 `RuntimeDb::delete_voice_device` 移除 `allowed` / `pending` 设备记录并同事务过期其未消费语音审批、清理待推送固件记录；无冲突的 `revoked` 记录禁止移除。
+
+v32 新增 `voice_device_manual_allow(device_id TEXT PRIMARY KEY NOT NULL)`，可重复建表，升级时默认为空。用户移除冲突记录时同事务写入编号，独立于设备列表和待允许淘汰。重新登记前无法授权，重连后自动允许更新以 `NOT EXISTS` 复核，仅桌面手动允许或 USB 绑定成功才清除对应编号。满额删除不写此表，自动允许更新时复核冲突数，满额即暂停。
 
 | 列 | 类型 | 说明 |
 | --- | --- | --- |
 | device_id | TEXT PK | 设备 MAC（固件请求头 `Device-Id`） |
 | client_id | TEXT | 设备 UUID（`Client-Id`）。与已登记值不同的来访不改记录：不替换已绑定的 `Client-Id`，也不把已允许设备降级（2026-11-20 起，防止伪造 MAC 把在线的合法设备踢下线）；OTA 只在已允许且 `Client-Id` 与绑定一致（`bound`）时签发 token 与 MQTT 配置 |
+| identity_conflict | INTEGER NOT NULL DEFAULT 0 | v31 按列存在性迁移，旧记录为 0。待允许时遇到不同的非空 Client-Id 置 1，拒绝普通允许，仅移除或 USB 成功绑定解除。 |
 | status | TEXT | `pending` 待允许 / `allowed` 已允许 / `revoked` 已撤销 |
 | name | TEXT | 用户起的名字（最长 32 字），默认空 |
 | model / firmware_version | TEXT | OTA 上报的型号（`board.type`）与固件版本；空值不覆盖已有记录 |
@@ -427,7 +430,7 @@ v27 为 `ai_providers` 增加可空的 `vendor_id TEXT` 和 `region_id TEXT`。v
 
 ### 3.23 `unresolved_stops`（schema v33）
 
-出光任务在第一个动作字节（含续雕 `$X`）前插入一行。有行表示还没证明停稳，两位清掉才按 `run_id` 删除。31、32 留给并行分支。
+出光任务在第一个动作字节（含续雕 `$X`）前插入一行。有行表示还没证明停稳，两位清掉才按 `run_id` 删除。v31 的 `identity_conflict` 与 v32 的 `voice_device_manual_allow` 已是正式迁移（§3.13）。
 
 | 列 | 类型 | 说明 |
 |---|---|---|
@@ -440,7 +443,7 @@ v27 为 `ai_providers` 增加可空的 `vendor_id TEXT` 和 `region_id TEXT`。v
 | air_pending | INTEGER | 关气泵还未确认 |
 | started_at | INTEGER | 开始时的 Unix 秒 |
 
-首次插入临时用 `synchronous=FULL`，随后恢复 `NORMAL`。急停写出 `0x18` 前不读写这张表。
+首次插入临时把 `synchronous` 调成 `FULL` 并打开 `fullfsync`（macOS 上 `FULL` 只调 fsync，`fullfsync` 才用 F_FULLFSYNC；其他平台该选项无作用）。成功或失败都恢复原先的两个选项。写入已经成功时，恢复选项失败只记日志，不把这次提交当成没记上。本机实测 51 次，中位 3.820833 毫秒，最大 4.847334 毫秒。急停写出 `0x18` 前不读写这张表。
 
 ## 4. 废弃的旧结构
 

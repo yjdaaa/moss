@@ -32,18 +32,25 @@ impl StopRun {
     pub(crate) fn recovered_at(&self) -> Option<u64> {
         self.recovered.then_some(self.row.started_at)
     }
-    fn write(&self, db: &RuntimeDb) {
+    fn write(&self, db: &RuntimeDb) -> bool {
         // 调用方已持有库锁。封存后的读取必须盖过锁外看到的旧气泵位。
         let bits = self.bits.load(SeqCst);
         let open = bits & SEALED == 0;
-        if let Err(e) = db.sync_stop(&self.row, open && bits & STOP != 0, open && bits & AIR != 0) {
-            laser_runtime::app_log::warn("laser", format!("同步停机提醒失败：{e:?}"));
+        match db.sync_stop(&self.row, open && bits & STOP != 0, open && bits & AIR != 0) {
+            Ok(()) => true,
+            Err(e) => {
+                laser_runtime::app_log::warn("laser", format!("同步停机提醒失败：{e:?}"));
+                false
+            }
         }
     }
-    pub(crate) fn sync(&self) {
+    pub(crate) fn sync(&self) -> bool {
         match self.db.lock() {
             Ok(db) => self.write(&db),
-            Err(_) => laser_runtime::app_log::warn("laser", "停机提醒库不可用"),
+            Err(_) => {
+                laser_runtime::app_log::warn("laser", "停机提醒库不可用");
+                false
+            }
         }
     }
     pub(crate) fn clear_air(&self) {
@@ -238,10 +245,11 @@ pub(crate) fn handoff(
         }
         pending.insert(job.entry_key(), job.clone());
     }
-    if let Some(run) = &job.run {
-        run.sync();
+    // 新记录没写上时保留同机旧停机位。内存里这次已经取代旧记录。
+    let wrote = job.run.as_ref().is_none_or(|run| run.sync());
+    if wrote {
+        clear_idle(&old);
     }
-    clear_idle(&old);
 }
 
 impl UncertainJob {

@@ -58,7 +58,9 @@ pub use voice::DeleteVoiceDeviceOutcome;
 /// v28（2026-12-21）：`ai_slots` 精确替换 `{"mode":"legacy_standalone"}` → `{"mode":"unbound"}` 并删除 `ai_import_receipts` 表。
 /// v29（2026-12-25）：`workflows` 新增 `is_draft` 整数列并回填，建立仅覆盖草稿的部分索引 `workflows_draft_updated`。
 /// v30：本机 Agent 任务保存执行时的权限模式，历史记录默认为逐次批准。
-/// v33 停机和关气泵提醒。31、32 留给并行分支的迁移。
+/// v31：待允许语音设备的身份冲突，旧设备默认无冲突。
+/// v32：因身份冲突移除的编号必须重新手动允许。
+/// v33：出光任务的停机和关气泵提醒。有行表示还没证明停稳。
 pub const SCHEMA_VERSION: i64 = 33;
 
 const AUDIT_LOG_MAX_ROWS: i64 = 2000;
@@ -189,6 +191,8 @@ pub struct VoiceDeviceRecord {
     /// 设备状态与绑定修订号（schema 20）：每次登记、允许/撤销或换绑递增，用于拦截 USB 并发撤销覆盖
     #[serde(default)]
     pub status_revision: i64,
+    #[serde(default)]
+    pub identity_conflict: bool,
 }
 
 impl VoiceDeviceRecord {

@@ -265,10 +265,16 @@ async fn handle(shared: Arc<Shared>, stream: TcpStream, peer: SocketAddr, hub: A
         ip: peer.ip().to_string(),
     };
     let registry = shared.registry.clone();
-    let status = tokio::task::spawn_blocking(move || registry.seen(&visit))
-        .await
-        .ok()
-        .and_then(Result::ok);
+    let status = match tokio::task::spawn_blocking(move || registry.seen(&visit)).await {
+        Ok(Err(error)) if error == laser_runtime::RuntimeDb::VOICE_DEVICE_CONFLICT_LIMIT => {
+            let _ = writer.write_all(&codec::connack(5)).await;
+            shared
+                .state
+                .event(crate::ota::registration_error("常连设备登记失败", &error));
+            return;
+        }
+        result => result.ok().and_then(Result::ok),
+    };
     let token_ok = status == Some(DeviceStatus::Allowed)
         && shared
             .signer

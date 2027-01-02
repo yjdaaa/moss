@@ -224,10 +224,6 @@
       "kind": "test",
       "max_lines": 2129
     },
-    "crates/laser-runtime/src/db/voice.rs": {
-      "kind": "prod",
-      "max_lines": 913
-    },
     "crates/laser-runtime/src/process_trace.rs": {
       "kind": "prod",
       "max_lines": 1215

@@ -139,7 +139,7 @@
   - 生成预览或综合测试卡时只要使用了机器专属数据（`param_source.kind == "machine"`、`midtone_gamma_source == "machine"` 或测试卡采用机器 `laser_class`），在 `artifacts` 与 `confirmation_snapshot` 记录 `machine_binding:{target, machine_id, display_name}`；
   - `confirm_send` 与 `/api/material-lab/send` 发送前按本次发送目标解析机器，同一 `machine_id` 放行，不一致返回 409 `preview_machine_mismatch` 拒绝发往其他机器。
   - 入口核对后，绑定还经内部键 `_preview_machine_binding` 带进发送预检：预检在 `$$` / `$CD` 之后、解除预检守卫与通知“开始”之前补读 `$I`（地址未登记或本次是新建连时才读），读完名册已反映真实机器（含同址换机），再按实际目标核对一次，不一致在预检内干净拒绝（不写刀路行、不打 `0x18`、不作废预览）；请求没带连接字段时入口跳过的核对也由这一步兜住。未用到机器专属数据的预览不受影响。
-- 局域网配对 token 哈希与固定码哈希在 `AuthManager` 的 `state` 锁内同步持久化到 `settings.json`（写盘失败中止变更，支持全部撤销；临时配对码只在内存）；配对码只允许回环签发，启用桌面会话时另须校验 `X-Moss-Desktop-Session`（403 `desktop_session_required`）。
+- 局域网配对 token 哈希与固定码哈希在 `AuthManager` 的 `state` 锁内同步持久化到 `settings.json`（配对、改码和撤销写盘失败中止变更，支持全部撤销；临时配对码只在内存）。令牌续期单独在状态锁外只更新已有记录，失败不阻止有效手机请求急停。配对码只允许回环签发，启用桌面会话时另须校验 `X-Moss-Desktop-Session`（403 `desktop_session_required`）。
 - 后端守护线程 `moss-bg-guardian`（及显式 `POST /api/connection/presence`）在设备已连接且本机无任何运行中或待确认停机任务时定期做只读在线与实时状态检测（r100 / r101）：
   - `SerialGrbl::open` 默认 `.dtr_on_open(false)`，工作台连通后保留长连接会话 `persistent_session`（借给本机发送、走边框、点射及安全动作时重新套上当次 `DryRunTransport`，仅在正常完结且 `is_channel_clean_for_reuse()` 为真时归还）；
   - 持有已打开长会话时直接在原句柄上发单字节实时 `?`（机器非空闲或 `deferred_handshake` 待补握手时 450 ms 一轮，空闲时 1500 ms 一轮；忙碌接入的 `deferred_handshake` 连接在观察到 `<Idle>` 时自动补完 `$$`/`$CD`/`$I` 并核验 `$32=1`）；
@@ -165,10 +165,7 @@
   - 写入走 `/api/settings` 的操作者设置门禁（`require_operator_settings_access`，仅允许经来源校验的桌面主窗口修改；局域网只读、语音、MCP 桥与无桌面会话回环一律 403）；请求未显式点名连接目标时优先取已握手目标、绝不枚举系统串口猜测其他机器档案；`machine_profiles_migrate` 仅迁入后端从未有过且未清空过的目标，避免其他可写客户端复活已清空字段或目标。
   - 非回环未鉴权调用 `GET /api/system/info` 时 `machine_profiles` 返回空对象且 `verified_connection_target_key` 返回 `null`，避免泄露串口号或局域网控制器地址。
   - 语音 `workflow(action=frame)` 在 `laser_framing_shape="hull"` 时只使用预览冻结的 `artifacts.frame_hull_mm`（并经 `framing_outline` 校验与 R3 摘要绑定），绝不信任请求自带的 `outline`，且服务端继续锁死 `power=0`。
-- SVG 不可信输入边界（r80 / r81，2026-11-28）：
-  - SVG 仅在浏览器内存中经 `frontend/src/shared/engrave/svgImport.js` 解析、展开与白名单清洗，再转为纯几何折线 `customData.moss_vector` 参与生成预览，绝不向硬件发数据；
-  - `<use>` / `<symbol>` 展开仅接受同文档 `#id`（外部 URL、`data:`、`javascript:` 及相对路径一律丢弃），并受嵌套深度 ≤ 8、展开元素 ≤ 20000、展开数据 ≤ 10 MB（`maxExpandedBytes`）、总路径段数 ≤ 250000（`maxPathSegments`）与循环检测约束，测量前再次校验总几何字节与路径段数（防小文件大放大卡死主线程与屏幕急停按钮），展开后所有节点仍须经过元素 / 属性 / 样式白名单清洗。
-  - **绝不把 `.svg` 加入后端 `IMAGE_UPLOAD_SUFFIXES`**，工作台选择 `.svg` 时在前端截断直接走本地矢量解析并内存交接给创作画板，不调用 `/api/upload`、不把原始 SVG 落盘到 `uploads/` 或由后端回传，避免存储型脚本风险；语音 `latest_upload` 仅认位图文件。
+- SVG 不可信输入边界（r80 / r81）：只在浏览器内存里清洗成几何折线，原始 SVG 不上传、不落盘、不发往硬件，规则见 [`svg-import.md`](svg-import.md)。
 - 经审批执行的动作在消费审批的同一事务里先原子写入 `phase=running`，发送入口 `mark_running` 绑定 `job_id` 失败时拒发并写入失败终态；进程重启后，恢复逻辑把所有仍处于 `running` 或缺失终态阶段的 `executed` 审批标为失败、`error_code=result_unknown`，workflow 同时记为 failed，任何一方都不会自动重发（A-33）。
 - 内置语音（NV4）以 `CallerContext::Voice` 调用工具。运动与出光（R3）**跟随 `MOSS_FUSION_STRICT`**（2026-10-07 用户决定）：
   - 开启时只生成审批（来源 `voice`），关闭时与官方接入点相同，模型带 `confirmed=true` 即执行——此时唯一的确认是系统提示要求模型先复述参数、等用户口头确认，没有桌面批准。

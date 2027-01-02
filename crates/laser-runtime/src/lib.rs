@@ -72,8 +72,7 @@ mod tests {
                 .query_row("SELECT COUNT(*) FROM schema_version", [], |row| row
                     .get::<_, i64>(0))
                 .unwrap(),
-            // 1..=30 各一行，再加 v33。31 与 32 留给并行迁移，不占行。
-            SCHEMA_VERSION - 2
+            SCHEMA_VERSION
         );
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
     }

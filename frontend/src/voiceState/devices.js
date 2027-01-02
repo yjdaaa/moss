@@ -283,13 +283,21 @@ export function hasColorScreenPreviewTarget(status) {
 export function builtinDeviceView(device) {
   const status = device?.status || "pending";
   const base = DEVICE_STATUS[status] || DEVICE_STATUS.pending;
+  let conflictHint = "";
+  if (device?.identity_conflict) {
+    const p4 = /esp32[-_ ]?p4/i.test(device.model || "") || /"chip_model_name"\s*:\s*"esp32[-_ ]?p4/i.test(device.info_json || "");
+    conflictHint = p4
+      ? "同一编号有两台设备在争用，请先把冒用设备移出网络，再移除记录并重连。"
+      : "同一编号有两台设备在争用，请移除后重连，或用 USB 配网绑定。ESP32-P4 请先把冒用设备移出网络，再移除记录并重连。";
+  }
   return {
     ...base,
     status,
     title: (device?.name || "").trim() || device?.device_id || "未知设备",
+    conflictHint,
     canAllow: status !== "allowed",
     canRevoke: status !== "revoked",
-    canRemove: status === "allowed" || status === "pending",
+    canRemove: status === "allowed" || status === "pending" || (status === "revoked" && Boolean(device?.identity_conflict)),
   };
 }
 
@@ -325,9 +333,11 @@ export function removeDeviceConfirmText(device, autoAllow = false) {
     device?.model ? `型号：${device.model}` : "",
     device?.firmware_version ? `固件：${device.firmware_version}` : "",
   ].filter(Boolean);
-  const reconnectNote = autoAllow
-    ? "设备再次连入时原本会重新弹窗确认；但当前已开启「自动允许局域网新设备连接」，再次连入会被直接放行（如需拦截此设备，请改用「撤销」）。"
-    : "设备再次连入时会重新弹窗确认；若已开启「自动允许局域网新设备连接」，则会被直接放行。";
+  const reconnectNote = device?.identity_conflict
+    ? "移除后请让设备重新连接。即使开启自动允许，也要手动允许这台设备。"
+    : autoAllow
+    ? "设备再次连入时原本会重新弹窗确认；但当前已开启「自动允许局域网新设备连接」，普通新设备再次连入会被直接放行（如需拦截此设备，请改用「撤销」）。"
+    : "设备再次连入时会重新弹窗确认；若已开启「自动允许局域网新设备连接」，普通新设备会被直接放行。";
   return [
     ...facts,
     "",

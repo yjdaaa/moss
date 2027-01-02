@@ -558,19 +558,47 @@ pub(crate) fn safe_asset_path(path: &str) -> Option<String> {
     Some(normalized)
 }
 
+/// 将静态页面与嵌入前端资源路径映射到 `FrontendFixture` 相对路径，统一经 `safe_asset_path` 拒绝路径穿越。
+pub(crate) fn resolve_embedded_asset(route: &str) -> Option<String> {
+    if route == "/" || is_spa_route(route) {
+        Some("index.html".to_owned())
+    } else if let Some(path) = route.strip_prefix("/assets/") {
+        safe_asset_path(path).map(|value| format!("assets/{value}"))
+    } else if let Some(path) = route.strip_prefix("/vendor/") {
+        safe_asset_path(path).map(|value| format!("vendor/{value}"))
+    } else if let Some(path) = route.strip_prefix("/fonts/") {
+        safe_asset_path(path).map(|value| format!("fonts/{value}"))
+    } else if route == "/theme-boot.js" {
+        Some("theme-boot.js".to_owned())
+    } else if route == "/favicon.ico" {
+        Some("favicon.ico".to_owned())
+    } else {
+        None
+    }
+}
+
 pub(crate) fn embedded_content_type(path: &str) -> &'static str {
     match std::path::Path::new(path)
         .extension()
         .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .as_deref()
         .unwrap_or("")
     {
         "html" => "text/html; charset=utf-8",
         "css" => "text/css; charset=utf-8",
-        "js" => "text/javascript; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
         "json" => "application/json",
-        "woff" | "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
         "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
         "svg" => "image/svg+xml",
+        "wasm" => "application/wasm",
         _ => "application/octet-stream",
     }
 }
@@ -585,6 +613,9 @@ pub(crate) fn content_type(path: &std::path::Path) -> &'static str {
     {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
         "json" => "application/json",
         "gcode" | "nc" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",

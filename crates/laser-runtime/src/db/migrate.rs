@@ -520,16 +520,16 @@ impl RuntimeDb {
                  INSERT INTO schema_version(version,applied_at) VALUES(19,unixepoch());"
             )?;
         }
+        let has_column = |table: &str, column: &str| -> rusqlite::Result<bool> {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                [table, column],
+                |row| row.get(0),
+            )
+        };
         if current.unwrap_or(0) < 20 {
             // 2026-11-18：voice_devices 增加状态修订号 status_revision，绑定 USB 配网起始登记修订并阻止并发撤销覆盖。
-            let existing = {
-                let mut statement =
-                    tx.prepare("SELECT name FROM pragma_table_info('voice_devices')")?;
-                statement
-                    .query_map([], |r| r.get::<_, String>(0))?
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            if !existing.iter().any(|name| name == "status_revision") {
+            if !has_column("voice_devices", "status_revision")? {
                 tx.execute_batch(
                     "ALTER TABLE voice_devices ADD COLUMN status_revision INTEGER NOT NULL DEFAULT 0;",
                 )?;
@@ -538,13 +538,6 @@ impl RuntimeDb {
                 "INSERT INTO schema_version(version,applied_at) VALUES(20,unixepoch());",
             )?;
         }
-        let has_column = |table: &str, column: &str| -> rusqlite::Result<bool> {
-            tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
-                [table, column],
-                |row| row.get(0),
-            )
-        };
         if current.unwrap_or(0) < 21 {
             // 2026-11-27（VA）：voice_chat_logs 增加模拟轮次标记 simulated，对话记录面板据此区分真实语音与调试文字注入。
             if !has_column("voice_chat_logs", "simulated")? {
@@ -730,9 +723,16 @@ impl RuntimeDb {
             if !has_column("voice_agent_runs", "permission_mode")? {
                 tx.execute_batch("ALTER TABLE voice_agent_runs ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'ask';")?;
             }
-            tx.execute_batch(
-                "INSERT INTO schema_version(version,applied_at) VALUES(30,unixepoch());",
-            )?;
+            tx.execute_batch("INSERT INTO schema_version VALUES(30,unixepoch());")?;
+        }
+        if current.unwrap_or(0) < 31 {
+            if !has_column("voice_devices", "identity_conflict")? {
+                tx.execute_batch("ALTER TABLE voice_devices ADD COLUMN identity_conflict INTEGER NOT NULL DEFAULT 0 CHECK(identity_conflict IN (0,1));")?;
+            }
+            tx.execute_batch("INSERT INTO schema_version VALUES(31,unixepoch());")?;
+        }
+        if current.unwrap_or(0) < 32 {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS voice_device_manual_allow(device_id TEXT PRIMARY KEY NOT NULL); INSERT INTO schema_version(version,applied_at) VALUES(32,unixepoch());")?;
         }
         if current.unwrap_or(0) < 33 {
             super::stops::migrate(&tx)?;

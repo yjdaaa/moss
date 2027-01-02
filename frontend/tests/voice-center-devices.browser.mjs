@@ -1130,6 +1130,17 @@ try {
   await confirmDialog("开启自动允许");
   await page.locator('#voice-ask-before-allow[aria-checked=false]').waitFor();
   assert.deepEqual(last("voice_local_save").args.settings, { auto_allow_devices: true });
+  const registered = state.builtin.devices;
+  state.builtin.devices = [...registered, ...Array.from({ length: 64 }, (_, i) => ({
+    device_id: `conflict-${i}`, client_id: "first", status: "revoked", identity_conflict: true,
+  }))];
+  await pollOnce();
+  const paused = surface.getByText(/身份冲突记录已满，自动允许已暂停/);
+  await paused.waitFor();
+  await surface.getByText(/同一编号有两台设备在争用/).first().waitFor();
+  state.builtin.devices = registered;
+  await pollOnce();
+  await paused.waitFor({ state: "detached" });
   await askFirst.click();
   await page.locator('#voice-ask-before-allow[aria-checked=true]').waitFor();
   assert.deepEqual(last("voice_local_save").args.settings, { auto_allow_devices: false });
@@ -1140,6 +1151,25 @@ try {
   await row("移除设备").click();
   await cancel();
   assert.equal(calls.filter(c => ["voice_device_set_status", "voice_device_remove"].includes(c.command)).length, 0);
+  const original = state.builtin.devices[0];
+  state.builtin.devices[0] = { ...original, status: "revoked", identity_conflict: true, client_id: "reviewed" };
+  await pollOnce();
+  await row("重新允许").waitFor();
+  assert.equal(await row("重新允许").isDisabled(), true);
+  assert.equal(await row("移除设备").isEnabled(), true);
+  await surface.getByText(/同一编号有两台设备在争用/).first().waitFor();
+  state.builtin.devices[0].identity_conflict = false;
+  await pollOnce();
+  await row("重新允许").click();
+  await page.getByTestId("app-dialog").waitFor();
+  state.builtin.devices[0].client_id = "replacement";
+  await pollOnce();
+  await confirmDialog("允许");
+  await waitUntil(() => calls.some(c => c.command === "voice_device_set_status"));
+  assert.equal(last("voice_device_set_status").args.expectedClientId, "reviewed");
+  state.builtin.devices[0] = original;
+  await pollOnce();
+  await row("撤销允许").waitFor();
   const ctrlBox = surface;
   await row("硬件与协议详情").click();
   await ctrlBox.getByText("320×240 彩屏").waitFor();

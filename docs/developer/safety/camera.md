@@ -12,7 +12,7 @@
   - 上游使用独立受限 `reqwest::Client`（`.no_proxy()`、禁重定向、禁重试、3 秒建连超时、严守系统信任库 TLS 校验不忽略自签证书——证书不被信任或未含该 IP 时返回 502 `camera_tls_untrusted` 且握手阶段即中止不外发凭据、逐条校验所有 `Content-Encoding` 头拒非 `identity` 值、绝不转发 MOSS 桌面会话或 Bearer 头）。
 - **桌面主窗口独占控制 + 手机按次显式分享**：
   - 配置、会话与桌面推流（`/api/camera/mjpeg/{settings,session,stop}` 与 `POST /stream`）强制要求 `CallerContext::Desktop`（拒绝普通回环、局域网、语音、MCP 桥、网关与审批），且不放宽前端 `tauri.conf.json` CSP；桌面勾选「本次允许已配对手机观看」（默认关闭、不落盘）仅对当次连接生效，发起连接后前端立即复位勾选项（改地址、断流、自动重连或隐藏窗口绝不延续分享）。
-  - `GET /api/camera/mjpeg/stream` 仅允许已配对 `CallerContext::Lan` 在活跃分享期订阅（全局最多 1 台，第 2 台 429 `camera_busy`）；发首帧前与每帧前均在线校验 `share_lan` 与 `auth.is_pairing_active`（覆盖单令牌 64 槽淘汰与全量吊销），撤销配对会同步作废待消费票据及启动中的 `share_lan` 授权并主动 `shutdown` 手机套接字立即断流。
+  - `GET /api/camera/mjpeg/stream` 仅允许已配对 `CallerContext::Lan` 在活跃分享期订阅（全局最多 1 台，第 2 台 429 `camera_busy`）；发首帧前与每帧前均在线校验 `share_lan` 与 `auth.is_pairing_active`（覆盖 90 天未使用过期、64 槽淘汰与全量吊销，检查本身不续期），撤销配对会同步作废待消费票据及启动中的 `share_lan` 授权并主动 `shutdown` 手机套接字立即断流。
 - **凭据隔离与 fail-closed**：
   - 明文 HTTP 仅允许匿名访问（遇 401/403 明确提示需改用 HTTPS）；HTTPS Basic Auth 凭据仅存 SQLite `app_secrets`（键 `camera.mjpeg.basic.v1`），绑定 `endpoint_sha256` 与配置 `revision`，不写入 `settings.json`、不由任何接口返回、不进过程记录（4 条路由列入 `UNTRACED_ROUTES`）。
   - 更改地址前端自动清空旧表单凭据并由后端禁止沿用旧凭据；配置损坏或底层凭据空值/非法/不匹配一律 400 fail-closed，前端提供显式「重新填写凭据」或「改用匿名保存」恢复路径，绝不静默降级匿名。

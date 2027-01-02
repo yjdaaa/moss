@@ -15,6 +15,8 @@
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
+import { encodeSvgBase64DataUrl, sanitizeStyleText, sanitizeSvgElementAttr, sanitizeSvgStylesheet } from "./svgStyleSanitizer.js";
+export { sanitizeStyleText };
 
 export const SVG_IMPORT_LIMITS = Object.freeze({
   maxBytes: 5 * 1024 * 1024,
@@ -106,14 +108,6 @@ const USE_STYLE_ATTRS = [
 ];
 /** 设计软件常带、本来就不画出来的元素：去掉但不算“忽略了的图形” */
 const SILENT_DROPS = new Set(["metadata", "namedview", "lineargradient", "radialgradient", "stop", "clippath", "mask", "pattern", "filter", "symbol", "marker", "sodipodi:namedview"]);
-
-/** 样式文本里的外链与表达式改掉：`url(...)` → 纯黑（保留“有填充”的语义），`@import` 删除。 */
-export function sanitizeStyleText(text) {
-  return String(text ?? "")
-    .replace(/@import[^;]*;?/gi, "")
-    .replace(/url\s*\([^)]*\)/gi, "#000000")
-    .replace(/expression\s*\(/gi, "(");
-}
 
 function fmtTransformNumber(value) {
   const rounded = Math.round(value * 1e6) / 1e6;
@@ -673,9 +667,7 @@ export function sanitizeSvgText(
         element.removeAttribute(name);
         continue;
       }
-      if (name === "style" || name === "fill" || name === "stroke") {
-        element.setAttribute(name, sanitizeStyleText(attr.value));
-      }
+      sanitizeSvgElementAttr(element, name, attr.value);
     }
     for (const child of Array.from(element.childNodes || [])) {
       if (child.nodeType === 8 || child.nodeType === 7) {
@@ -702,7 +694,9 @@ export function sanitizeSvgText(
         continue;
       }
       if (tag === "style") {
-        child.textContent = sanitizeStyleText(child.textContent);
+        const cleaned = sanitizeSvgStylesheet(child.textContent);
+        if (!cleaned) { child.remove(); continue; }
+        child.textContent = cleaned;
         for (const attr of Array.from(child.attributes || [])) child.removeAttribute(attr.name);
         continue;
       }
@@ -977,9 +971,13 @@ export function extractSvgVectors(svgText, { document: doc = globalThis.document
     const shadow = host.attachShadow({ mode: "closed" });
     const holder = doc.createElement("div");
     shadow.appendChild(holder);
-    holder.innerHTML = svg;
-    const root = holder.querySelector("svg");
-    if (!root) throw new Error("这个文件不是有效的 SVG，打不开");
+    const parsedDoc = new globalThis.DOMParser().parseFromString(svg, "image/svg+xml");
+    const parsedRoot = parsedDoc.documentElement;
+    if (!parsedRoot || parsedDoc.getElementsByTagName("parsererror").length > 0 || parsedRoot.localName !== "svg") {
+      throw new Error("这个文件不是有效的 SVG，打不开");
+    }
+    const root = doc.importNode(parsedRoot, true);
+    holder.appendChild(root);
     const unitMm = svgUserUnitMm({
       width: root.getAttribute("width"),
       height: root.getAttribute("height"),
@@ -1233,11 +1231,4 @@ export function isVectorImageElement(element) {
 }
 
 /** 清洗后的 SVG 文本转 data URL（画布显示用）。 */
-export function svgDataUrl(svg) {
-  const bytes = new TextEncoder().encode(svg);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  return `data:image/svg+xml;base64,${btoa(binary)}`;
-}
+export const svgDataUrl = encodeSvgBase64DataUrl;
