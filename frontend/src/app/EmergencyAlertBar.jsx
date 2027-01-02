@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, ChevronDown, ChevronUp, OctagonAlert, Wind } from "lucide-react";
-import { Button, ToastStack } from "../ui/index.js";
+import { Button, Toast } from "../ui/index.js";
 import { EMERGENCY_KINDS, emergencyAnnouncementKey } from "../shared/alerts/emergencyAlerts.js";
 import "./emergencyAlertBar.css";
 
@@ -70,7 +70,6 @@ export function EmergencyAlertBar({
   busyId = "",
   errorsById = {},
   unlockNotice = null,
-  dismissUnlockNotice,
   unlockDisabled = false,
   unlockDisabledReason = "",
   onAction = null,
@@ -257,8 +256,7 @@ export function EmergencyAlertBar({
   };
 
   const node = (
-    <>
-      {unlockNotice && <ToastStack items={[unlockNotice]} onDismiss={dismissUnlockNotice} />}
+    <div className="m-ui m-emg-wrap">
       {/* 读屏播报容器常驻挂载，仅在最急条 id 变更时更新文字一次，计数变化不反复播报 */}
       <div
         className="m-sr-only"
@@ -274,7 +272,7 @@ export function EmergencyAlertBar({
         <aside
           ref={barRef}
           id="emergency-alert-bar"
-          className="m-ui m-emg-wrap"
+          className="m-emg-region"
           role="region"
           aria-label="紧急安全提醒"
           tabIndex={-1}
@@ -400,7 +398,12 @@ export function EmergencyAlertBar({
           ) : null}
         </aside>
       ) : null}
-    </>
+      <div className="m-emg-notice" role="status" aria-atomic="true">
+        {unlockNotice && (
+          <Toast {...unlockNotice} data-testid="unlock-notice" role="presentation" tone="warn" dismissible={false} />
+        )}
+      </div>
+    </div>
   );
 
   return typeof document !== "undefined" && document.body

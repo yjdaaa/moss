@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, getJson } from "../api/client.js";
 import { EMERGENCY_KINDS, deriveEmergencyAlerts } from "../shared/alerts/emergencyAlerts.js";
 
@@ -32,7 +32,7 @@ function buildMachineNameMap(machines) {
  * - 复用 `deriveEmergencyAlerts` 单一纯函数，输出按 1(停稳) > 2(气泵) > 3(报警) 且同类稳定排序的条目；
  * - 按需拉取 `/api/machines` 为多台机器补齐机器友好名（不覆盖或吞掉任何地址）；
  * - 复用既有 `confirmEmergency` / `unlockAlarm` 动作与确认框，
- *   加同步在途锁防重复提交，并将确认失败 / 超时原因就地留在对应条目上。
+ *   加同步在途锁防重复提交，停稳和气泵的错误留在对应条目，解锁失败只显示一次短提示。
  */
 export function useEmergencyAlerts({
   activeJobs = [],
@@ -42,11 +42,11 @@ export function useEmergencyAlerts({
   resolveMachineNameFromRun = null,
 } = {}) {
   const orderTrackerRef = useRef(new Map());
-  const inFlightRef = useRef(null);
+  const inFlightRef = useRef(false);
   const [machines, setMachines] = useState([]);
   const [busyId, setBusyId] = useState("");
   const [errorsById, setErrorsById] = useState({});
-  // 复查得到 Idle 或断线时，重读可能先于 409 响应移走报警条。
+  // 解锁期间轮询可能读到 Run，提示独立于报警条的生命周期。
   const [unlockNotice, setUnlockNotice] = useState(null);
   useEffect(() => {
     if (!unlockNotice) return undefined;
@@ -100,12 +100,8 @@ export function useEmergencyAlerts({
     ],
   );
 
-  // 同机再次报警会沿用同一个 id。原条一旦移走，迟到的结果不能再写回该 id。
-  useLayoutEffect(() => {
+  useEffect(() => {
     const activeIds = new Set(items.map((x) => x.id));
-    const pending = inFlightRef.current;
-    if (pending && !activeIds.has(pending.id)) pending.removed = true;
-    if (unlockNotice && activeIds.has(unlockNotice.id)) setUnlockNotice(null);
     setErrorsById((prev) => {
       const keys = Object.keys(prev);
       if (keys.every((k) => activeIds.has(k))) return prev;
@@ -115,37 +111,38 @@ export function useEmergencyAlerts({
       }
       return next;
     });
-  }, [items, unlockNotice]);
+  }, [items]);
 
   const handleAction = useCallback(
     async (item) => {
       if (!item || inFlightRef.current) return;
-      const pending = { id: item.id, removed: false };
-      inFlightRef.current = pending;
+      const unlock = item.kind === EMERGENCY_KINDS.ALARM;
+      inFlightRef.current = true;
       setBusyId(item.id);
-      setUnlockNotice(null);
+      if (unlock) setUnlockNotice(null);
       setErrorsById((prev) => {
         if (!prev[item.id]) return prev;
         const next = { ...prev };
         delete next[item.id];
         return next;
       });
-      try {
-        const outcome = item.kind === EMERGENCY_KINDS.ALARM
-          ? await homeData.unlockAlarm(item)
-          : await homeData.confirmEmergency(item);
-        if (outcome && outcome.ok === false && !outcome.cancelled && outcome.error) {
-          if (!pending.removed) {
-            setErrorsById((prev) => ({ ...prev, [item.id]: outcome.error }));
-          } else if (outcome.stateChanged) {
-            setUnlockNotice({ id: item.id, title: outcome.error, detail: item.machineLabel, tone: "warn" });
-          }
+      const showFailure = ({ error, timedOut, stateChanged }) => {
+        if (!unlock) {
+          setErrorsById((prev) => ({ ...prev, [item.id]: error }));
+          return;
         }
+        const title = timedOut
+          ? "刚才的解锁不知道有没有执行，请到机器旁确认"
+          : `刚才的解锁${stateChanged ? "没有执行" : "未能确认成功"}：${error}`;
+        setUnlockNotice({ title, detail: item.machineLabel });
+      };
+      try {
+        const outcome = unlock ? await homeData.unlockAlarm(item) : await homeData.confirmEmergency(item);
+        if (outcome?.ok === false && !outcome.cancelled && outcome.error) showFailure(outcome);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err || "操作失败，请重试");
-        if (!pending.removed) setErrorsById((prev) => ({ ...prev, [item.id]: msg }));
+        showFailure({ error: err instanceof Error ? err.message : String(err || "操作失败，请重试") });
       } finally {
-        inFlightRef.current = null;
+        inFlightRef.current = false;
         setBusyId("");
       }
     },
@@ -156,8 +153,7 @@ export function useEmergencyAlerts({
     items,
     busyId,
     errorsById,
-    unlockNotice: unlockNotice && !items.some((item) => item.id === unlockNotice.id) ? unlockNotice : null,
-    dismissUnlockNotice: () => setUnlockNotice(null),
+    unlockNotice,
     unlockDisabled: Boolean(homeData?.unlockDisabled),
     unlockDisabledReason: homeData?.unlockDisabledReason || "",
     onAction: handleAction,

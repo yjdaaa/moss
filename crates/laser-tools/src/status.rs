@@ -61,16 +61,8 @@ pub(super) fn check_before_dispatch(
             "homing_disabled",
         )
     } else if action == "unlock" && guarded {
-        let report = match require_alarm(device.transport.as_ref(), cancel) {
-            Ok(report) => report,
-            Err(reason) => {
-                // 新报警是明确的固件通知，不是失步，保留已有实时状态。
-                channel.clean = matches!(reason, AlarmFailure::NewAlarm)
-                    && device.is_channel_clean_for_reuse()
-                    && !device.transport.is_peer_closed();
-                return Err(changed(reason.message()));
-            }
-        };
+        let (report, new_alarm) = require_alarm(device.transport.as_ref(), cancel)
+            .map_err(|reason| changed(reason.message()))?;
         // 查询期间授权或急停纪元可能变化。allowed 也负责把纪元变化写入取消位。
         let permitted = allowed();
         if cancel.is_some_and(laser_device::CancellationToken::is_cancelled)
@@ -80,6 +72,8 @@ pub(super) fn check_before_dispatch(
         }
         let reason = if !permitted {
             "操作授权已失效，请重新确认"
+        } else if new_alarm {
+            "机器刚刚又报了警，请重新核对"
         } else if report.sd.is_some() {
             "机器正在执行存储卡任务，请到机器旁核对"
         } else if report.state != "Alarm" {
@@ -101,7 +95,6 @@ fn changed(reason: &str) -> ToolCallResult {
 }
 
 enum AlarmFailure {
-    NewAlarm,
     Dirty,
     Cancelled,
     Disconnected,
@@ -111,7 +104,6 @@ enum AlarmFailure {
 impl AlarmFailure {
     fn message(&self) -> &'static str {
         match self {
-            Self::NewAlarm => "机器刚刚又报了警，请重新核对",
             Self::Dirty => "机器返回的状态无法核实，请重新连接",
             Self::Cancelled => "操作已取消",
             Self::Disconnected => "与机器的连接已中断，请重新连接",
@@ -121,7 +113,10 @@ impl AlarmFailure {
 }
 
 /// 两个阶段都可跳过普通异步说明（None）。复位、错误与新报警必须先于通用方括号匹配。
-fn classify_alarm_line(line: &str) -> Result<Option<laser_device::StatusReport>, AlarmFailure> {
+fn classify_alarm_line(
+    line: &str,
+    new_alarm: &mut bool,
+) -> Result<Option<laser_device::StatusReport>, AlarmFailure> {
     let line = line.trim();
     if laser_device::is_reset_banner(line)
         || line.starts_with("[MSG:ERR:")
@@ -134,7 +129,9 @@ fn classify_alarm_line(line: &str) -> Result<Option<laser_device::StatusReport>,
             .strip_prefix("ALARM:")
             .is_some_and(|code| !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit()))
     {
-        return Err(AlarmFailure::NewAlarm);
+        // FluidNC 常成对上报。锁定拒绝结果，继续读完兄弟行和本次 ? 的应答。
+        *new_alarm = true;
+        return Ok(None);
     }
     if line.is_empty() || line.starts_with('[') {
         return Ok(None);
@@ -148,7 +145,7 @@ fn classify_alarm_line(line: &str) -> Result<Option<laser_device::StatusReport>,
 fn require_alarm(
     transport: &dyn DeviceTransport,
     cancel: Option<&laser_device::CancellationToken>,
-) -> Result<laser_device::StatusReport, AlarmFailure> {
+) -> Result<(laser_device::StatusReport, bool), AlarmFailure> {
     const LIMIT: usize = 16;
     const QUIET: Duration = Duration::from_millis(3);
     let deadline = Instant::now() + Duration::from_millis(800);
@@ -167,6 +164,7 @@ fn require_alarm(
             .ok_or(AlarmFailure::Timeout)
     };
 
+    let mut new_alarm = false;
     for n in 1..=LIMIT {
         let timeout = remaining()?.min(QUIET);
         let start = Instant::now();
@@ -174,7 +172,7 @@ fn require_alarm(
         let waited = start.elapsed();
         match result {
             Ok(Some(line)) => {
-                classify_alarm_line(&line)?;
+                classify_alarm_line(&line, &mut new_alarm)?;
             }
             Ok(None) => return Err(AlarmFailure::Disconnected),
             Err(_) => break,
@@ -197,8 +195,8 @@ fn require_alarm(
         match transport.read_line_timeout(remaining()?) {
             Ok(Some(line)) => {
                 remaining()?;
-                if let Some(report) = classify_alarm_line(&line)? {
-                    return Ok(report);
+                if let Some(report) = classify_alarm_line(&line, &mut new_alarm)? {
+                    return Ok((report, new_alarm));
                 }
                 skipped += 1;
             }

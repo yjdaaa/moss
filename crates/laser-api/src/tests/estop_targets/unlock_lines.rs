@@ -15,11 +15,30 @@ struct SerialInput {
     lines: Mutex<VecDeque<(&'static str, u64)>>,
 }
 
+impl SerialInput {
+    // 即时行进入与握手共享的实际接收队列，未读的兄弟行会被下次 $$ 读到。
+    fn enqueue_ready(&self) {
+        let mut lines = self.lines.lock().unwrap();
+        let mut input = self.machine.input.lock().unwrap();
+        while let Some(&(line, 0)) = lines.front() {
+            input.push_back(line.into());
+            lines.pop_front();
+        }
+    }
+}
+
 impl DeviceTransport for SerialInput {
     fn write_line(&self, line: &str) -> Result<(), String> {
-        self.machine.write_line(line)
+        self.machine.write_line(line)?;
+        if line == "$CD" && self.phase == Phase::Drain {
+            self.enqueue_ready();
+        }
+        Ok(())
     }
     fn write_realtime(&self, cmd: RealtimeCommand) -> Result<(), String> {
+        if cmd.byte() == b'?' && self.phase == Phase::Reply {
+            self.enqueue_ready();
+        }
         self.machine.write_realtime(cmd)
     }
     fn read_line(&self) -> Result<Option<String>, String> {
@@ -84,7 +103,7 @@ fn check(phase: Phase, lines: Vec<(&'static str, u64)>, expected: Expected) {
         assert_eq!(body["detail"]["error_code"], "state_changed", "{label}");
         assert_eq!(
             machine.wire.realtime().contains(&b'?'),
-            phase == Phase::Reply,
+            phase == Phase::Reply || expected == Expected::NewAlarm,
             "{label}"
         );
     }
@@ -200,5 +219,80 @@ fn unlock_slow_line_still_rejects_alarm_and_dirty_channel() {
 fn unlock_notice_flood_is_bounded_in_both_phases() {
     for phase in [Phase::Drain, Phase::Reply] {
         check(phase, vec![("[MSG:INFO: WiFi]", 0); 16], Expected::Dirty);
+    }
+}
+
+fn paired_alarm(phase: Phase) {
+    let (s, machine, request) = serial_alarm("Alarm");
+    inject(
+        &s,
+        &machine,
+        phase,
+        vec![("[MSG:INFO: ALARM: Hard limit]", 0), ("ALARM:1", 0)],
+    );
+    let (code, body) = post(&s, "/api/safe-action", request.clone());
+    assert_eq!(code, 409, "{body}");
+    assert!(
+        body["result"]
+            .as_str()
+            .unwrap()
+            .contains("机器刚刚又报了警")
+    );
+    assert_eq!(machine.unlocks(), 0);
+    assert!(s.has_persistent_session());
+    assert_eq!(machine.wire.realtime(), b"?");
+    let residual = machine.input.lock().unwrap().clone();
+    let (code, body) = post(&s, "/api/safe-action", request);
+    assert_eq!(code, 200, "{phase:?} 剩余 {residual:?}，再次解锁 {body}");
+    assert!(residual.is_empty(), "{residual:?}");
+    // 两次发送前核对，加上成功写出 $X 后的 Idle 确认。
+    assert_eq!(machine.wire.realtime(), b"???");
+    assert_eq!(machine.unlocks(), 1);
+    assert!(s.has_persistent_session());
+}
+
+#[test]
+fn paired_alarm_in_drain_allows_immediate_retry() {
+    paired_alarm(Phase::Drain);
+}
+
+#[test]
+fn paired_alarm_in_reply_allows_immediate_retry() {
+    paired_alarm(Phase::Reply);
+}
+
+#[test]
+fn fresh_alarm_requires_status_and_clean_channel() {
+    for phase in [Phase::Drain, Phase::Reply] {
+        for state in ["Idle", "timeout", "EOF", "Alarm"] {
+            let (s, machine, request) = serial_alarm(state);
+            let mut lines = vec![("ALARM:2", 0)];
+            if state == "Alarm" {
+                lines.push(("ok", 0));
+            }
+            inject(&s, &machine, phase, lines);
+            let (code, body) = post(&s, "/api/safe-action", request);
+            assert_eq!(code, 409, "{body}");
+            assert_eq!(machine.unlocks(), 0);
+            assert_eq!(s.has_persistent_session(), state == "Idle");
+            let live = s.current_laser_live_status_json(false);
+            if state == "Idle" {
+                assert_eq!(live["state"], "Idle");
+                assert!(
+                    body["result"]
+                        .as_str()
+                        .unwrap()
+                        .contains("机器刚刚又报了警")
+                );
+            } else {
+                assert!(live.is_null());
+                assert!(
+                    !body["result"]
+                        .as_str()
+                        .unwrap()
+                        .contains("机器刚刚又报了警")
+                );
+            }
+        }
     }
 }

@@ -187,6 +187,7 @@ export function useHomeData({
     const count = estopPressCount();
     const token = item.unlockToken;
     let stateChanged = false;
+    let timedOut = false;
     if (!token) return { ok: false, error: "未取得报警凭证，请刷新后重新核对" };
     const machine = item.machineLabel || formatEmergencyMachineLabel(item.machineName, item.target);
     const run = createHeadSafeActionRunner({
@@ -199,7 +200,7 @@ export function useHomeData({
       postFn: async (path, body) => {
         if (count !== estopPressCount()) return { data: { result: "已按急停，本次未发送" } };
         const res = await postRef.current(path, { ...body, unlock_token: token }, { timeoutMs: unlockTimeoutMs });
-        if (res.timedOut) return { data: { result: "解除报警请求超时，不知道有没有处理成功，正在重新读取最新状态" } };
+        timedOut = Boolean(res.timedOut);
         if (res.status === 409 && res.data?.detail?.error_code === "state_changed") {
           stateChanged = true;
         }
@@ -212,7 +213,7 @@ export function useHomeData({
     const res = await run({ kind: "unlock" }, currentUnlockGuard);
     if (res.status === "cancelled") return { ok: false, cancelled: true };
     if (res.status === "ok" || res.status === "approval_required") return { ok: true };
-    return { ok: false, stateChanged, error: res.message || "解除报警没有完成，请重试" };
+    return { ok: false, stateChanged, timedOut, error: res.message || "解除报警没有完成，请重试" };
   }, [currentUnlockGuard, unlockTimeoutMs]);
 
   const banners = useMemo(

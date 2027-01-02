@@ -646,7 +646,12 @@ for (const kind of ["halt", "alarm"]) {
         assert.equal(calls[0].reads, before, "提交前不得预读");
         assert.equal(kind === "halt" ? calls[0].body.confirm_token : calls[0].body.unlock_token, kind === "halt" ? "first" : "alarm");
         assert.ok(reads.length > before);
-        assert.ok(Object.values(host.current().alerts.errorsById).includes(kind === "alarm" ? "机器没有回应，请检查连接" : "状态刚变了，请重新核对"));
+        if (kind === "alarm") {
+          assert.equal(host.current().alerts.unlockNotice?.title, "刚才的解锁没有执行：机器没有回应，请检查连接");
+          assert.deepEqual(host.current().alerts.errorsById, {});
+        } else {
+          assert.ok(Object.values(host.current().alerts.errorsById).includes("状态刚变了，请重新核对"));
+        }
         assert.equal(getCurrentDialog(), null);
 
         rejected = true;
@@ -669,7 +674,12 @@ for (const kind of ["halt", "alarm"]) {
         assert.equal(host.current().jobs.ackBusy, false);
         assert.equal(host.current().alerts.busyId, "");
         assert.equal(host.current().homeData.busyAction, "");
-        assert.match(Object.values(host.current().alerts.errorsById).join(), /不知道有没有处理成功/);
+        if (kind === "alarm") {
+          assert.equal(host.current().alerts.unlockNotice?.title, "刚才的解锁不知道有没有执行，请到机器旁确认");
+          assert.deepEqual(host.current().alerts.errorsById, {});
+        } else {
+          assert.match(Object.values(host.current().alerts.errorsById).join(), /不知道有没有处理成功/);
+        }
         release();
         await flushTick(20);
         assert.equal(calls.length, 3, "超时后会话恢复不可再发");
@@ -685,7 +695,12 @@ for (const kind of ["halt", "alarm"]) {
         assert.equal(host.current().jobs.ackBusy, false);
         assert.equal(host.current().alerts.busyId, "");
         assert.equal(host.current().homeData.busyAction, "");
-        assert.match(Object.values(host.current().alerts.errorsById).join(), /不知道有没有处理成功/);
+        if (kind === "alarm") {
+          assert.equal(host.current().alerts.unlockNotice?.title, "刚才的解锁不知道有没有执行，请到机器旁确认");
+          assert.deepEqual(host.current().alerts.errorsById, {});
+        } else {
+          assert.match(Object.values(host.current().alerts.errorsById).join(), /不知道有没有处理成功/);
+        }
       } finally {
         release?.();
         off();
@@ -699,8 +714,8 @@ for (const kind of ["halt", "alarm"]) {
   });
 }
 
-for (const order of ["先撤条", "先收到拒绝", "撤条后同机再次报警"]) {
-  test(`解除报警 409 只显示一次且不留给下一次报警：${order}`, async () => {
+for (const reason of ["机器当前没有报警", "机器刚刚又报了警，请重新核对", "握手失败", "请求异常", "超时"]) {
+  test(`解锁失败只显示短提示，Run 和再次报警不影响提示：${reason}`, async () => {
     await withMockBrowser({}, async () => {
       const oldFetch = globalThis.fetch;
       globalThis.fetch = async () => Response.json({ success: true, result: { machines: [] } });
@@ -709,8 +724,7 @@ for (const order of ["先撤条", "先收到拒绝", "撤条后同机再次报�
       const activeJobs = [];
       const airAlerts = [];
       const host = createHookHost((connectionStatus) => useEmergencyAlerts({
-        homeData, activeJobs, airAlerts,
-        connectionStatus,
+        homeData, activeJobs, airAlerts, connectionStatus,
       }));
       const render = (state) => host.render({ connected: true, liveStatus: { state, target_key: "network:192.0.2.10:23" } });
       try {
@@ -718,27 +732,24 @@ for (const order of ["先撤条", "先收到拒绝", "撤条后同机再次报�
         await flushTick();
         const item = host.current().items[0];
         const done = host.current().onAction(item);
-        if (order !== "先收到拒绝") render("Idle");
-        if (order === "撤条后同机再次报警") render("Alarm");
-        await flushTick();
-        const error = "机器当前没有报警，未发送解锁指令";
-        pending.resolve({ ok: false, stateChanged: true, error });
+        if (reason !== "机器当前没有报警") render("Run");
+        if (reason === "请求异常") pending.reject(new Error(reason));
+        else pending.resolve({ ok: false, error: reason, timedOut: reason === "超时", stateChanged: reason.startsWith("机器") });
         await done;
         await flushTick();
-        if (order === "先收到拒绝") {
-          assert.equal(host.current().errorsById[item.id], error);
-          assert.equal(host.current().unlockNotice, null);
-          render("Idle");
-          assert.equal(host.current().unlockNotice, null, "原条显示过的原因不能再播一次");
-        } else {
-          assert.equal(host.current().errorsById[item.id], undefined);
-          if (order === "先撤条") assert.equal(host.current().unlockNotice?.title, error);
+        const notice = host.current().unlockNotice;
+        assert.ok(notice?.title.startsWith("刚才的解锁"));
+        assert.ok(notice.title.includes(reason === "超时" ? "不知道有没有执行" : reason));
+        assert.equal(notice.detail, item.machineLabel);
+        for (const state of ["Idle", "Alarm", "Run", "Alarm"]) {
+          render(state);
+          assert.deepEqual(host.current().errorsById, {});
+          assert.equal(host.current().unlockNotice, notice);
         }
-        if (order !== "撤条后同机再次报警") render("Alarm");
-        assert.equal(host.current().errorsById[item.id], undefined);
+        homeData.unlockAlarm = async () => ({ cancelled: true });
+        await host.current().onAction(item);
+        await flushTick();
         assert.equal(host.current().unlockNotice, null);
-        render("Idle");
-        assert.equal(host.current().unlockNotice, null, "再次撤条也不能重新显示旧提示");
       } finally {
         host.unmount();
         globalThis.fetch = oldFetch;
@@ -746,3 +757,39 @@ for (const order of ["先撤条", "先收到拒绝", "撤条后同机再次报�
     });
   });
 }
+
+test("解锁提示固定 6 秒，确认关气泵只更新该条错误", async (t) => {
+  await withMockBrowser({}, async () => {
+    const oldFetch = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({ success: true, result: { machines: [] } });
+    const target = "network:192.0.2.10:23";
+    const host = createHookHost(() => useEmergencyAlerts({
+      connectionStatus: { connected: true, liveStatus: { state: "Alarm", target_key: target } },
+      airAlerts: [{ jobId: "air", target }],
+      homeData: {
+        unlockAlarm: async () => ({ ok: false, error: "握手失败" }),
+        confirmEmergency: async () => ({ ok: false, error: "请重新核对" }),
+      },
+    }));
+    try {
+      host.render({});
+      await flushTick();
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const [air, alarm] = host.current().items;
+      await host.current().onAction(alarm);
+      t.mock.timers.tick(3000);
+      await host.current().onAction(air);
+      t.mock.timers.tick(2999);
+      await Promise.resolve();
+      assert.match(host.current().unlockNotice.title, /握手失败/);
+      assert.deepEqual(host.current().errorsById, { [air.id]: "请重新核对" });
+      t.mock.timers.tick(1);
+      await Promise.resolve();
+      assert.equal(host.current().unlockNotice, null);
+    } finally {
+      t.mock.timers.reset();
+      host.unmount();
+      globalThis.fetch = oldFetch;
+    }
+  });
+});

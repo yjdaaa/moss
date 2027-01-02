@@ -15,7 +15,17 @@
 // 12. 多宽度（1440 / 1024 / 768 竖放平板 / 390 手机 / 844×390 横屏手机）与深色主题零溢出且按钮 ≥44px。
 // Run: node scripts/test-frontend-browser.mjs tests/emergency-bar.browser.mjs
 import assert from "node:assert/strict";
-import { openApp, openAppEnv, PHONES } from "./_appFixture.mjs";
+import { openApp as openFixture, openAppEnv, PHONES } from "./_appFixture.mjs";
+
+async function openApp(env, options) {
+  const app = await openFixture(env, options);
+  const rate = Number(process.env.MOSS_EMERGENCY_CPU_RATE || 1);
+  if (rate > 1) {
+    const session = await app.context.newCDPSession(app.page);
+    await session.send("Emulation.setCPUThrottlingRate", { rate });
+  }
+  return app;
+}
 
 const MACHINES = [
   { machine_id: "m-a", display_name: "客厅雕刻机", target: "network:192.0.2.10:23", addresses: ["network:192.0.2.10:23"] },
@@ -642,7 +652,7 @@ try {
     let failSecondJobId = "";
     let pendingAir;
     let rejectUnlock;
-    const unlockReceived = Promise.withResolvers();
+
     let textGenSeq = 0;
     let sentWfId = "";
     const { context, page, st, open } = await openApp(env, {
@@ -697,11 +707,12 @@ try {
         if (reqPath === "/api/safe-action") {
           safeActions.push(body);
           if (body.action === "unlock") {
-            state.live = { state: "Idle", raw: "<Idle>", target_key: "network:192.0.2.10:23" };
-            if (rejectUnlock) {
-              unlockReceived.resolve();
-              return rejectUnlock.promise;
+            if (rejectUnlock?.pending) {
+              state.live = { ...state.live, state: "Run", raw: "<Run>", busy: true };
+              return rejectUnlock.pending.promise;
             }
+            state.live = { state: "Idle", raw: "<Idle>", target_key: "network:192.0.2.10:23" };
+            if (rejectUnlock) return rejectUnlock;
             return { ok: true, message: "已解锁" };
           }
           if (body.action === "emergency_stop") {
@@ -878,6 +889,20 @@ try {
       await dlgOverPicker.waitFor({ state: "detached" });
 
       // 键盘路径：重新打开 Picker，Tab 移到红条按钮并按 Enter → Picker 同样立即收起，确认框直接可点
+      // 只延迟 Picker 的初始聚焦，直到真实 Tab 到达红条。保留 16 次上限。
+      await page.evaluate(() => {
+        const schedule = window.setTimeout;
+        window.setTimeout = function (callback, delay, ...args) {
+          if (delay === 0 && new Error().stack?.includes("/Picker.jsx")) {
+            window.runPickerFocus = () => {
+              window.setTimeout = schedule;
+              callback(...args);
+            };
+            return 0;
+          }
+          return schedule.call(window, callback, delay, ...args);
+        };
+      });
       await page.locator("#conn-baudrate").click();
       await picker.waitFor({ state: "visible", timeout: 5_000 });
       let reachedPrimary = false;
@@ -892,6 +917,14 @@ try {
         }
       }
       assert.equal(reachedPrimary, true, "1440：打开 Picker 时键盘 Tab 必须能到达红条主按钮");
+      const focus = await page.evaluate(() => {
+        const primary = document.querySelector('[data-testid="emergency-primary-action"]');
+        const before = document.activeElement === primary;
+        window.runPickerFocus();
+        return { before, disabled: primary.disabled, guard: primary.dataset.swapGuard,
+          after: document.activeElement.getAttribute("data-testid") || document.activeElement.getAttribute("role") };
+      });
+      assert.equal(focus.after, "emergency-primary-action", JSON.stringify(focus));
       await page.keyboard.press("Enter");
       await picker.waitFor({ state: "detached", timeout: 5_000 });
       await dlgOverPicker.waitFor({ state: "visible", timeout: 5_000 });
@@ -940,19 +973,93 @@ try {
         "允许解除时确认后必须恰好发出 1 次 unlock 请求",
       );
 
-      // 复查返回 Idle 后红条随重读消失，拒绝原因仍应可见，不能重弹确认框。
-      rejectUnlock = Promise.withResolvers();
-      st.live = { state: "Alarm", unlock_token: "again", raw: "<Alarm>", non_idle: true, target_key: "network:192.0.2.10:23" };
-      await wake(page);
-      await page.getByTestId("emergency-primary-action").click();
-      await unlockDlg.locator('[data-dialog-action="confirm"]').click();
-      await unlockReceived.promise;
-      await wake(page);
+      // 正常响应顺序：立即返回 409，不等待红条消失。随后模拟解锁在途时巡检先读到 Run。
+      const notice = page.getByTestId("unlock-notice");
+      const alarm = { state: "Alarm", unlock_token: "again", raw: "<Alarm>", non_idle: true, target_key: "network:192.0.2.10:23" };
+      const refusal = (httpStatus, result) => ({
+        httpStatus, body: { success: false, result, detail: httpStatus === 409 ? { error_code: "state_changed" } : null },
+      });
+      const startUnlock = async () => {
+        st.live = alarm;
+        await wake(page);
+        await page.getByTestId("emergency-primary-action").click();
+        await unlockDlg.waitFor();
+        assert.equal(await notice.count(), 0, "再次解除时清除旧提示");
+        await unlockDlg.locator('[data-dialog-action="confirm"]').click();
+      };
+      const checkNotice = async (reason) => {
+        await notice.waitFor({ state: "visible", timeout: 3000 });
+        const text = await notice.innerText();
+        assert.ok(text.includes("刚才的解锁") && text.includes(reason), text);
+        assert.match(text, /客厅雕刻机（192\.0\.2\.10:23）/);
+        assert.equal(await unlockDlg.count(), 0);
+        assert.equal(await page.getByText(reason, { exact: false }).count(), 1);
+        assert.equal(await bar.getByText(reason, { exact: false }).count(), 0);
+        assert.equal(await notice.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+            && Boolean(el.closest('[role="status"]')) && !el.parentElement.closest('[aria-live]');
+        }), true, "短提示在遮罩上可见，且只有一个播报区");
+      };
+      rejectUnlock = refusal(409, "机器当前没有报警，未发送解锁指令");
+      await startUnlock();
       await bar.waitFor({ state: "detached" });
-      rejectUnlock.resolve({ httpStatus: 409, body: { success: false, result: "机器当前没有报警，未发送解锁指令", detail: { error_code: "state_changed" } } });
-      await page.getByText("机器当前没有报警，未发送解锁指令", { exact: true }).waitFor({ timeout: 3000 });
-      assert.equal(await unlockDlg.count(), 0);
+      await checkNotice("机器当前没有报警");
       assert.equal(safeActions.filter((a) => a.action === "unlock").length, unlocksBefore + 2);
+
+      for (const [status, reason] of [
+        [409, "机器刚刚又报了警，请重新核对"],
+        [400, "握手失败"],
+        [0, "刚才的解锁不知道有没有执行，请到机器旁确认"],
+      ]) {
+        rejectUnlock = { pending: Promise.withResolvers() };
+        if (!status) {
+          // 只接管真实请求的 25 秒超时回调，在 Run 已显示后手动触发。
+          await page.evaluate(() => {
+            const schedule = window.setTimeout;
+            window.setTimeout = function (callback, delay, ...args) {
+              if (delay === 25000) {
+                window.setTimeout = schedule;
+                window.expireUnlock = () => callback(...args);
+                return 0;
+              }
+              return schedule.call(window, callback, delay, ...args);
+            };
+          });
+        }
+        await startUnlock();
+        await wake(page);
+        await bar.waitFor({ state: "detached" });
+        assert.equal(st.live.state, "Run");
+        st.live = alarm;
+        if (!status) await page.evaluate(() => window.expireUnlock());
+        else rejectUnlock.pending.resolve(refusal(status, reason));
+        await wake(page);
+        await bar.waitFor({ state: "visible" });
+        await checkNotice(reason);
+        if (!status) rejectUnlock.pending.resolve(refusal(409, "迟到的返回"));
+        await assertBarHitTestable(page, reason);
+        await assertEstopReachable(page, reason);
+        if (status === 400) {
+          await page.getByTestId("top-search-btn").click();
+          const search = page.getByTestId("global-search-modal");
+          await search.waitFor();
+          await checkNotice(reason);
+          await assertBarHitTestable(page, reason);
+          await assertEstopReachable(page, reason);
+          await page.keyboard.press("Escape");
+          await search.waitFor({ state: "detached" });
+        }
+      }
+      assert.equal(safeActions.filter((a) => a.action === "unlock").length, unlocksBefore + 5);
+      rejectUnlock = null;
+      await page.locator("#nav-hardware-status").click();
+      await page.locator("#job-progress-dock").waitFor();
+      await checkNotice("刚才的解锁不知道有没有执行");
+      await assertBarHitTestable(page, "解锁提示和任务面板");
+      await assertEstopReachable(page, "解锁提示和任务面板");
+      await page.locator("#job-progress-minimize").click();
+      await page.locator("#job-progress-dock").waitFor({ state: "detached" });
 
       // (#6 桌面 1440) 任务面板避让红条：两台运行任务 + 气泵红条，面板顶边不压红条，每台停止与急停 elementFromPoint 直达
       st.live = { state: "Idle", raw: "<Idle>", target_key: "network:192.0.2.10:23" };

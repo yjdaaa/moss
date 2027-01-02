@@ -7,10 +7,35 @@
   z-index: var(--m-z-emergency);
   width: min(1160px, calc(100vw - 32px));
   max-width: calc(100vw - 16px);
+  bottom: max(12px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.m-emg-region {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  pointer-events: auto;
   outline: none;
 }
 
+/* 失败提示与红条共用高于弹窗的层级。空间不足时只收缩可滚动的列表。 */
+.m-emg-notice {
+  flex: none;
+  align-self: center;
+  margin-top: auto;
+  width: min(100%, 520px);
+  overflow-wrap: anywhere;
+}
+
+.m-emg-notice .m-toast {
+  animation: none;
+}
+
 .m-emg-bar {
+  flex: none;
   display: flex;
   align-items: center;
   gap: var(--m-sp-3);
