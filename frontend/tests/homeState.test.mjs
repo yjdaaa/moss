@@ -50,11 +50,11 @@ test("filterEngravedWorks 严格遵守总则第 18 条：排除草稿与未发�
   assert.equal(draft?.workflow_id, "user-draft");
 });
 
-test("resolveHomeBanners 严格按 7 级优先级排序，并且结合记录状态与 can_resume 区分温和取消与按过急停", async () => {
+test("resolveHomeBanners 只保留非紧急首页横条（4 级排序），三类紧急提醒已统一迁至顶部红条", async () => {
   const { resolveHomeBanners } = await ssrLoadModule("/src/features/home/homeState.js");
   const nowMs = 1766500000 * 1000 + 60_000;
 
-  // 1. 温和取消同时出现在 stop-targets unknown 与 recent(cancelled+can_resume=true)：显示“停在 43%”而非“按过急停”
+  // 1. 温和取消同时出现在 stop-targets unknown 与 recent(cancelled+can_resume=true)：首页仍显示“停在 43%”
   const gentle = resolveHomeBanners({
     activeJobs: [{ jobId: "wf-stop", workflowId: "wf-stop", stateUnknown: true, canAcknowledgeStop: true }],
     connectionStatus: { connected: true, liveStatus: { state: "Idle" } },
@@ -65,7 +65,7 @@ test("resolveHomeBanners 严格按 7 级优先级排序，并且结合记录状�
   assert.equal(gentle.primary?.title, "「木牌」停在 43%");
   assert.equal(gentle.rest.length, 0);
 
-  // 2. 急停/失败（failed 且 can_resume=false）出现在 stop-targets unknown：必须显示 halt（确认停稳），绝不给接着刻
+  // 2. 急停/失败（failed 且 can_resume=false）出现在 stop-targets unknown：绝不给接着刻，且不再在首页叠放 halt 横条
   const halted = resolveHomeBanners({
     activeJobs: [{ jobId: "job-estop", workflowId: "wf-fail", stateUnknown: true, canAcknowledgeStop: true }],
     connectionStatus: { connected: true, liveStatus: { state: "Idle" } },
@@ -76,48 +76,36 @@ test("resolveHomeBanners 严格按 7 级优先级排序，并且结合记录状�
         send_result: { can_resume: false, resume_boundary_source: "failed" },
       },
     ],
-    estopCount: 1,
     nowMs,
   });
-  assert.equal(halted.primary?.kind, "halt");
-  assert.equal(halted.primary?.title, "已经按了急停");
-  assert.equal(halted.all.some((b) => b.kind === "stopped"), false);
+  assert.equal(halted.primary, null);
+  assert.equal(halted.all.some((b) => b.kind === "stopped" || b.kind === "halt"), false);
 
-  // 3. 非急停引起的未知停机且无原因：如实写“停机结果未确认”，不编造
-  const uncertain = resolveHomeBanners({
-    activeJobs: [{ jobId: "job-lost", workflowId: "", stateUnknown: true, canAcknowledgeStop: true }],
-    connectionStatus: { connected: true },
-    recentWorks: [],
-    estopCount: 0,
-    nowMs,
-  });
-  assert.equal(uncertain.primary?.kind, "halt");
-  assert.equal(uncertain.primary?.title, "停机结果未确认");
-
-  // 4. 报警无引脚信息时不编造“碰到限位开关”
+  // 3. 报警与气泵未关也不再进首页横条（由全站唯一顶部红条 deriveEmergencyAlerts 承担）
   const plainAlarm = resolveHomeBanners({
     connectionStatus: { connected: true, liveStatus: { state: "Alarm", raw: "<Alarm>" } },
     nowMs,
   });
-  assert.equal(plainAlarm.primary?.kind, "alarm");
-  assert.equal(plainAlarm.primary?.title, "雕刻机报警了");
+  assert.equal(plainAlarm.primary, null);
 
-  // 5. 多条横条同时满足：严格按 气泵 > 停稳 > 报警 > 停在N% > 没连 > 刻好了 > 草稿 排序，首条外折叠
+  // 4. 多条非紧急横条同时满足：严格按 停在N% > 没连 > 刻好了 > 草稿 排序，首条外折叠
   const stacked = resolveHomeBanners({
-    airAlerts: [{ jobId: "job-air", hint: "请关气泵", canAcknowledge: true }],
-    activeJobs: [{ jobId: "job-x", workflowId: "", stateUnknown: true, canAcknowledgeStop: true }],
+    activeJobs: [{ jobId: "wf-stop", workflowId: "wf-stop", stateUnknown: true, canAcknowledgeStop: true }],
     connectionStatus: { connected: false },
-    recentWorks: [RESUMABLE_CANCEL],
+    recentWorks: [
+      { workflow_id: "wf-done", status: "completed", display_name: "新木牌", updated_at: 1766500000 },
+      RESUMABLE_CANCEL,
+    ],
+    justCompletedId: "wf-done",
     latestDraft: { workflow_id: "wf-draft", status: "preview_ready", source_type: "text", input: { text: "草稿" } },
-    estopCount: 1,
     nowMs,
   });
   assert.deepEqual(
     stacked.all.map((b) => b.kind),
-    ["air-off", "halt", "stopped", "disconnected", "draft"],
+    ["stopped", "disconnected", "done", "draft"],
   );
-  assert.equal(stacked.primary?.kind, "air-off");
-  assert.equal(stacked.rest.length, 4);
+  assert.equal(stacked.primary?.kind, "stopped");
+  assert.equal(stacked.rest.length, 3);
 });
 
 test("首页打开创作工具时规整文件与图片别名", async () => {

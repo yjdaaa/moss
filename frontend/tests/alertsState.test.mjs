@@ -225,14 +225,15 @@ test("jobs: failed and cancelled are red sticky alerts; the user can dismiss the
   }
 });
 
-test("jobs: stateUnknown raises a red alert once and resolves when the job disappears without a workflow", () => {
+test("jobs: stateUnknown emits system notification once without duplicating an in-app AlertStack card", () => {
   const r = runner();
   const unknown = { jobId: "job-2", workflowId: "", framing: true, unknown: true };
   r.feed({ jobs: [unknown] }, T0);
-  assert.deepEqual(r.keys(), ["job-abnormal:job-2"]);
+  assert.deepEqual(r.keys(), [], "停机未确认由顶部红条显示，不在 AlertStack 叠卡");
+  assert.deepEqual(r.notifications.map((n) => n.category), ["job-abnormal"]);
   r.feed({ jobs: [unknown] }, T0 + 3000);
   assert.equal(r.notifications.length, 1);
-  // 走边框没有 workflow：从列表消失后不查最终状态，提示随之解除
+  // 从列表消失后不查最终状态，也不残留追踪
   r.feed({ jobs: [] }, T0 + 6000);
   assert.deepEqual(r.keys(), []);
   assert.deepEqual(pendingJobLookups(r.memory), []);
@@ -625,9 +626,11 @@ test("wake-word push: a pushed device that never shows up is dropped after the w
 
 test("stack: severity ordering, red first, then yellow, then green", () => {
   const r = runner();
+  r.feed({ jobs: [runningJob] }, T0 - 1000);
+  r.feed({ jobs: [] }, T0 - 500);
   r.feed({ approvals: 1 }, T0);
   r.feed({ cloneEvents: [{ outcome: "done" }] }, T0 + 1);
-  r.feed({ jobs: [{ jobId: "j", workflowId: "", framing: true, unknown: true }] }, T0 + 2);
+  r.feed({ outcomes: [{ workflowId: "wf-1", outcome: "stopped", kind: "failed" }] }, T0 + 2);
   assert.deepEqual(r.stack.items.map((item) => item.severity), [SEVERITY.SAFETY, SEVERITY.ACTION, SEVERITY.DONE]);
 });
 
@@ -752,76 +755,33 @@ test("windowInFront needs both visibility and focus, and defaults to in front wh
 // 后端 finish_active_send_job 把每次取消 / 失败都以同一个编号转进“状态未知”列表，且不带 workflow_id
 const uncertainJob = { jobId: "wf-1", workflowId: "", framing: false, unknown: true };
 
-test("jobs: an ordinary cancel moves the job to the unknown list; a read-only status lookup picks the cancelled wording without a second notification", () => {
-  for (const [kind, title] of [
-    ["cancelled", "雕刻被急停或取消"],
-    ["failed", "雕刻异常停止"],
-  ]) {
-    const r = runner();
-    r.feed({ jobs: [runningJob] }, T0);
-    r.feed({ jobs: [uncertainJob] }, T0 + 1000);
-    // 马上就弹红卡（先用“状态未知”口径），并排上一次只读状态查询；workflowId 没有被清空
-    assert.equal(r.stack.items[0].key, "job-abnormal:wf-1");
-    assert.equal(r.stack.items[0].title, "雕刻任务状态未知");
-    assert.deepEqual(pendingJobLookups(r.memory), ["wf-1"]);
-    assert.equal(r.memory.jobs.seen["wf-1"].workflowId, "wf-1");
-    assert.equal(r.notifications.length, 1);
-
-    r.feed({ outcomes: [{ workflowId: "wf-1", outcome: "stopped", kind }] }, T0 + 2000);
-    assert.equal(r.stack.items.length, 1, kind);
-    assert.equal(r.stack.items[0].title, title, kind);
-    assert.equal(r.stack.items[0].severity, SEVERITY.SAFETY);
-    assert.match(r.stack.items[0].detail, /到设备旁/);
-    assert.deepEqual(pendingJobLookups(r.memory), []);
-    assert.equal(r.notifications.length, 1, "同一次停止只发一条系统通知");
-
-    // 任务还留在未知列表里：不会再弹、不会再查、不会再通知
-    r.feed({ jobs: [uncertainJob] }, T0 + 4000);
-    assert.equal(r.stack.items[0].title, title);
-    assert.deepEqual(pendingJobLookups(r.memory), []);
-    assert.equal(r.notifications.length, 1);
-  }
-});
-
-test("jobs: an unknown job stays 状态未知 unless the lookup says cancelled or failed (running, completed, missing prove nothing)", () => {
-  for (const outcome of ["running", "completed", "missing"]) {
-    const r = runner();
-    r.feed({ jobs: [uncertainJob] }, T0);
-    r.feed({ outcomes: [{ workflowId: "wf-1", outcome }] }, T0 + 1000);
-    assert.equal(r.stack.items.length, 1, outcome);
-    assert.equal(r.stack.items[0].title, "雕刻任务状态未知", outcome);
-    assert.deepEqual(r.keys(), ["job-abnormal:wf-1"], outcome);
-    assert.equal(r.notifications.length, 1, outcome);
-  }
-  // 一直查不到：到次数上限后放弃，红卡保持“状态未知”
+test("jobs: moving into the unknown list notifies once without duplicating AlertStack and keeps workflowId until acknowledged", () => {
   const r = runner();
-  r.feed({ jobs: [uncertainJob] }, T0);
-  for (let i = 0; i < LOOKUP_MAX_ATTEMPTS; i += 1) {
-    r.feed({ outcomes: [{ workflowId: "wf-1", outcome: "missing" }] }, T0 + 1000 + i);
-  }
+  r.feed({ jobs: [runningJob] }, T0);
+  r.feed({ jobs: [uncertainJob] }, T0 + 1000);
+  // 停机未确认由顶部红条显示，AlertStack 不再重复叠红卡，但系统通知仍发一次且 workflowId 留在 seen 中
+  assert.deepEqual(r.keys(), []);
   assert.deepEqual(pendingJobLookups(r.memory), []);
-  assert.equal(r.stack.items[0].title, "雕刻任务状态未知");
-  r.feed({ jobs: [uncertainJob] }, T0 + 20_000);
-  assert.deepEqual(pendingJobLookups(r.memory), [], "不会因为任务还在未知列表里又重新开始查");
+  assert.equal(r.memory.jobs.seen["wf-1"].workflowId, "wf-1");
+  assert.equal(r.notifications.length, 1);
+  assert.equal(r.notifications[0].category, "job-abnormal");
+
+  // 任务还留在未知列表里：不会再通知、不会追查
+  r.feed({ jobs: [uncertainJob] }, T0 + 4000);
+  assert.deepEqual(r.keys(), []);
+  assert.deepEqual(pendingJobLookups(r.memory), []);
+  assert.equal(r.notifications.length, 1);
 });
 
-test("jobs: a dismissed unknown card is not reopened when the lookup later reports the cancelled wording", () => {
+test("jobs: an unknown framing job has no workflow record, notifies once and is never looked up", () => {
   const r = runner();
-  r.feed({ jobs: [uncertainJob] }, T0);
-  r.dismiss("job-abnormal:wf-1");
-  r.feed({ outcomes: [{ workflowId: "wf-1", outcome: "stopped", kind: "cancelled" }] }, T0 + 1000);
+  r.feed({ jobs: [{ jobId: "framing-1", workflowId: "", framing: true, unknown: true }] }, T0);
+  assert.deepEqual(pendingJobLookups(r.memory), []);
   assert.deepEqual(r.keys(), []);
   assert.equal(r.notifications.length, 1);
 });
 
-test("jobs: an unknown framing job has no workflow record and is never looked up", () => {
-  const r = runner();
-  r.feed({ jobs: [{ jobId: "framing-1", workflowId: "", framing: true, unknown: true }] }, T0);
-  assert.deepEqual(pendingJobLookups(r.memory), []);
-  assert.equal(r.stack.items[0].title, "雕刻任务状态未知");
-});
-
-test("jobs: once the user confirms the stop and the unknown entry leaves the list, the card is resolved without chasing the workflow", () => {
+test("jobs: once the user confirms the stop and the unknown entry leaves the list, no workflow lookup is chased", () => {
   const r = runner();
   r.feed({ jobs: [runningJob] }, T0);
   r.feed({ jobs: [uncertainJob] }, T0 + 1000);
@@ -831,33 +791,20 @@ test("jobs: once the user confirms the stop and the unknown entry leaves the lis
   assert.equal(r.notifications.length, 1);
 });
 
-test("jobs: after a resume (same id back to running) the stale red card is cleared and the next stop alerts again", () => {
-  for (const upgrade of [false, true]) {
-    const r = runner();
-    r.feed({ jobs: [runningJob] }, T0);
-    r.feed({ jobs: [uncertainJob] }, T0 + 1000);
-    if (upgrade) r.feed({ outcomes: [{ workflowId: "wf-1", outcome: "stopped", kind: "cancelled" }] }, T0 + 1500);
-    assert.deepEqual(r.keys(), ["job-abnormal:wf-1"]);
-
-    // 继续沿用同一个 workflow_id：列表从未知直接回到运行中
-    r.feed({ jobs: [runningJob] }, T0 + 3000);
-    assert.deepEqual(r.keys(), [], `upgrade=${upgrade}`);
-    assert.deepEqual(pendingJobLookups(r.memory), []);
-
-    // 第二次停止要重新提示和通知
-    r.feed({ jobs: [uncertainJob] }, T0 + 6000);
-    assert.deepEqual(r.keys(), ["job-abnormal:wf-1"], `upgrade=${upgrade}`);
-    assert.equal(r.notifications.length, 2, `upgrade=${upgrade}`);
-  }
-});
-
-test("jobs: a dismissed stop does not suppress the stop after a resume", () => {
+test("jobs: after a resume (same id back to running) the unknown tracking clears and the next stop notifies again", () => {
   const r = runner();
-  r.feed({ jobs: [uncertainJob] }, T0);
-  r.dismiss("job-abnormal:wf-1");
-  r.feed({ jobs: [runningJob] }, T0 + 1000);
-  r.feed({ jobs: [uncertainJob] }, T0 + 2000);
-  assert.deepEqual(r.keys(), ["job-abnormal:wf-1"]);
+  r.feed({ jobs: [runningJob] }, T0);
+  r.feed({ jobs: [uncertainJob] }, T0 + 1000);
+  assert.equal(r.notifications.length, 1);
+
+  // 继续沿用同一个 workflow_id：列表从未知直接回到运行中
+  r.feed({ jobs: [runningJob] }, T0 + 3000);
+  assert.deepEqual(r.keys(), []);
+  assert.deepEqual(pendingJobLookups(r.memory), []);
+
+  // 第二次停止要重新发系统通知
+  r.feed({ jobs: [uncertainJob] }, T0 + 6000);
+  assert.deepEqual(r.keys(), []);
   assert.equal(r.notifications.length, 2);
 });
 
@@ -1210,19 +1157,17 @@ test("F5: state.seen remembers job source target so unknown cards and notificati
     assert.deepEqual(r.memory.jobs.seen[running.jobId].target, expectedTarget);
 
     r.feed({ jobs: [uncertain] }, T0 + 1000);
-    assert.equal(r.stack.items[0].title, "雕刻任务状态未知");
-    assert.deepEqual(r.stack.items[0].target, expectedTarget, `${running.jobId} 未知卡首发即指向正确页面`);
+    assert.deepEqual(r.keys(), [], `${running.jobId} 状态未知改由顶部红条显示，不叠 AlertStack`);
     assert.equal(r.notifications.length, 1);
     assert.deepEqual(r.notifications[0].target, expectedTarget, `${running.jobId} 系统通知首发即指向正确页面`);
 
-    // 即使只读查询返回 running / missing（真断线未知，不改口径），目标仍保持原页面，不会退回工作台
-    r.feed({ outcomes: [{ workflowId: running.jobId, outcome: "running" }] }, T0 + 2000);
-    assert.deepEqual(r.stack.items[0].target, expectedTarget);
-
-    // 查到 cancelled 时原地改文案，目标仍保持原页面
-    r.feed({ outcomes: [{ workflowId: running.jobId, outcome: "stopped", kind: "cancelled" }] }, T0 + 3000);
-    assert.equal(r.stack.items[0].title, "雕刻被急停或取消");
-    assert.deepEqual(r.stack.items[0].target, expectedTarget);
+    // 历史任务直接离开列表查到 cancelled 时，AlertStack 红卡目标仍保持原页面
+    const rHist = runner();
+    rHist.feed({ jobs: [running] }, T0);
+    rHist.feed({ jobs: [] }, T0 + 1000);
+    rHist.feed({ outcomes: [{ workflowId: running.jobId, outcome: "stopped", kind: "cancelled" }] }, T0 + 2000);
+    assert.equal(rHist.stack.items[0].title, "雕刻被急停或取消");
+    assert.deepEqual(rHist.stack.items[0].target, expectedTarget);
   }
 });
 
@@ -1345,7 +1290,7 @@ test("jobs: starting a new engraving job clears historical cancelled/failed bann
   r.feed({ jobs: [{ jobId: "f-1", workflowId: "", framing: true, unknown: false }] }, T0 + 3000);
   assert.deepEqual(r.keys(), ["job-abnormal:wf-1"]);
 
-  // 同时存在一个真未知任务 u-1，且新雕刻任务 wf-2 已正式启动：wf-1 历史取消卡自动退场，u-1 未知安全红卡严格保留
+  // 同时存在一个真未知任务 u-1，且新雕刻任务 wf-2 已正式启动：wf-1 历史取消卡自动退场，u-1 保留在 listUnknown 中（由顶部红条显示）
   r.feed(
     {
       jobs: [
@@ -1355,7 +1300,9 @@ test("jobs: starting a new engraving job clears historical cancelled/failed bann
     },
     T0 + 4000,
   );
-  assert.deepEqual(r.keys(), ["job-abnormal:u-1"]);
+  assert.deepEqual(r.keys(), []);
+  assert.equal(r.memory.jobs.listUnknown["u-1"], true);
+  assert.equal(r.notifications.at(-1).category, "job-abnormal");
 });
 
 test("dismissOnAction and isTargetGroupVisibleInFront distinguish one-shot jump notices from live sticky hazards", () => {

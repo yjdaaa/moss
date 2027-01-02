@@ -27,7 +27,7 @@ function SendOverlayDialog({
   const register = run?.register;
   useIsomorphicLayoutEffect(() => register?.(id), [id, register]);
   const isRegistered = Boolean(run?.tracking?.includes(id));
-  if (run && (isRegistered ? (!run.expanded || !run.showSend || run.tracking.at(-1) !== id) : Boolean(run.mustShowAir))) return null;
+  if (run && isRegistered && (!run.expanded || !run.showSend || run.tracking.at(-1) !== id)) return null;
 
   const emergency = onEmergencyStop && (!stage.terminal || keepEmergencyStop);
   const estop = emergency && <EstopButton className="m-ui m-send-estop" id="send-estop" onClick={() => onEmergencyStop()} />;

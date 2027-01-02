@@ -176,6 +176,7 @@ export function Picker({
     if (!open || typeof document === "undefined" || typeof window === "undefined") return undefined;
     const previousFocus = document.activeElement;
     const anchorEl = anchorRef?.current || null;
+    let skipRestoreFocus = false;
     const timer = window.setTimeout(() => {
       const root = popRef.current;
       if (!root) return;
@@ -188,7 +189,17 @@ export function Picker({
     const onOutsideMouseDown = (event) => {
       if (!popRef.current || popRef.current.contains(event.target)) return;
       if (event.target === veilRef.current) return;
+      if (event.target?.closest?.("#emergency-alert-bar")) {
+        // 点红条时立即收起临时下拉（不把焦点抢回旧触发器），避免 --m-z-pop 压住确认框
+        skipRestoreFocus = true;
+      }
       onCloseRef.current?.("outside");
+    };
+
+    const onEmergencyAction = () => {
+      // 键盘在红条触发操作时同样立即收起下拉，避免遮压确认框
+      skipRestoreFocus = true;
+      onCloseRef.current?.("emergency");
     };
 
     const onKeyDown = (event) => {
@@ -273,6 +284,7 @@ export function Picker({
     const ta = typeaheadRef.current;
     window.addEventListener("mousedown", onOutsideMouseDown, true);
     window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("moss:emergency-action", onEmergencyAction);
     return () => {
       window.clearTimeout(timer);
       if (ta.timer) window.clearTimeout(ta.timer);
@@ -280,6 +292,8 @@ export function Picker({
       ta.timer = 0;
       window.removeEventListener("mousedown", onOutsideMouseDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("moss:emergency-action", onEmergencyAction);
+      if (skipRestoreFocus) return;
       if (previousFocus && document.contains(previousFocus) && typeof previousFocus.focus === "function") {
         previousFocus.focus();
       } else if (anchorEl && document.contains(anchorEl)) {

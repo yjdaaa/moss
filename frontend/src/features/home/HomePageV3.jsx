@@ -124,7 +124,6 @@ export function HomePageV3({
   );
   const hasRunCards = runItems.length > 0;
   const pageHeading = resolveHomeRunHeading(runItems);
-  const hasRedBanner = Boolean(homeData.banners?.primary?.bad);
 
   const runningWorkflowIds = useMemo(() => {
     const ids = new Set();
@@ -172,12 +171,7 @@ export function HomePageV3({
       banners={homeData.banners}
       busyAction={resumeBusy ? "resume" : homeData.busyAction}
       hasRunningJob={hasRunningJob}
-      unlockDisabled={homeData.unlockDisabled}
-      unlockDisabledReason={homeData.unlockDisabledReason}
       onOpenConnection={onOpenConnection}
-      onAckAirOff={homeData.acknowledgeAirOff}
-      onAckHalt={homeData.acknowledgeHalt}
-      onUnlockAlarm={homeData.unlockAlarm}
       onResumeWork={onResumeWork}
       onOpenMake={onOpenMake}
       onDismissStopped={homeData.dismissStopped}
@@ -222,13 +216,11 @@ export function HomePageV3({
       <div className="m-page-in is-wide">
         {!phone ? <h1 className="m-page-h1">{pageHeading}</h1> : null}
 
-        {hasRedBanner ? bannerNode : null}
-
         {hasRunCards ? (
           <HomeRunSection run={run} items={runItems} onNavigate={onNavigate} />
         ) : null}
 
-        {!hasRedBanner ? bannerNode : null}
+        {bannerNode}
 
         {hasRunCards ? (
           <div className="m-sec-head m-makes-head">

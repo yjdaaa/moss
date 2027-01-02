@@ -17,6 +17,8 @@ import {
 } from "../shared/job/jobProgressState.js";
 
 const JOB_WAKE_GRACE_MS = 3500;
+/** 停机/气泵确认请求超时上限（毫秒），避免后端挂起一直锁死红条。 */
+export const ACKNOWLEDGE_TIMEOUT_MS = 10_000;
 
 function gcodeFilenameFromUrl(url, fallback) {
   try {
@@ -39,6 +41,7 @@ export function useActiveJobs({
   enabled = true,
   pollMs = JOB_POLL_MS,
   lingerMs = JOB_LINGER_MS,
+  ackTimeoutMs = ACKNOWLEDGE_TIMEOUT_MS,
   getJsonFn = getJson,
   postJsonFn = postJson,
   apiFetchFn = apiFetch,
@@ -59,6 +62,7 @@ export function useActiveJobs({
   const activeJobCountRef = useRef(activeJobCount);
   activeJobCountRef.current = activeJobCount;
   const wakePollRef = useRef(null);
+  const refreshPollRef = useRef(null);
   const wakeUntilRef = useRef(0);
   const lastPayloadRef = useRef(null);
   const layersByWfRef = useRef(new Map());
@@ -71,6 +75,7 @@ export function useActiveJobs({
   depsRef.current = {
     pollMs,
     lingerMs,
+    ackTimeoutMs,
     getJsonFn,
     postJsonFn,
     apiFetchFn,
@@ -170,18 +175,25 @@ export function useActiveJobs({
       if (!cancelled && !document.hidden && keepPolling) {
         timer = setTimeout(poll, depsRef.current.pollMs);
       }
+      return !hadError;
     };
     const wake = () => {
       if (!document.hidden && !cancelled) {
         clearTimeout(timer);
-        void poll();
+        return poll();
       }
+      return Promise.resolve(false);
     };
     const onJobWakeup = () => {
       wakeUntilRef.current = Date.now() + JOB_WAKE_GRACE_MS;
-      wake();
+      void wake();
     };
     wakePollRef.current = wake;
+    refreshPollRef.current = () => {
+      if (cancelled || !alive.current) return Promise.resolve(false);
+      clearTimeout(timer);
+      return poll();
+    };
     void poll();
     document.addEventListener("visibilitychange", wake);
     if (typeof window !== "undefined") {
@@ -191,6 +203,7 @@ export function useActiveJobs({
       cancelled = true;
       alive.current = false;
       wakePollRef.current = null;
+      refreshPollRef.current = null;
       activeController?.abort();
       clearTimeout(timer);
       clearTimeout(lingerTimer.current);
@@ -259,39 +272,67 @@ export function useActiveJobs({
     }
   }, []);
 
-  const acknowledgeStop = useCallback(async (view) => {
-    if (!view?.jobId) return;
-    setBusy(true);
-    setNote("");
-    const res = await depsRef.current.postJsonFn("/api/jobs/acknowledge-stop", acknowledgeStopPayload(view));
-    setBusy(false);
-    if (res?.ok && res?.data?.success) {
-      setJobs((prev) => prev.filter((item) => item.jobId !== view.jobId));
-      setAirAlerts((prev) =>
-        prev.filter((item) => item.jobId !== view.jobId && (!view.target || item.target !== view.target)),
-      );
-      setNote("已确认设备停稳并移除未知状态卡片");
-    } else {
-      setNote(`确认失败：${res?.data?.result || "请重试"}`);
-    }
+  const refreshNow = useCallback(async () => {
+    if (refreshPollRef.current) return Boolean(await refreshPollRef.current());
+    return false;
   }, []);
 
-  const acknowledgeAirOff = useCallback(async (alert) => {
-    if (!alert?.jobId) return;
+  /**
+   * 停机未确认与气泵确认共用单一提交入口：
+   * - 显式传 timeoutMs，超时后如实提示“不知道有没有处理成功”并立刻重读后端；
+   * - 只认 `result.acknowledged === true` 为已确认，不再本地猜删哪些条，统一立刻重读 `/api/jobs/stop-targets` 以后端为准；
+   * - 重读失败保留红条并写明“已提交，正在重新读取”，由既有轮询续拉。
+   */
+  const submitAcknowledge = useCallback(async (payload, okNote) => {
     setBusy(true);
     setNote("");
-    const res = await depsRef.current.postJsonFn("/api/jobs/acknowledge-stop", acknowledgeAirOffPayload(alert));
-    setBusy(false);
-    if (res?.ok && res?.data?.success) {
-      setAirAlerts((prev) =>
-        prev.filter((item) => item.jobId !== alert.jobId && (!alert.target || item.target !== alert.target)),
-      );
-      setJobs((prev) => prev.filter((item) => !(item.stateUnknown && item.jobId === alert.jobId)));
-      setNote("已确认手动关闭气泵");
-    } else {
-      setNote(`确认失败：${res?.data?.result || "请重试"}`);
+    try {
+      const res = await depsRef.current.postJsonFn("/api/jobs/acknowledge-stop", payload, {
+        timeoutMs: depsRef.current.ackTimeoutMs,
+      });
+      if (res?.timedOut) {
+        void refreshNow();
+        const err = "确认请求超时，不知道有没有处理成功，正在重新读取最新状态";
+        setNote(`确认超时：${err}`);
+        return { ok: false, timedOut: true, error: err };
+      }
+      if (res?.ok && res?.data?.success) {
+        const acked = res.data.result?.acknowledged === true;
+        const synced = await refreshNow();
+        if (!acked) {
+          const err = synced ? "状态已变化，请核对当前提醒" : "状态已变化，正在重新读取";
+          setNote(err);
+          return { ok: false, error: err };
+        }
+        if (!synced) {
+          const err = "已提交，正在重新读取";
+          setNote(err);
+          return { ok: false, error: err };
+        }
+        setNote(okNote);
+        return { ok: true };
+      }
+      const err = (typeof res?.data?.result === "string" && res.data.result) || "确认失败，请重试";
+      setNote(`确认失败：${err}`);
+      return { ok: false, error: err };
+    } catch (e) {
+      const err = e?.message || "连接异常，请重试";
+      setNote(`确认失败：${err}`);
+      return { ok: false, error: err };
+    } finally {
+      setBusy(false);
     }
-  }, []);
+  }, [refreshNow]);
+
+  const acknowledgeStop = useCallback(async (view) => {
+    if (!view?.jobId) return { ok: false, error: "缺少任务编号" };
+    return submitAcknowledge(acknowledgeStopPayload(view), "已确认设备停稳");
+  }, [submitAcknowledge]);
+
+  const acknowledgeAirOff = useCallback(async (alert) => {
+    if (!alert?.jobId) return { ok: false, error: "缺少任务编号" };
+    return submitAcknowledge(acknowledgeAirOffPayload(alert), "已确认手动关闭气泵");
+  }, [submitAcknowledge]);
 
   const downloadGcode = useCallback(async (view) => {
     if (!view?.workflowId) {
@@ -346,6 +387,7 @@ export function useActiveJobs({
     controlFraming,
     acknowledgeStop,
     acknowledgeAirOff,
+    refreshNow,
     downloadGcode,
   };
 }

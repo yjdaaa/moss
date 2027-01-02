@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect } from "react";
 import { getTopmostModalContainer, isTopmostModalBackdrop } from "./AppDialog.jsx";
+import { getVisibleEmergencyBarFocusables } from "./modalStack.js";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
@@ -109,25 +110,28 @@ export function resolveModalCleanupFocus({ topModal, previousFocus, activeElemen
   return null;
 }
 
-/**
- * 在当前顶层模态框内处理 Tab / Shift+Tab 焦点循环（纯逻辑，便于单测）。
- * 返回将被聚焦的目标元素（若无需拦截则返回 null）。
- */
-export function resolveModalTabWrap({ dialogEl, activeElement, shiftKey = false }) {
+export function resolveModalTabWrap({ dialogEl, activeElement, shiftKey = false, doc = globalThis.document }) {
   if (!dialogEl || typeof dialogEl.querySelectorAll !== "function") return null;
-  const focusables = Array.from(dialogEl.querySelectorAll(MODAL_FOCUSABLE_SELECTOR));
+  const dialogFocusables = Array.from(dialogEl.querySelectorAll(MODAL_FOCUSABLE_SELECTOR));
+  const barFocusables = getVisibleEmergencyBarFocusables(MODAL_FOCUSABLE_SELECTOR, doc);
+  const focusables = barFocusables.length > 0 ? [...dialogFocusables, ...barFocusables] : dialogFocusables;
   if (focusables.length === 0) return null;
   const first = focusables[0];
   const last = focusables[focusables.length - 1];
-  const contains = typeof dialogEl.contains === "function" ? dialogEl.contains(activeElement) : focusables.includes(activeElement);
-  if (!contains || activeElement === dialogEl) {
+  const barEl = barFocusables.length > 0 ? doc?.getElementById?.("emergency-alert-bar") : null;
+  const inDialog = typeof dialogEl.contains === "function" ? dialogEl.contains(activeElement) : dialogFocusables.includes(activeElement);
+  const inBar = Boolean(barEl && typeof barEl.contains === "function" && barEl.contains(activeElement));
+  if ((!inDialog && !inBar) || activeElement === dialogEl || activeElement === barEl) {
     return shiftKey ? last : first;
   }
-  if (shiftKey && activeElement === first) {
-    return last;
-  }
-  if (!shiftKey && activeElement === last) {
-    return first;
+  const idx = focusables.indexOf(activeElement);
+  if (idx === -1) return shiftKey ? last : first;
+  if (shiftKey && idx === 0) return last;
+  if (!shiftKey && idx === focusables.length - 1) return first;
+  // 跨弹窗与红条交界时显式接管，避免浏览器按 DOM 顺序跑出当前弹窗之外
+  if (barFocusables.length > 0) {
+    if (!shiftKey && idx === dialogFocusables.length - 1) return barFocusables[0];
+    if (shiftKey && idx === dialogFocusables.length) return dialogFocusables[dialogFocusables.length - 1];
   }
   return null;
 }

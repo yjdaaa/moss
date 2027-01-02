@@ -1,13 +1,10 @@
 import React, { useCallback, useState } from "react";
 import {
-  AlertTriangle,
   AudioLines,
   Box,
   Camera,
   Cpu,
-  OctagonAlert,
   SlidersHorizontal,
-  Wind,
 } from "lucide-react";
 import { postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../ui/appDialog.js";
@@ -115,83 +112,6 @@ export function useLaserDisconnect({ hasInflightJob = false, setConnectionStatus
   return { disconnecting, handleDisconnect };
 }
 
-/** 气泵未关、停机未确认、雕刻机报警三类首屏红色告警卡。 */
-export function LaserAlerts({ connectionStatus, activeJobs, airAlerts, homeData }) {
-  const connected = connectionStatus?.connected === true;
-  const isAlarm = connected && connectionStatus?.liveStatus?.state === "Alarm";
-  const unknownJob = Array.isArray(activeJobs) ? activeJobs.find((j) => j?.stateUnknown) : null;
-  const firstAirAlert = Array.isArray(airAlerts) && airAlerts.length > 0 ? airAlerts[0] : null;
-
-  return (
-    <>
-      {firstAirAlert ? (
-        <Group>
-          <div className="m-alarm-card" role="alert" data-testid="device-alert-air">
-            <Wind className="m-alarm-card-ic" aria-hidden="true" />
-            <div className="m-alarm-card-body">
-              <b>请手动关闭气泵</b>
-              <small>{firstAirAlert.hint}</small>
-            </div>
-            {firstAirAlert.canAcknowledge ? (
-              <Button
-                size="sm"
-                variant="danger"
-                busy={homeData?.busyAction === "air-off"}
-                onClick={() => void homeData?.acknowledgeAirOff?.(firstAirAlert)}
-              >
-                我已关闭气泵
-              </Button>
-            ) : null}
-          </div>
-        </Group>
-      ) : null}
-
-      {unknownJob ? (
-        <Group>
-          <div className="m-alarm-card" role="alert" data-testid="device-alert-halt">
-            <OctagonAlert className="m-alarm-card-ic" aria-hidden="true" />
-            <div className="m-alarm-card-body">
-              <b>设备停机结果未确认</b>
-              <small>到机器旁看看，激光灭了、激光头停稳了，再点「已确认停稳」。</small>
-            </div>
-            {unknownJob.canAcknowledgeStop ? (
-              <Button
-                size="sm"
-                variant="pri"
-                busy={homeData?.busyAction === "halt"}
-                onClick={() => void homeData?.acknowledgeHalt?.(unknownJob)}
-              >
-                已确认停稳
-              </Button>
-            ) : null}
-          </div>
-        </Group>
-      ) : null}
-
-      {isAlarm ? (
-        <Group>
-          <div className="m-alarm-card" role="alert" data-testid="device-alert-alarm">
-            <AlertTriangle className="m-alarm-card-ic" aria-hidden="true" />
-            <div className="m-alarm-card-body">
-              <b>雕刻机报警了</b>
-              <small>先看看激光头有没有卡住东西，再解除。解除后位置会丢，要重新对准。</small>
-            </div>
-            <Button
-              size="sm"
-              variant="pri"
-              disabled={homeData?.unlockDisabled}
-              busy={homeData?.busyAction === "unlock"}
-              onClick={() => void homeData?.unlockAlarm?.()}
-            >
-              解除报警
-            </Button>
-          </div>
-        </Group>
-      ) : null}
-    </>
-  );
-}
-
 /** 电脑两栏 · 设备左栏导航（雕刻机、小智、摄像头、立体看看）。 */
 export function DeviceSplitNav({
   activeSection = "laser",
@@ -268,7 +188,6 @@ export function DeviceHome({
   activeJobs = [],
   airAlerts = [],
   hasInflightJob = false,
-  homeData = null,
   onNavigate,
   onOpenConnection,
 }) {
@@ -278,7 +197,7 @@ export function DeviceHome({
       <div className="m-page-in">
         {!phone ? <h1 className="m-page-h1">设备</h1> : null}
 
-        <LaserConnectionCard {...{ connectionStatus, setConnectionStatus, activeJobs, airAlerts, hasInflightJob, homeData, onOpenConnection }} />
+        <LaserConnectionCard {...{ connectionStatus, setConnectionStatus, activeJobs, airAlerts, hasInflightJob, onOpenConnection }} />
 
         <Group>
           <Row
@@ -324,7 +243,7 @@ export function DeviceHome({
 }
 
 export function LaserConnectionCard({
-  connectionStatus, setConnectionStatus, activeJobs, airAlerts, hasInflightJob, homeData, onOpenConnection,
+  connectionStatus, setConnectionStatus, activeJobs, airAlerts, hasInflightJob, onOpenConnection,
 }) {
   const { disconnecting, handleDisconnect } = useLaserDisconnect({ hasInflightJob, setConnectionStatus });
   const connected = connectionStatus?.connected === true;
@@ -338,10 +257,7 @@ export function LaserConnectionCard({
     : "给机器通电，和电脑连同一个 Wi-Fi，或者插 USB 线";
 
   return (
-    <>
-      <LaserAlerts {...{ connectionStatus, activeJobs, airAlerts, homeData }} />
-
-      <Group>
+    <Group>
         {connected ? (
           <Row
             tile={<Tile tone={hasBad ? "red" : "blue"} status icon={<Cpu />} />}
@@ -377,6 +293,5 @@ export function LaserConnectionCard({
           />
         )}
       </Group>
-    </>
   );
 }

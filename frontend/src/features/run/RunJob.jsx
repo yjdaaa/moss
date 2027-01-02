@@ -103,10 +103,6 @@ export function RunJob({ view, index, work, machineName = "", autoTuneNonce = 0,
         {subtitleParts.length > 0 && <div className="m-run-sub">{subtitleParts.join(" · ")}</div>}
       </div>
       {!dryRun && progress?.dry_run === true && <strong className="m-run-dry">空跑，不出光</strong>}
-      {stateUnknown && <div role="alert" className="m-run-warning">
-        请到机器旁检查，确认激光已熄灭、激光头停稳。必要时按实体急停。
-        {!view.canAcknowledgeStop && "请在电脑端确认停稳。"}
-      </div>}
       <div className="m-run-progress">
         {!stale && view.percent !== null && <ProgressBar value={view.percent} status={view.paused ? "paused" : "active"} />}
         <div className="m-run-times m-num">

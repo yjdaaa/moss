@@ -554,7 +554,7 @@ try {
   );
 
   // 模拟断线且后续走边框清掉了 jobs，仅剩持续性 manual_air_off_alerts：
-  // 作业坞与顶部醒目提示均须保持显示“请手动关闭气泵”，不自动消失，点「我已关闭气泵」后清除
+  // 全站唯一顶部红条必须显示“请手动关闭气泵”、无关闭叉号、Esc 不消失，且任务面板与 AlertStack 不再重复叠卡
   state.jobs = [];
   state.manualAirOffAlerts = [
     {
@@ -564,25 +564,23 @@ try {
       created_at: now + 5,
     },
   ];
-  const dockAirAlert = page.locator("#job-air-off-alert-0");
-  const topAirAlert = page.locator("#alert-stack [data-category='manual-air-off']");
-  await dockAirAlert.waitFor({ state: "visible", timeout: 8_000 });
-  await topAirAlert.waitFor({ state: "visible", timeout: 8_000 });
-  assert.match(await dockAirAlert.innerText(), /请手动关闭气泵/);
-  assert.match(await dockAirAlert.innerText(), /软件无法确保已发送 M9 关闭气泵/);
-  assert.equal(await topAirAlert.getAttribute("data-severity"), "action");
-  assert.equal(await topAirAlert.locator("[data-testid=alert-close]").count(), 0, "手动关气泵提醒在确认前不提供跳过关闭按钮");
+  const emergencyBar = page.locator("#emergency-alert-bar");
+  await emergencyBar.waitFor({ state: "visible", timeout: 8_000 });
+  assert.match(await emergencyBar.innerText(), /请手动关闭气泵/);
+  assert.match(await emergencyBar.innerText(), /软件不能确认气泵已关/);
+  assert.equal(await page.locator("#job-air-off-alert-0").count(), 0, "任务面板不再重复渲染气泵提醒");
+  assert.equal(await page.locator("#alert-stack [data-category='manual-air-off']").count(), 0, "AlertStack 不再重复渲染气泵提醒");
+  assert.equal(await emergencyBar.locator('[aria-label="关闭"], [data-testid="alert-close"]').count(), 0, "手动关气泵红条在确认前不提供跳过关闭按钮");
 
   // 等待并按 Escape：提示不自动消失
   await page.keyboard.press("Escape");
   await page.evaluate(() => new Promise((r) => setTimeout(() => requestAnimationFrame(r), 150)));
-  assert.equal(await dockAirAlert.isVisible(), true);
-  assert.equal(await topAirAlert.isVisible(), true);
+  assert.equal(await emergencyBar.isVisible(), true);
 
-  // 点击作业坞「我已关闭气泵」-> 调用 /api/jobs/acknowledge-stop 并同步清除作业坞与顶部醒目提示
-  await page.locator("#job-air-off-ack-0").click();
-  await dockAirAlert.waitFor({ state: "detached", timeout: 5_000 });
-  await topAirAlert.waitFor({ state: "detached", timeout: 5_000 });
+  // 点击顶部红条「我已关闭气泵」并二次确认 -> 调用 /api/jobs/acknowledge-stop 并清除顶部红条
+  await page.getByTestId("emergency-primary-action").click();
+  await page.getByTestId("app-dialog").locator('[data-dialog-action="confirm"]').click();
+  await emergencyBar.waitFor({ state: "detached", timeout: 5_000 });
   assert.deepEqual(state.ackRequests, [{ job_id: "wf-layered-1", confirmed: true }]);
 
   // =========================================================================

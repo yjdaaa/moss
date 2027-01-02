@@ -130,7 +130,14 @@ export function ApprovalCenter({
           {pending.length > 1 && <p>还有 {pending.length - 1} 个请求等待处理</p>}
           <div className="m-request-intro"><ShieldAlert />{plainRiskHint(shown.kind)}</div>
           <RequestDetails prefix="approval" workflow={isWorkflow} details={details} previewUrl={previewUrl}
-            summary={shown.summary} target={targetText(shown.target)} />
+            summary={shown.summary} target={targetText(shown.target)}>
+            {shown.summary && details?.content && details.content !== shown.summary ? (
+              <>
+                <dt>请求说明</dt>
+                <dd>{shown.summary}</dd>
+              </>
+            ) : null}
+          </RequestDetails>
           {shown.kind === "external_tool" && (
             <div className="m-request-note">
               <b>参数预览（敏感字段已隐藏，长内容可能截断）</b>
@@ -159,12 +166,6 @@ export function ApprovalCenter({
           <div className="m-request-more">
             <Disclosure title="详细" id="approval-more-details" summary={sourceLabel(shown.source, shown.session_id)} keepMounted>
               <dl className="m-request-more-kv">
-                {shown.summary && details?.content && details.content !== shown.summary && (
-                  <>
-                    <dt>请求说明</dt>
-                    <dd>{shown.summary}</dd>
-                  </>
-                )}
                 {details?.powerRaw && !details?.layers?.length && (
                   <>
                     <dt>原始功率</dt>

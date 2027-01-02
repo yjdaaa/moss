@@ -82,7 +82,6 @@ export function AlertStack({ shown = [], more = 0, onAction = null, onDismiss = 
                 <Button
                   size="sm"
                   data-testid="alert-action"
-                  id={item.category === "manual-air-off" ? "alert-manual-air-off-ack" : undefined}
                   onClick={() => onAction(item)}
                 >
                   {item.actionLabel}

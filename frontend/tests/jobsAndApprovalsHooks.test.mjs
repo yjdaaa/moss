@@ -73,6 +73,7 @@ test("useActiveJobs：取消先确认、走边框暂停/停止免确认而继续
     let confirmAnswer = false;
     let resolveConfirm = null;
 
+    let serverAir = [{ job_id: "wf-air", target: "COM3", hint: "请关气泵", can_acknowledge: true }];
     const host = createHookHost(() =>
       useActiveJobs({
         activeJobCount: 0,
@@ -87,12 +88,16 @@ test("useActiveJobs：取消先确认、走边框暂停/停止免确认而继续
                 { job_id: "wf-cut", workflow_id: "wf-cut", state: "running", lines_sent: 10, total_lines: 50, can_cancel: true },
                 { job_id: "framing-1", state: "running", framing: true, paused: true, target: "COM3" },
               ],
-              manual_air_off_alerts: [{ job_id: "wf-air", target: "COM3", hint: "请关气泵", can_acknowledge: true }],
+              manual_air_off_alerts: serverAir,
             },
           },
         }),
         postJsonFn: async (url, body) => {
           posts.push({ url, body });
+          if (url === "/api/jobs/acknowledge-stop") {
+            serverAir = serverAir.filter((a) => a.job_id !== body.job_id);
+            return { ok: true, status: 200, data: { success: true, result: { acknowledged: true, air_off_acknowledged: true } } };
+          }
           if (body?.action === "resume") {
             return { ok: true, status: 202, data: { success: false, detail: { error_code: "approval_required" } } };
           }

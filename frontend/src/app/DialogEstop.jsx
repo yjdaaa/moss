@@ -28,7 +28,21 @@ function measure() {
   const rect = button?.getBoundingClientRect();
   // 没有顶栏（配对页、单组件夹具）
   if (!rect?.width || !rect.height) return null;
-  document.documentElement.style.setProperty("--estop-safe-top", `${Math.ceil(rect.bottom) + SAFE_GAP}px`);
+  const topBarRect = document.querySelector(".m-top")?.getBoundingClientRect();
+  const phoneStatusRect = document.querySelector(".m-phone-status")?.getBoundingClientRect();
+  const estopSafeTop = Math.ceil(rect.bottom) + SAFE_GAP;
+  const navBarBottom = topBarRect?.height ? Math.ceil(topBarRect.bottom) + 4 : estopSafeTop;
+  const statusBottom = phoneStatusRect?.height ? Math.ceil(phoneStatusRect.bottom) + 4 : estopSafeTop;
+  const emergencyTop = Math.max(estopSafeTop, navBarBottom, statusBottom);
+  document.documentElement.style.setProperty("--m-nav-estop-safe-top", `${emergencyTop}px`);
+
+  // 全站唯一紧急红条可见时，把所有弹窗的 --estop-safe-top 统一推到红条主条下方，确保弹窗内容避让红条
+  const emergencyHead = document.getElementById("emergency-alert-bar-head");
+  const emgRect = emergencyHead?.getBoundingClientRect();
+  const safeTop = emgRect?.height > 0
+    ? Math.max(estopSafeTop, Math.ceil(emgRect.bottom) + SAFE_GAP)
+    : estopSafeTop;
+  document.documentElement.style.setProperty("--estop-safe-top", `${safeTop}px`);
   // 发送面板沿用自己的急停回调，在顶栏原位显示，保持触屏与键盘只有一个可点入口。
   const overlayEstop = document.getElementById("send-estop");
   if (overlayEstop) {
@@ -136,9 +150,10 @@ export function DialogEstop() {
     });
     // 顶栏换行、侧栏收起都会挪动急停
     const sizes = new ResizeObserver(schedule);
-    for (const el of document.querySelectorAll(".m-top, [data-estop-anchor], #nav-estop")) sizes.observe(el);
+    for (const el of document.querySelectorAll(".m-top, .m-phone-status, [data-estop-anchor], #nav-estop")) sizes.observe(el);
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, { capture: true, passive: true });
+    window.addEventListener("moss:emergency-bar-layout", schedule);
     document.addEventListener("transitionend", schedule, true);
     document.addEventListener("animationend", schedule, true);
     return () => {
@@ -154,9 +169,11 @@ export function DialogEstop() {
       sizes.disconnect();
       window.removeEventListener("resize", schedule);
       window.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("moss:emergency-bar-layout", schedule);
       document.removeEventListener("transitionend", schedule, true);
       document.removeEventListener("animationend", schedule, true);
       document.documentElement.style.removeProperty("--estop-safe-top");
+      document.documentElement.style.removeProperty("--m-nav-estop-safe-top");
     };
   }, []);
 

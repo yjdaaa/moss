@@ -129,7 +129,7 @@ function JobCard({ item, run, compact, onNavigate, isSingleRoot }) {
   const isDryRun = Boolean(run.dryRun || progress?.dry_run === true);
   const isSd = progress?.mode === "sd_offline";
   const allowTune = canTuneHomeJob(view, progress, stale);
-  const showCamera = Boolean(run.cameraEnabled && !run.mustShowAir);
+  const showCamera = Boolean(run.cameraEnabled);
   const btnSize = compact ? "md" : "big";
   const staleEta = "机器可能仍在运行，请到现场确认";
   const openPanel = () => (run.openTask ? run.openTask() : run.open?.());

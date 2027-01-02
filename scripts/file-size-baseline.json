@@ -594,7 +594,7 @@
     },
     "frontend/src/shared/alerts/alertsState.js": {
       "kind": "prod",
-      "max_lines": 1347
+      "max_lines": 1280
     },
     "frontend/src/shared/device/machineProfileSync.js": {
       "kind": "prod",

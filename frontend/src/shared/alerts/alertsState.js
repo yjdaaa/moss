@@ -178,7 +178,6 @@ export function emptyMemory() {
     devices: { pending: [] },
     voiceCamera: { count: null },
     lowDisk: false,
-    airOff: { ids: [] },
     push: { firmware: {}, wake: {}, cancelled: {}, failed: {} },
   };
 }
@@ -365,23 +364,6 @@ function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
       || (isAlertTarget(state.seen[key]?.target) ? state.seen[key].target : null)
       || (isAlertTarget(lookup.target) ? lookup.target : null)
       || jobTargetFromId(key);
-    if (lookup.forUnknown) {
-      // 列表里的“状态未知”：后端把每次取消 / 失败都先记成“无法证明已停”。查到明确的 cancelled / failed 就改口径
-      // （同一张卡原地改字，不再发第二条系统通知）；其余结果都不能证明什么，保持“状态未知”，不猜
-      if (item.outcome === "stopped" && state.abnormal[key]) {
-        delete state.lookups[key];
-        const kind = item.kind === "cancelled" ? "cancelled" : "failed";
-        state.abnormal[key] = kind;
-        events.push(raise(abnormalAlert(key, kind, now, jobTarget)));
-      } else {
-        if (outcomeTarget && state.abnormal[key] === "unknown") {
-          events.push(raise(abnormalAlert(key, "unknown", now, jobTarget)));
-        }
-        lookup.attempts += 1;
-        if (lookup.attempts >= LOOKUP_MAX_ATTEMPTS) delete state.lookups[key];
-      }
-      continue;
-    }
     if (item.outcome === "completed") {
       delete state.lookups[key];
       if (state.abnormal[key]) {
@@ -436,21 +418,13 @@ function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
       || jobTargetFromId(workflowId || key);
     // 取消 / 失败的任务会以同一个编号转进“状态未知”列表且不带 workflow_id：保留之前见过的 workflowId 与来源目标
     state.seen[key] = { workflowId, framing: Boolean(job.framing), target: jobTarget };
-    const pending = state.lookups[key];
-    if (pending && !(job.unknown && pending.forUnknown)) delete state.lookups[key];
+    if (state.lookups[key]) delete state.lookups[key];
     if (job.unknown) {
       if (!state.abnormal[key]) {
         state.abnormal[key] = "unknown";
         state.listUnknown[key] = true;
-        // 只读查一次它的 workflow 状态，用来判断这次是取消、失败还是真的不知道；走边框没有 workflow 记录，不查
-        if (!job.framing) {
-          state.lookups[key] = { workflowId: workflowId || key, attempts: 0, forUnknown: true, target: jobTarget };
-        }
-        events.push(
-          raise(abnormalAlert(key, "unknown", now, jobTarget), {
-            notify: { category: "job-abnormal", count: 1, target: jobTarget },
-          }),
-        );
+        // 停机结果未确认已由全站唯一顶部红条（EmergencyAlertBar）统一显示与确认；这里只发系统通知，不再在 AlertStack 叠红卡
+        events.push({ type: "notify", notify: { category: "job-abnormal", count: 1, target: jobTarget } });
       }
     } else if (state.abnormal[key]) {
       // 任务又在运行了（继续沿用同一个 workflow_id）：旧的红色提示作废，之后再停要重新提示
@@ -988,44 +962,6 @@ function detectPushes(memory, { firmware = null, wake = null, nowSec = 0, hadFai
   return events;
 }
 
-/**
- * S2 / r96 断线、结果未知或急停兜底失败后的手动关气泵提醒：
- * 作为需处理（黄色粘性）提示显示，不自动消失、不允许未经确认关闭，直到操作者点「我已关闭气泵」经后端确认清除。
- */
-function detectManualAirOff(memory, airAlerts, now) {
-  if (!Array.isArray(airAlerts)) return [];
-  if (!memory.airOff) memory.airOff = { ids: [] };
-  const list = airAlerts.filter((item) => item && typeof item.jobId === "string" && item.jobId.trim());
-  if (list.length === 0) {
-    memory.airOff.ids = [];
-    return [resolve("manual-air-off")];
-  }
-  const ids = [...new Set(list.map((item) => item.jobId.trim()))];
-  const known = new Set(memory.airOff.ids || []);
-  const rose = ids.some((id) => !known.has(id));
-  memory.airOff.ids = ids;
-  const first = list[0];
-  const canAck = list.some((item) => item.canAcknowledge !== false);
-  const title = list.length > 1 ? `请手动关闭气泵（${list.length} 台设备）` : "请手动关闭气泵";
-  const detail = first.hint
-    || "连接中断或停机未确认，软件无法确保已发送 M9 关闭气泵，请立即到机器旁检查并手动关闭气泵";
-  const alert = {
-    ...makeAlert({
-      key: "manual-air-off",
-      category: "manual-air-off",
-      severity: SEVERITY.ACTION,
-      title,
-      detail: first.target ? `${first.target} · ${detail}` : detail,
-      count: list.length,
-      actionLabel: canAck ? "我已关闭气泵" : "",
-      target: canAck ? { kind: "ack-air-off", jobIds: ids } : null,
-      now,
-    }),
-    requireAck: true,
-  };
-  return [raise(alert, { reopen: rose, notify: null })];
-}
-
 // ---------------------------------------------------------------------------
 // 总入口：快照 → 事件。快照里缺的部分表示“这次没更新”，对应类别不动。
 // ---------------------------------------------------------------------------
@@ -1044,9 +980,6 @@ export function detectAlerts(memory, snapshot, now) {
   if (approvalInput !== undefined) events.push(...detectApprovals(next, approvalInput, now));
   if (snap.jobs !== undefined || snap.outcomes !== undefined) {
     events.push(...detectJobs(next, { jobs: snap.jobs, outcomes: snap.outcomes }, now));
-  }
-  if (snap.manualAirOff !== undefined) {
-    events.push(...detectManualAirOff(next, snap.manualAirOff, now));
   }
   const builtin = snap.builtin && typeof snap.builtin === "object" ? snap.builtin : null;
   if (snap.voiceRun) {

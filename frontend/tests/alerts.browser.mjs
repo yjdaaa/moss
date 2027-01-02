@@ -306,25 +306,57 @@ try {
   assert.equal(await page.locator("#alert-stack [data-category='job-done']").count(), 0, "淡出后不会再弹");
 
   // 5b. 排在前 4 条粘性提示后（折叠在 [data-testid=alert-more] 中）延迟挂载的完成提示：露出时进度条按 expiresAt 剩余时间负延迟对齐，不重算满 8 秒
+  state.approvalSig = "ap-fill-5b";
   state.jobs = [
-    { job_id: "u-1", state: "unknown", mode: "network", target: "127.0.0.1:2301" },
-    { job_id: "u-2", state: "unknown", mode: "network", target: "127.0.0.1:2301" },
-    { job_id: "u-3", state: "unknown", mode: "network", target: "127.0.0.1:2301" },
-    { job_id: "u-4", state: "unknown", mode: "network", target: "127.0.0.1:2301" },
     { job_id: "job-late", workflow_id: "wf-late", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 80, total_lines: 100, elapsed_ms: 10_000 },
   ];
-  await page.clock.fastForward(1_100);
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent("moss:voice-builtin-status", {
+        detail: {
+          command: "voice_builtin_status",
+          status: {
+            running: true,
+            devices: [],
+            process_trace_low_disk: true,
+            local: {
+              models: [{ id: "m-5b", label: "占位模型", installed: false, progress: { state: "downloading" } }],
+              laya_setup: { state: "running" },
+            },
+          },
+        },
+      }),
+    );
+    window.dispatchEvent(
+      new CustomEvent("moss:voice-builtin-status", {
+        detail: {
+          command: "voice_builtin_status",
+          status: {
+            running: true,
+            devices: [],
+            process_trace_low_disk: true,
+            local: {
+              models: [{ id: "m-5b", label: "占位模型", installed: false, progress: { state: "failed" } }],
+              laya_setup: { state: "failed" },
+            },
+          },
+        },
+      }),
+    );
+  });
+  await page.clock.fastForward(3_100);
   await page.waitForFunction(() => document.querySelectorAll("#alert-stack [data-category]").length === 4, null, { timeout: 15_000 });
   await page.locator('#job-progress-dock [title="任务标识：wf-late"]').waitFor({ timeout: 5_000 });
   await flushUi();
   state.workflowStatus["wf-late"] = "completed";
-  state.jobs = state.jobs.filter((j) => j.job_id !== "job-late");
+  state.jobs = [];
   await page.clock.fastForward(1_100);
   await page.locator("#alert-stack [data-testid=alert-more]").waitFor({ timeout: 15_000 });
   assert.equal(await doneAlert.count(), 0, "前 4 条满额时完成提示暂在折叠区尚未挂载");
   await page.clock.fastForward(2_200);
-  state.jobs = [];
-  await page.clock.fastForward(1_100);
+  // 解除占位审批让延迟挂载的完成提示露出
+  state.approvalSig = "";
+  await page.clock.fastForward(3_100);
   await doneAlert.waitFor({ timeout: 10_000 });
   const lateMountDelaySec = await doneAlert.locator("[data-testid=alert-progress]").evaluate((el) => parseFloat(getComputedStyle(el).animationDelay));
   assert.ok(
@@ -350,6 +382,26 @@ try {
     lateElapsedClock < 6_800,
     `延迟挂载的完成提示按原 expiresAt 到点消失，不会再多留整 8 秒（elapsed=${lateElapsedClock}ms）`,
   );
+  // 还原 5b 占位提示，保持后续步骤 6 干净
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent("moss:voice-builtin-status", {
+        detail: {
+          command: "voice_builtin_status",
+          status: {
+            running: true,
+            devices: [],
+            process_trace_low_disk: false,
+            local: {
+              models: [{ id: "m-5b", label: "占位模型", installed: true, progress: { state: "idle" } }],
+              laya_setup: { state: "cancelled" },
+            },
+          },
+        },
+      }),
+    );
+  });
+  await page.waitForFunction(() => document.querySelectorAll("#alert-stack [data-category]").length === 0, null, { timeout: 5_000 });
 
   // 6. 雕刻异常停止：红色 role=alert、粘住；Esc 关掉后同一件事不再弹
   state.jobs = [{ job_id: "job-2", workflow_id: "wf-2", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 10, total_lines: 100, elapsed_ms: 5_000 }];
@@ -375,73 +427,57 @@ try {
   assert.deepEqual(writes(), [], "整个过程没有任何写请求");
 
   // 6b. 真实取消流程：后端把取消 / 失败任务以同一 id 移入 unknown 列表（不带 workflow_id），
-  // 在首页时与首页停稳横幅合并为一条（保留原因与下一步，不重复叠卡）；切到其他页时顶部红卡“雕刻任务状态未知”立现，
-  // 只读状态查询返回 cancelled 后同一张卡原地改为“雕刻被急停或取消”、不再发第二条通知
+  // 全站统一由顶部红条（#emergency-alert-bar）显示与确认，不重复在首页横条或 AlertStack 叠卡，
+  // 同时系统通知仍按原口径触发一次并去重；两台同时未停稳时在红条里全部保留（主条 + “还有 1 条”），一条不吞。
   await page.evaluate(() => {
     window.__focused = false;
   });
   const notifiedBeforeCancel = notified.length;
+  const emergencyBar = page.locator("#emergency-alert-bar");
   state.workflowStatus["wf-3"] = "sending";
   state.jobs = [{ job_id: "wf-3", workflow_id: "wf-3", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 20, total_lines: 100, elapsed_ms: 6_000 }];
   await waitJobSeen("wf-3");
   state.jobs = [{ job_id: "wf-3", state: "unknown", mode: "network", target: "127.0.0.1:2301" }];
   await page.clock.fastForward(1_100);
-  const homeHalt = page.locator('[data-banner-kind="halt"]');
-  await homeHalt.waitFor({ timeout: 15_000 });
-  assert.match(await homeHalt.innerText(), /连接可能中断.*已经停稳/s, "首页停稳横幅保留原因与下一步");
-  assert.equal(await abnormal.count(), 0, "首页停稳横幅可见时不重复叠放同一条顶部红卡");
+  await emergencyBar.waitFor({ timeout: 15_000 });
+  assert.match(await emergencyBar.innerText(), /连接可能中断.*已确认停稳/s, "顶部红条展示停机未确认原因与下一步");
+  assert.equal(await page.locator('[data-banner-kind="halt"]').count(), 0, "首页不再渲染旧停稳横幅");
+  assert.equal(await abnormal.count(), 0, "AlertStack 不再重复叠放停机未确认红卡");
   await waitUntil(() => notified.length > notifiedBeforeCancel);
   assert.equal(notified.length, notifiedBeforeCancel + 1, "转入状态未知时发一次系统通知");
   assert.deepEqual(notified.at(-1), { category: "job-abnormal", count: 1 });
 
-  // 切到其他页时顶部红卡立现，且状态查清后同一张卡原地改字、不再发第二条通知
+  // 切到其他页时顶部红条始终保留，AlertStack 仍不叠卡，也不发第二条通知
   await page.locator("nav.m-ftabs button", { hasText: "材料" }).click();
-  await abnormal.waitFor({ timeout: 15_000 });
-  assert.equal(await abnormal.count(), 1);
-  assert.match(await abnormal.innerText(), /雕刻任务状态未知/);
+  await flushUi();
+  assert.equal(await emergencyBar.isVisible(), true);
+  assert.equal(await abnormal.count(), 0);
 
-  state.workflowStatus["wf-3"] = "cancelled";
-  await page.clock.fastForward(1_600);
-  await page.waitForFunction(
-    () => document.querySelector("#alert-stack [data-category='job-abnormal']")?.textContent?.includes("雕刻被急停或取消"),
-    null,
-    { timeout: 15_000 },
-  );
   const stopHitsBeforeCancelCheck = stopTargetsHits;
   const sysHitsBeforeCancelCheck = systemInfoHits;
   await advanceClock(3_200);
   await waitUntil(() => stopTargetsHits > stopHitsBeforeCancelCheck && systemInfoHits > sysHitsBeforeCancelCheck);
   await flushUi();
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  assert.equal(await abnormal.count(), 1, "同一张红卡原地改字不叠第二张");
-  assert.equal(notified.length, notifiedBeforeCancel + 1, "改口径后不再发第二条系统通知");
-  assert.deepEqual(writes(), [], "只读查询 workflow 状态，不发任何写请求");
-  // 点「去查看」回到首页，切回首页后与首页停稳横幅合并为一条
-  await abnormal.locator("button[data-testid=alert-action]").filter({ hasText: "去查看" }).click();
-  await homeHalt.waitFor({ timeout: 5_000 });
-  assert.equal(await abnormal.count(), 0);
+  assert.equal(notified.length, notifiedBeforeCancel + 1, "停机未确认保持期间不再发第二条系统通知");
+  assert.deepEqual(writes(), [], "只读轮询期间不发任何写请求");
 
   state.jobs = [];
   await page.clock.fastForward(1_100);
-  await homeHalt.waitFor({ state: "detached", timeout: 10_000 });
+  await emergencyBar.waitFor({ state: "detached", timeout: 10_000 });
 
-  // 两台同时没停稳：首页横幅只说得了一台，另一台的红色提醒必须照常显示，不能一起收掉
+  // 两台同时没停稳：顶部红条全部保留（主条 + “还有 1 条”），展开可见两台地址，不吞第二台
   const two = ["wf-5", "wf-6"].map((id, i) => ({ job_id: id, workflow_id: id, mode: "network", target: `127.0.0.${i + 1}:2301` }));
   for (const job of two) state.workflowStatus[job.job_id] = "sending";
   state.jobs = two.map((job) => ({ ...job, state: "running", phase: "streaming", lines_sent: 20, total_lines: 100, elapsed_ms: 6_000 }));
   await waitJobSeen("wf-5");
   state.jobs = two.map((job) => ({ ...job, state: "unknown" }));
   await page.clock.fastForward(1_100);
-  await homeHalt.waitFor({ timeout: 15_000 });
-  await abnormal.first().waitFor({ timeout: 15_000 });
-  assert.equal(await abnormal.count(), 1, "横幅展示一台，另一台保留顶部红卡");
-  for (const job of two) state.workflowStatus[job.job_id] = "cancelled";
-  await page.clock.fastForward(1_600);
-  await flushUi();
+  await emergencyBar.waitFor({ timeout: 15_000 });
+  await page.getByTestId("emergency-more-toggle").filter({ hasText: "还有 1 条" }).waitFor({ timeout: 5_000 });
+  assert.equal(await abnormal.count(), 0, "两台均由顶部红条统一展示，AlertStack 不叠卡");
   state.jobs = [];
   await page.clock.fastForward(1_100);
-  await homeHalt.waitFor({ state: "detached", timeout: 10_000 });
-  await abnormal.waitFor({ state: "detached", timeout: 10_000 });
+  await emergencyBar.waitFor({ state: "detached", timeout: 10_000 });
   await page.evaluate(() => {
     window.__focused = true;
   });

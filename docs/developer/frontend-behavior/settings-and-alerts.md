@@ -34,7 +34,7 @@
 
 ### 雕刻机与移动激光头（2026-12-27，融合技术书 r152）
 
-- `/device/laser` 在手机端与窄窗保持单列分组；电脑宽屏两栏下标题行展示连接状态与「连接设置 / 断开」，首屏置顶气泵未关 / 停机未确认 / 报警三类红色提醒，下方左侧呈现纯只读工作区位置图（`LaserBedMap` + `laserBedPosition.js`，单测 `tests/laserBedPosition.test.mjs`：仅当固件真实报出 X/Y 行程且读到落入行程内的机器坐标 `mpos` 或 `wpos + wco` 时才画十字落点，断开、延迟握手、异通道或仅 `wpos` 时只画轮廓与文字说明，绝不猜测落点且不可点击移动）与「移动激光头 / 先走一圈边框」，右侧呈现能刻多大、吹气泵、通信速度，底部保留三张能力卡、当前作品与全部作品入口。作品就绪时「先走一圈边框」调用 `useEngraveFraming`，没有可用范围时先回作品。日志内可回填最近任务、移除草稿文件、查看反馈，回填不发送。
+- `/device/laser` 在手机端与窄窗保持单列分组；电脑宽屏两栏下标题行展示连接状态与「连接设置 / 断开」（气泵未关 / 停机未确认 / 报警三类紧急提醒已收拢到全站唯一顶部红条 `EmergencyAlertBar`，设备页与左栏只保留圆图标红色状态提示，不再重复渲染 `LaserAlerts` 卡片），下方左侧呈现纯只读工作区位置图（`LaserBedMap` + `laserBedPosition.js`，单测 `tests/laserBedPosition.test.mjs`：仅当固件真实报出 X/Y 行程且读到落入行程内的机器坐标 `mpos` 或 `wpos + wco` 时才画十字落点，断开、延迟握手、异通道或仅 `wpos` 时只画轮廓与文字说明，绝不猜测落点且不可点击移动）与「移动激光头 / 先走一圈边框」，右侧呈现能刻多大、吹气泵、通信速度，底部保留三张能力卡、当前作品与全部作品入口。作品就绪时「先走一圈边框」调用 `useEngraveFraming`，没有可用范围时先回作品。日志内可回填最近任务、移除草稿文件、查看反馈，回填不发送。
 - `JogSheet` 的四个方向键同时写方向和距离，点击即确认单步。步长有 0.1、0.5、1、5、10 mm，初始 1 mm。设起点、回起点、机械回零、解除报警分别经 `showConfirm`，回起点仍走关光的 `absolute_move`，固件关闭回零时禁用回零。
 - 所有移动仍经 `resolveHeadJogGuard` 与 `createHeadSafeActionRunner` 同步加锁、复核目标并调用 `/api/safe-action`。未配置、未握手、异通道、任务占用和在途执行均显示原因并禁用操作。严格模式收到 202 只提示待批准。
 - 流式任务中功率与速度支持 −10%、100%、+10%。`useLiveOverride` 只使用运行任务原通道，控制器 `Ov:` 非 100% 时保留提示。
@@ -50,7 +50,7 @@
   - 纯逻辑 `alertsState.js`（检测函数 `(记忆, 快照, 时间) → 事件`、提示栈归约、通知计划、「桌面通知」偏好；单元测试 `tests/alertsState.test.mjs`）；数据汇集 hook `useAlerts.js`；展示 `app/AlertStack.jsx`（挂在 `AppShell` 顶栏之后，样式 `features/run/notices.css`）；系统通知发送方 `alertNotifier.js`（Tauri / 浏览器 `Notification` / 无操作三选一）；
   - 前端才知道的信号（用户点了停止、后台准备由谁发起）`alertSignals.js`，由 `voiceApi.js` 在调用前后记下。
 - **展示**：
-  - 提示条位于顶栏与主内容区之间、水平居中，流式占位不遮挡页面标题与横幅，并让开急停区域。在首页且任务面板收起、首页横幅已展示急停/停机未确认卡时，将原因与「已经停稳」下一步合并在首页横幅内，避免同页叠出两条重复红卡；切换到其他页时顶部红卡照常显示。手机操作按钮至少 44 × 44 像素，长列表可滚动。
+  - 提示条位于顶栏与主内容区之间、水平居中，流式占位不遮挡页面标题与横幅，并让开急停区域。停机结果未确认、手动关气泵与机器报警三类紧急提醒已统一由全站唯一顶部红条（`EmergencyAlertBar`）展示与确认，`AlertStack` 不再叠放 `manual-air-off` 或在途 `stateUnknown` 红卡（亦不再需要 `homeHaltSuppressKeys` 抑制逻辑），但仍保留 `job-abnormal` 系统通知触发与去重，以及已离开列表的历史失败/取消红卡。手机操作按钮至少 44 × 44 像素，长列表可滚动。
   - 红 = 安全（`role="alert"`）、黄 = 需要处理、绿 = 完成（`role="status"`，底部带 8 秒 `scaleX` 进度条 `[data-testid=alert-progress]`，由 `alertProgressTiming` 按 `expiresAt` 剩余时间或暂停态 `fadeMs` 计算 `animationDuration` 与负 `animationDelay`，并随窗口可见性同步 `animationPlayState: running / paused`，与真实消失时刻一致）。
   - 黄红提示不自动消失，直到条件解除或用户点关闭（或在卡内按 Esc）；绿色约 8 秒后淡出。
   - 同一件事用稳定键去重：已显示只更新文字，用户关掉的需处理提示在条件解除前不再弹，出现新的一次才重新弹出（如新增的待批准请求）；完成类每个键只弹一次，且只在窗口可见时计时（隐藏时暂停，回到前台后走完剩余 / 完整的 8 秒）。同时最多展开 4 条，其余折叠为“另有 N 条提示”。
@@ -76,8 +76,8 @@
 
 - **b 雕刻异常停止（数据与条件）**：
   - 运行中任务在 `state.seen` 里一并记住来源目标（按 `draw-` / `cal-` 编号前缀、画板最近预览或状态查询结果识别）；从 `/api/jobs/stop-targets` 消失后，用 `POST /api/workflow {action:"status"}`（标定矩阵用 `/api/material-lab/status`）查最终状态，`failed` / `cancelled` 才提示。
-  - 后端 `finish_active_send_job` 会把每次取消 / 失败都以同一个编号转进“状态未知”列表（不带 `workflow_id`，因为无法证明激光已物理停下），所以列表里的 `state:"unknown"` 先立刻按已记住的来源目标弹红卡（“雕刻任务状态未知”，只发一次系统通知），同时用同一个编号只读查一次 `POST /api/workflow {action:"status"}`（失败再试标定矩阵），查到 `cancelled` / `failed` 就把同一张卡原地改成“雕刻被急停或取消 / 雕刻异常停止”（仍要求到设备旁确认安全，不再发第二条通知）；查到别的或查不到就保持“状态未知”，不猜。
-  - 任务继续运行（同一个 `workflow_id` 恢复）时旧红卡解除，之后再停会重新提示；已离开列表且明确落为 `cancelled` / `failed`（非 `unknown`）的历史任务红卡，在发起新一单正常雕刻任务（`!unknown && !framing`）或有雕刻任务正常完成时自动退场；状态未知（`unknown`）红卡绝不随新任务自动消除，须由用户确认停机从列表清掉后才解除。运行中任务消失后查不到最终状态就什么都不弹。
+  - 后端 `finish_active_send_job` 会把每次取消 / 失败都以同一个编号转进“状态未知”列表（不带 `workflow_id`，因为无法证明激光已物理停下）：列表里的 `state:"unknown"` 由全站唯一顶部红条（`EmergencyAlertBar`）统一显示并要求现场确认，`alertsState` 对其只按已记住的来源目标触发一次 `job-abnormal` 系统通知（不在 `AlertStack` 叠第二张红卡，也不对 `unknown` 任务追查 `workflow`）；用户确认停机使其离开列表后追踪随之清掉，任务以同一编号恢复运行再停止时会重新发通知。
+  - 已离开列表（非 `unknown`）且查到终态 `cancelled` / `failed` 的历史任务红卡仍由 `AlertStack` 展示，在发起新一单正常雕刻任务（`!unknown && !framing`）或有雕刻任务正常完成时自动退场；运行中任务消失后查不到最终状态就什么都不弹。
   - 注意 `cancelled` 也提示，因为急停与取消在后端都落为 `cancelled`，无法区分
 - **h 固件 / 唤醒词推送最终结果（数据与条件）**：
   - 固件读 `voice_firmware_status` 记录（设备上报新版本为完成；下载过但到期仍未上报为“没有确认结果”）；唤醒词 / 画风包读 `voice_wakeword_status` 的 `screen_pack_state`（离开 `pending_download` 且不是 `download_expired` 为完成）。只对这次会话里亲眼看到还在等的推送出结果，不翻旧账。

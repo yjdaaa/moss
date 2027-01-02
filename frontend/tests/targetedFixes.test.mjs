@@ -458,11 +458,13 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
   });
   assert.equal(readonlyViews[0].canAcknowledgeStop, false);
 
-  // 行为校验 + 结构不变量：ApprovalCenter 展示 Agent 预览；useActiveJobs.acknowledgeStop 真实走 /api/jobs/acknowledge-stop 并移除未知卡片
+  // 行为校验 + 结构不变量：ApprovalCenter 展示 Agent 预览；确认停稳已统一迁至顶部红条（EmergencyAlertBar），useActiveJobs.acknowledgeStop 真实走 /api/jobs/acknowledge-stop 并移除未知卡片
   const approvalSource = readFileSync(path.join(srcRoot, "app/ApprovalCenter.jsx"), "utf8");
   assert.match(approvalSource, /approval-agent-preview/);
+  const emergencySource = readFileSync(path.join(srcRoot, "shared/alerts/emergencyAlerts.js"), "utf8");
+  assert.match(emergencySource, /已确认停稳/);
   const dockSource = readFileSync(path.join(srcRoot, "app/JobProgressDock.jsx"), "utf8");
-  assert.match(dockSource, /已确认停稳/);
+  assert.doesNotMatch(dockSource, /已确认停稳/);
   {
     const [{ useActiveJobs }, { createHookHost, flushTick, withMockBrowser }] = await Promise.all([
       ssrServer.ssrLoadModule("/src/jobs/useActiveJobs.js"),
@@ -470,6 +472,7 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
     ]);
     await withMockBrowser({}, async () => {
       const ackPosts = [];
+      let serverJobs = [{ job_id: "job-unk-1", state: "unknown", target: "COM3" }];
       const host = createHookHost(() =>
         useActiveJobs({
           activeJobCount: 0,
@@ -480,13 +483,14 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
               success: true,
               result: {
                 can_acknowledge_stop: true,
-                jobs: [{ job_id: "job-unk-1", state: "unknown", target: "COM3" }],
+                jobs: serverJobs,
               },
             },
           }),
           postJsonFn: async (url, body) => {
             ackPosts.push({ url, body });
-            return { ok: true, data: { success: true, result: "ok" } };
+            serverJobs = serverJobs.filter((j) => j.job_id !== body.job_id);
+            return { ok: true, data: { success: true, result: { acknowledged: true, air_off_acknowledged: false } } };
           },
         }),
       );

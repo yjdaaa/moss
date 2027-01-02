@@ -9,6 +9,7 @@ import { AiPreviewCenter } from "./AiPreviewCenter.jsx";
 import { AlertStack } from "./AlertStack.jsx";
 import { ApprovalCenter } from "./ApprovalCenter.jsx";
 import { DialogEstop } from "./DialogEstop.jsx";
+import { EmergencyAlertBar } from "./EmergencyAlertBar.jsx";
 import { useRunPanel } from "./JobProgressDock.jsx";
 import { VoiceRuntimeProvider } from "../features/voice/VoiceRuntimeProvider.jsx";
 import { VoiceErrorBoundary } from "./VoiceErrorBoundary.jsx";
@@ -45,6 +46,7 @@ import { SplitTabView } from "./SplitTabView.jsx";
 import { derivePillStatus } from "./connectionReducer.js";
 import { buildLaserFixPath, detectCameraEnabled, isAndroidClient, routeLabel } from "./routes.js";
 import { useAlertNavigation } from "./useAlertNavigation.js";
+import { useEmergencyAlerts } from "./useEmergencyAlerts.js";
 import {
   AiCenterPage,
   CameraPage,
@@ -256,12 +258,13 @@ export function AppShell() {
   const isDesktopWritable =
     hasDesktopSession() && !isReadOnlyReferenceClient() && dryRunStatus?.can_edit_operator_settings !== false;
 
-  // 只收起首页停稳横幅正在展示的那一条；另一台也没停稳时，它的红色提醒照常显示
-  const homeHaltSuppressKeys = useMemo(() => {
-    const primary = homeData.banners?.primary;
-    if (resolvedRoute.page !== "home" || run.expanded || primary?.kind !== "halt") return [];
-    return [primary.job.workflowId, primary.job.jobId].filter(Boolean).map((id) => `job-abnormal:${id}`);
-  }, [resolvedRoute.page, run.expanded, homeData.banners?.primary]);
+  const emergency = useEmergencyAlerts({
+    activeJobs,
+    airAlerts: activeJobsState.airAlerts,
+    connectionStatus,
+    homeData,
+    resolveMachineNameFromRun: run.resolveMachineName,
+  });
 
   const alerts = useAlertNavigation({
     currentPath,
@@ -272,10 +275,8 @@ export function AppShell() {
     openApprovals: sheets.openApprovals,
     setDrawAiSlotJump: sheets.setDrawAiSlotJump,
     approvalOpen: sheets.approvalOpen,
-    suppressKeys: homeHaltSuppressKeys,
     approvalSig: sys.hints.pendingApprovalSig,
     activeJobs,
-    manualAirOffAlerts: activeJobsState.airAlerts,
     voiceStatus,
     lowDisk: sys.hints.processTraceLowDisk,
   });
@@ -419,7 +420,6 @@ export function AppShell() {
           activeJobs={activeJobs}
           airAlerts={activeJobsState.airAlerts}
           hasInflightJob={hasInflightJob}
-          homeData={homeData}
           onNavigate={navigateTo}
           onOpenConnection={openConnectionModal}
         />
@@ -453,7 +453,7 @@ export function AppShell() {
           onOpenTask={activeJobs.length || run.lostSend ? () => { run.setShowSend(false); run.open(); } : null}
           connectionStatus={connectionStatus} setConnectionStatus={setConnectionStatus}
           activeJobs={activeJobs} airAlerts={activeJobsState.airAlerts} hasInflightJob={hasInflightJob}
-          homeData={homeData} onOpenConnection={openConnectionModal}
+          onOpenConnection={openConnectionModal}
           mcpStatus={mcpStatus} voiceStatus={voiceStatus}
           onOpenVoice={voiceEnabled ? () => navigateTo("/device/voice") : null} />
       );
@@ -552,6 +552,13 @@ export function AppShell() {
             aiPreviewWaiting={sheets.aiPreviewWaiting}
             onOpenAiPreview={sheets.reopenAiPreview}
             hasUpdate={Boolean(sys.startupUpdate?.has_update)}
+            hasEmergency={emergency.items.length > 0}
+          />
+
+          <div
+            className="m-emergency-spacer"
+            style={{ height: "var(--m-emergency-bar-h, 0px)" }}
+            aria-hidden="true"
           />
 
           <AlertStack
@@ -605,7 +612,6 @@ export function AppShell() {
                 activeJobs={activeJobs}
                 airAlerts={activeJobsState.airAlerts}
                 hasInflightJob={hasInflightJob}
-                homeData={homeData}
                 engrave={engrave}
                 laserProbe={laserProbe}
                 run={run}
@@ -757,6 +763,7 @@ export function AppShell() {
             />
           ) : null}
           <DialogEstop />
+          <EmergencyAlertBar {...emergency} />
           <ShellAuxiliaryOverlays
             showAuthModal={sheets.showAuthModal}
             onCloseAuth={() => sheets.setShowAuthModal(false)}
