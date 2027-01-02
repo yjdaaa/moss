@@ -37,6 +37,9 @@ pub use store::{
     MemoryStore, RecordKind, RuntimeStore, SplitSqliteStore, SqliteStore, StoredRecord,
 };
 
+mod preview_watch;
+pub use preview_watch::{PreviewWatch, preview_generation};
+
 pub fn packaging_sqlite_probe() -> rusqlite::Result<i64> {
     let connection = rusqlite::Connection::open_in_memory()?;
     connection.execute("CREATE TABLE probe (value INTEGER NOT NULL)", [])?;

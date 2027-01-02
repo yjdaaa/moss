@@ -2,7 +2,7 @@
 //!
 //! 本 crate 不依赖 laser-*：宿主（桌面端）实现 [`ToolHost`]，以 `CallerContext::Voice` 调用
 //! `laser_mcp::dispatch_tool_call_with`（`laser_host::voice_tool_call`）。安全判定全部在执行层：
-//! R4 与未分级工具拒绝，R3 只生成桌面审批。这里只负责：
+//! R4 与未分级工具拒绝，R3 在宿主调用前核对口头确认，严格模式走桌面审批。
 //! - 把 MCP 工具清单转成模型的工具定义；
 //! - 在阻塞线程里执行同步的工具调用；
 //! - **结果为 `approval_required` 时直接朗读固定话术**，不交给模型改写，避免模型说成“已经开始加工”；
@@ -33,6 +33,21 @@ pub struct ToolHostResult {
 
 /// 宿主提供的工具调用面。`call` 是同步的，会在阻塞线程中执行。
 pub trait ToolHost: Send + Sync {
+    fn laser_rule(&self, name: &str, arguments: &Value) -> crate::conversation::LaserRule;
+    fn call_for_approval(&self, context: &ToolContext, name: &str, args: &Value) -> ToolHostResult {
+        self.call(context, name, args)
+    }
+    fn laser_target(
+        &self,
+        _name: &str,
+        _arguments: &Value,
+    ) -> Result<crate::conversation::LaserTarget, &'static str> {
+        Err("无法核对机器状态")
+    }
+    /// 转发时只核对进程内连接和急停状态，不能再取数据库锁或探测硬件。
+    fn laser_target_is_current(&self, _target: &crate::conversation::LaserTarget) -> bool {
+        false
+    }
     /// MCP `tools/list` 格式：`{"tools":[{"name","description","inputSchema"}]}`
     fn list(&self) -> Value;
     fn call(&self, context: &ToolContext, name: &str, arguments: &Value) -> ToolHostResult;
@@ -233,13 +248,22 @@ impl ToolExecutor for HostTools {
             let host = self.host.clone();
             let context = context.clone();
             let name = name.to_owned();
-            tokio::task::spawn_blocking(move || host.call(&context, &name, &arguments))
-                .await
-                .unwrap_or_else(|_| ToolHostResult {
-                    success: false,
-                    result: "工具执行失败".into(),
-                    detail: None,
-                })
+            let turn = crate::conversation::RELEASED_TURN
+                .try_with(Clone::clone)
+                .ok();
+            let running = Arc::new(());
+            let weak = Arc::downgrade(&running);
+            tokio::task::spawn_blocking(move || {
+                crate::conversation::laser_consent::dispatch(
+                    host, &context, &name, arguments, turn, weak, None,
+                )
+            })
+            .await
+            .unwrap_or_else(|_| ToolHostResult {
+                success: false,
+                result: "工具执行失败".into(),
+                detail: None,
+            })
         })
     }
     fn recent_workflows<'a>(&'a self, context: &'a ToolContext) -> BoxFuture<'a, Option<Value>> {
@@ -332,6 +356,10 @@ impl ToolExecutor for HostTools {
             let context = context.clone();
             let name_owned = name.to_owned();
             let live_for_worker = live.clone();
+            let turn = crate::conversation::RELEASED_TURN
+                .try_with(Clone::clone)
+                .ok();
+            let weak = Arc::downgrade(&running);
             let joined = tokio::task::spawn_blocking(move || {
                 if let Some(check) = &live_for_worker
                     && !check()
@@ -342,7 +370,15 @@ impl ToolExecutor for HostTools {
                         detail: None,
                     };
                 }
-                host.call_with_live(&context, &name_owned, &arguments, live_for_worker)
+                crate::conversation::laser_consent::dispatch(
+                    host,
+                    &context,
+                    &name_owned,
+                    arguments,
+                    turn,
+                    weak,
+                    live_for_worker,
+                )
             })
             .await;
             drop(running);
@@ -369,6 +405,9 @@ mod tests {
     }
 
     impl ToolHost for FakeHost {
+        fn laser_rule(&self, _: &str, _: &Value) -> crate::conversation::LaserRule {
+            crate::conversation::LaserRule::DesktopApproval
+        }
         fn list(&self) -> Value {
             json!({"tools": [
                 {"name": "laser_workflow_tool", "description": "加工流程", "inputSchema": {"type": "object", "properties": {"action": {"type": "string"}}}},
@@ -496,6 +535,9 @@ mod tests {
     fn tool_list_is_read_again_every_turn() {
         struct SwitchHost(std::sync::atomic::AtomicBool);
         impl ToolHost for SwitchHost {
+            fn laser_rule(&self, _: &str, _: &Value) -> crate::conversation::LaserRule {
+                crate::conversation::LaserRule::Pass
+            }
             fn list(&self) -> Value {
                 if self.0.load(std::sync::atomic::Ordering::SeqCst) {
                     json!({"tools": [{"name": "a_tool"}, {"name": "b_tool"}]})
@@ -668,6 +710,9 @@ mod tests {
             calls: Arc<AtomicUsize>,
         }
         impl ToolHost for ProbeHost {
+            fn laser_rule(&self, _: &str, _: &Value) -> crate::conversation::LaserRule {
+                crate::conversation::LaserRule::Pass
+            }
             fn list(&self) -> Value {
                 json!({"tools": [{"name": "agent_codex"}]})
             }

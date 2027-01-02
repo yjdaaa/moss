@@ -50,8 +50,14 @@ impl ApiService {
         let mark_connected = self.is_manual_workbench_caller(ctx)
             || matches!(ctx, laser_contracts::CallerContext::Approval { .. });
         // 严格模式检查点（技术书 §6.2）：workflow confirm_send / send / resume、文字任务发送、
-        // 标定矩阵发送都经过这里。严格模式关闭且不是审批执行时直接走原逻辑，不读取任何额外数据（A-40）。
-        if !self.strict_mode() && !matches!(ctx, laser_contracts::CallerContext::Approval { .. }) {
+        // 标定矩阵发送都经过这里。内置语音须复核转发期间口头授权是否仍有效。
+        if !self.strict_mode()
+            && !matches!(
+                ctx,
+                laser_contracts::CallerContext::Approval { .. }
+                    | laser_contracts::CallerContext::Voice { .. }
+            )
+        {
             return self.launch_send_job_unchecked(
                 kind,
                 workflow_id,

@@ -227,6 +227,11 @@ impl<'a> Session<'a> {
             Some(factory) => factory.label(),
             None => crate::audio::ENERGY_VAD_LABEL.to_owned(),
         };
+        let config = &shared.config;
+        let conversation = config
+            .conversation
+            .clone()
+            .filter(|_| config.mode == ServerMode::Chat);
         Ok(Self {
             recording_started: Instant::now(),
             permission: permission.clone(),
@@ -281,11 +286,7 @@ impl<'a> Session<'a> {
                 kws_tail_until: None,
                 listen_manual: false,
                 listen_realtime: false,
-                barge: crate::barge::BargeIn::new(
-                    uplink_rate,
-                    shared.config.barge_in_ms,
-                    &shared.config.vad,
-                ),
+                barge: crate::barge::BargeIn::new(uplink_rate, config.barge_in_ms, &config.vad),
                 playback_started: None,
                 barge_resumed: false,
                 follow: crate::barge::BargeIn::follow_up(uplink_rate, &shared.config.vad),
@@ -301,6 +302,7 @@ impl<'a> Session<'a> {
                 follow_up_merges: 0,
                 follow_up_cap_logged: false,
                 last_silenced_utterance: None,
+                laser_question: None,
                 addressed_peaks: std::collections::VecDeque::new(),
             },
             bg: BackgroundQueryState::default(),
@@ -311,18 +313,12 @@ impl<'a> Session<'a> {
                 pending_finished: std::collections::VecDeque::new(),
                 pending_agent_notices: std::collections::VecDeque::new(),
             },
-            phrase_picker: match shared.config.mode {
-                ServerMode::Echo => Arc::new(crate::conversation::PhrasePicker::new()),
-                ServerMode::Chat => shared.config.conversation.as_ref().map_or_else(
-                    || Arc::new(crate::conversation::PhrasePicker::new()),
-                    |c| c.new_session_phrase_picker(),
-                ),
+            phrase_picker: match &conversation {
+                Some(c) => c.new_session_phrase_picker(),
+                None => Arc::new(crate::conversation::PhrasePicker::new()),
             },
             camera_sticky: Arc::new(crate::conversation::SessionCameraSticky::new()),
-            conversation: match shared.config.mode {
-                ServerMode::Echo => None,
-                ServerMode::Chat => shared.config.conversation.clone(),
-            },
+            conversation,
             history: Vec::new(),
             memory_history: Vec::new(),
             last_repeatable_reply: None,
@@ -946,6 +942,7 @@ impl<'a> Session<'a> {
         self.last_repeatable_reply = None;
         self.last_verified_person = None;
         self.listen.last_silenced_utterance = None;
+        self.listen.laser_question = None;
         self.camera_sticky.clear();
         self.tts_prefetch_disabled.reset();
         self.event(format!("这一轮对话结束（{reason}），设备保持常连在线"));

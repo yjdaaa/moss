@@ -252,9 +252,148 @@ pub(super) fn extract_preview_bundle_for_host(
 pub(super) struct DesktopToolHost {
     pub(super) host: Arc<laser_host::HostApplication>,
 }
+use moss_voice_server::conversation::{LaserRule, LaserTarget};
+
+fn laser_rule(name: &str, args: &Value, strict: bool) -> LaserRule {
+    use laser_contracts::{RiskLevel, tool_risk};
+    // MCP 兼容非零数字作为 true，不能让这种标定发送落入 R1。
+    let risk = if name == "run_calibration_grid_tool"
+        && args["confirmed"].as_f64().is_some_and(|n| n != 0.0)
+    {
+        let mut normalized = args.clone();
+        normalized["confirmed"] = Value::Bool(true);
+        tool_risk(name, &normalized)
+    } else {
+        tool_risk(name, args)
+    };
+    match risk {
+        Some(RiskLevel::R3) if strict => LaserRule::DesktopApproval,
+        Some(RiskLevel::R3) => LaserRule::OralConsent,
+        Some(RiskLevel::R2) if name == "laser_workflow_tool" => LaserRule::Cancel,
+        Some(RiskLevel::R2) => LaserRule::Stop,
+        Some(RiskLevel::R1)
+            if matches!(
+                name,
+                "laser_workflow_tool"
+                    | "regenerate_text_laser_task_tool"
+                    | "run_calibration_grid_tool"
+            ) =>
+        {
+            LaserRule::Preview
+        }
+        _ => LaserRule::Pass,
+    }
+}
+
 impl ToolHost for DesktopToolHost {
+    fn laser_rule(&self, name: &str, args: &Value) -> LaserRule {
+        laser_rule(name, args, self.host.api_service.strict_mode())
+    }
+
+    fn laser_target(&self, name: &str, args: &Value) -> Result<LaserTarget, &'static str> {
+        use laser_runtime::{PreviewWatch, RecordKind, RuntimeStore};
+        let api = &self.host.api_service;
+        let disconnected = "机器没连接，请先在工作台连接激光机。";
+        let snapshot = api.voice_motion_state().ok_or(disconnected)?;
+        let connection = api.active_default_connection_fields().ok_or(disconnected)?;
+        let (allowed, record): (&[&str], _) = match name {
+            "laser_workflow_tool" => (
+                &["action", "workflow_id"],
+                Some((RecordKind::Workflow, "workflow_id")),
+            ),
+            "run_calibration_grid_tool" => (
+                &["calibration_id"],
+                Some((RecordKind::Calibration, "calibration_id")),
+            ),
+            "regenerate_text_laser_task_tool" => (
+                &["task_id", "feedback_id"],
+                Some((RecordKind::Workflow, "task_id")),
+            ),
+            "laser_safe_action_tool"
+                if matches!(
+                    args["action"].as_str(),
+                    Some("absolute_move" | "relative_move")
+                ) =>
+            {
+                (&["action", "x", "y", "z", "feed_rate"], None)
+            }
+            "laser_safe_action_tool" => (&["action"], None),
+            _ => return Err("无法核对动作。"),
+        };
+        if args
+            .as_object()
+            .is_none_or(|map| map.keys().any(|k| !allowed.contains(&k.as_str())))
+        {
+            return Err("参数多余，请去掉连接字段及无关参数。");
+        }
+        let generation = laser_runtime::preview_generation();
+        let watch = if let Some((kind, key)) = record {
+            let id = args[key]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("缺少任务编号。")?;
+            let watch = PreviewWatch::new(kind, id);
+            self.host
+                .db
+                .get(kind, id)
+                .map_err(|_| "任务读取失败。")?
+                .ok_or("任务不存在，请重新预览。")?;
+            Some(watch)
+        } else {
+            None
+        };
+        let (connected_at, estop_epoch, active_jobs) = snapshot;
+        let target = LaserTarget {
+            connected_at,
+            connection,
+            estop_epoch,
+            preview_generation: generation,
+            watch,
+            active_jobs,
+            allow_finished_jobs: name == "laser_workflow_tool"
+                && matches!(args["action"].as_str(), Some("frame" | "confirm_send")),
+        };
+        if !self.laser_target_is_current(&target) {
+            return Err("机器状态已变化，请重新确认。");
+        }
+        Ok(target)
+    }
+
+    fn laser_target_is_current(&self, target: &LaserTarget) -> bool {
+        self.host
+            .api_service
+            .voice_motion_state()
+            .is_some_and(|(at, epoch, jobs)| {
+                at == target.connected_at
+                    && epoch == target.estop_epoch
+                    && target.accepts_jobs(&jobs)
+            })
+    }
+
     fn list(&self) -> Value {
         let mut base = laser_host::voice_tools_list(&self.host.api_service);
+        if let Some(tools) = base["tools"].as_array_mut() {
+            for tool in tools {
+                let hint = match tool["name"].as_str() {
+                    Some("laser_safe_action_tool") => {
+                        "调高倍率要听到用户当句明确说出调高哪项和幅度。回零、解锁、设原点、移动、继续走边框先用 confirmed=false 登记并照返回原句询问，须用户明确说“确认”或动作名（单说好/嗯不算）。"
+                    }
+                    Some("laser_workflow_tool") => {
+                        "预览成功即登记，问确认开始吗或确认走边框吗，提醒用户说“确认”或动作名（单说好/嗯不算）。续雕先用 confirmed=false 登记。只执行下一句明确确认的原编号和动作。走边框成功后可询问同一编号是否开始加工，等新的明确同意。"
+                    }
+                    Some("run_calibration_grid_tool") => {
+                        "预览后问确认开始标定吗，下一句明确说“确认”或“开始标定”才发同一编号（单说好/嗯不算）。"
+                    }
+                    Some("regenerate_text_laser_task_tool") => {
+                        "采用建议先带 confirmed=false 登记并照返回原句询问，须用户明确说“确认”或“采用调参建议”（单说好/嗯不算）。"
+                    }
+                    _ => continue,
+                };
+                if let Some(Value::String(description)) = tool.get_mut("description") {
+                    description.push_str(hint);
+                }
+            }
+        }
         let extra = self.host.api_service.agent_tools_list();
         if let (Some(base_tools), Some(agent_tools)) =
             (base["tools"].as_array_mut(), extra["tools"].as_array())
@@ -266,6 +405,11 @@ impl ToolHost for DesktopToolHost {
 
     fn call(&self, context: &ToolContext, name: &str, arguments: &Value) -> ToolHostResult {
         self.call_with_live(context, name, arguments, None)
+    }
+
+    fn call_for_approval(&self, context: &ToolContext, name: &str, args: &Value) -> ToolHostResult {
+        // 只允许创建审批。若 API 此时走到非严格分支，绝无可用的口头授权。
+        self.call_with_live(context, name, args, Some(Arc::new(|| false)))
     }
 
     fn call_with_live(
@@ -351,6 +495,53 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
+    #[test]
+    fn voice_policy_uses_host_risk_and_strict_mode() {
+        use serde_json::json;
+        for strict in [true, false] {
+            let rule = if strict {
+                LaserRule::DesktopApproval
+            } else {
+                LaserRule::OralConsent
+            };
+            for action in [
+                "home",
+                "unlock",
+                "set_origin",
+                "relative_move",
+                "absolute_move",
+                "resume",
+                "feed_plus_10",
+                "power_plus_1",
+            ] {
+                assert!(
+                    laser_rule("laser_safe_action_tool", &json!({"action":action}), strict) == rule
+                );
+            }
+            for action in [
+                "emergency_stop",
+                "pause",
+                "stop_framing",
+                "laser_off",
+                "feed_minus_10",
+            ] {
+                assert!(
+                    laser_rule("laser_safe_action_tool", &json!({"action":action}), strict)
+                        == LaserRule::Stop
+                );
+            }
+            for flag in [json!(true), json!(2), json!(-1), json!("yes")] {
+                assert!(
+                    laser_rule(
+                        "run_calibration_grid_tool",
+                        &json!({"calibration_id":"cal","confirmed":flag}),
+                        strict
+                    ) == rule
+                );
+            }
+        }
+    }
+
     /// 急停之前开始的那轮对话，模型想完再调运动工具时不执行；新开始的一轮照常走到设备连接这一步。
     #[test]
     fn motion_tools_of_a_turn_started_before_the_estop_are_rejected() {
@@ -399,3 +590,6 @@ mod tests {
         assert!(!fresh.result.contains("已按急停"), "{fresh:?}");
     }
 }
+
+#[cfg(test)]
+mod voice_e2e;

@@ -1147,7 +1147,6 @@ struct ListenAndBargeState {
     kws_tail_until: Option<Instant>,
     /// 思考中判停模型没认出人声的那阵声音正在识别是不是“停”（随任务携带该段 PCM 与启动时锁存的 `bench_window`）
     stop_check: Option<tokio::task::JoinHandle<(Option<(String, Vec<i16>)>, bool)>>,
-    /// 最近一次 `listen start` 是否为手动模式
     listen_manual: bool,
     listen_realtime: bool,
     barge: crate::barge::BargeIn,
@@ -1184,6 +1183,7 @@ struct ListenAndBargeState {
     /// 最近一次被 `stay_silent` 判定为“不是对小智说的”而未回应的原话与时刻：
     /// 若用户在 20 秒内紧接着追问“为啥不回答 / 怎么不说话”，将该原话作为临时兜底上下文补给大模型，避免失忆答非所问。
     last_silenced_utterance: Option<(String, Instant)>,
+    laser_question: Option<crate::conversation::laser_consent::Question>,
     /// 最近几句被回应（`done`）的真实录音峰值，最多 [`ADDRESSED_PEAK_SAMPLES`] 条（n211）
     addressed_peaks: std::collections::VecDeque<f32>,
 }

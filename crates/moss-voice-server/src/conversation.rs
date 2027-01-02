@@ -32,6 +32,8 @@ mod command_hint;
 mod config;
 mod events;
 mod gate;
+pub(crate) mod laser_consent;
+pub use laser_consent::{LaserRule, LaserTarget};
 mod phrases;
 mod prompt;
 mod service;

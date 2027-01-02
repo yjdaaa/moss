@@ -71,20 +71,23 @@ impl Turn {
             .gate
             .as_ref()
             .is_none_or(|g| *g.release.borrow() && !g.tool_latch.is_abandoned());
-        let initial_wants_web_search = if use_fallback {
-            fallback_llm
-                .as_ref()
-                .is_some_and(|fb| fb.uses_native_web_search())
-        } else {
-            primary_llm.uses_native_web_search()
-        };
+        let allow_search = !self.confirming_laser();
+        let initial_wants_web_search = allow_search
+            && if use_fallback {
+                fallback_llm
+                    .as_ref()
+                    .is_some_and(|fb| fb.uses_native_web_search())
+            } else {
+                primary_llm.uses_native_web_search()
+            };
+        if has_images || initial_wants_web_search {
+            self.laser_consent(|c| c.external());
+        }
         if initial_wants_web_search && !gate_already_released {
             // 原生联网搜索会在服务端发起外网检索并计费，属外部副作用：抢跑轮次必须等 TurnGate 放行再请求大模型
             self.wait_release_for_web_search().await;
         }
-        // 仅当本轮已通过 TurnGate（或原本无需 TurnGate）时才允许模型请求携带原生联网参数；
-        // 若抢跑轮在上面判为关闭、跳过等待后用户在微秒间隙热打开联网开关，本轮强制封住不带搜索参数。
-        let allow_initial_web_search = initial_wants_web_search || gate_already_released;
+        // 只允许已按外部内容处理的请求携带原生联网参数，避免开关热换漏标。
         let first_timeout = self
             .pipeline
             .llm_first_token_timeout
@@ -113,7 +116,7 @@ impl Turn {
                         tools,
                         delta_tx,
                         first_timeout,
-                        allow_initial_web_search,
+                        initial_wants_web_search,
                     )
                     .await;
                 self.timing_overwrite("llm_done");
@@ -144,14 +147,13 @@ impl Turn {
             }
 
             let mut fallback_tx = fallback_llm.as_ref().map(|_| delta_tx.clone());
-            let attempted_native_search = allow_initial_web_search && initial_wants_web_search;
             let reply = primary_llm
                 .chat_dialog_gated(
                     messages,
                     tools,
                     delta_tx,
                     first_timeout,
-                    allow_initial_web_search,
+                    initial_wants_web_search,
                 )
                 .await;
             if first_delta.load(std::sync::atomic::Ordering::SeqCst) != u64::MAX {
@@ -162,7 +164,7 @@ impl Turn {
             {
                 self.failover_ledger.mark_emitted_delta();
             }
-            if attempted_native_search && !matches!(&reply, Err(err) if err.is_connect_failed()) {
+            if initial_wants_web_search && !matches!(&reply, Err(err) if err.is_connect_failed()) {
                 // 已发出可能计费的原生联网搜索请求，记入不可逆台账禁止后续切备重复计费
                 self.failover_ledger.mark_web_search_billed();
             }
@@ -262,18 +264,20 @@ impl Turn {
                 .gate
                 .as_ref()
                 .is_none_or(|g| *g.release.borrow() && !g.tool_latch.is_abandoned());
-            let fb_wants_search = fb.uses_native_web_search();
+            let fb_wants_search = allow_search && fb.uses_native_web_search();
             if fb_wants_search && !fb_gate_released {
                 self.wait_release_for_web_search().await;
             }
-            let allow_fb_search = fb_wants_search || fb_gate_released;
+            if fb_wants_search {
+                self.laser_consent(|c| c.external());
+            }
             if trace_on {
                 let payload = self.build_llm_request_trace_payload(fb_round, true, messages, tools);
                 self.emit_trace("llm_request", payload);
             }
             let fb_began = Instant::now();
             let fb_reply = fb
-                .chat_dialog_gated(messages, tools, fb_tx, first_timeout, allow_fb_search)
+                .chat_dialog_gated(messages, tools, fb_tx, first_timeout, fb_wants_search)
                 .await;
             self.timing_overwrite("llm_done");
             if let Ok(ref r) = fb_reply

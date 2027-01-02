@@ -25,6 +25,13 @@
 - **验证**：`laser-runtime`、`laser-api`、`laser-host` 的 nextest 通过。覆盖强杀恢复、串口波特率与 IPv6 往返、真实发送的落盘与断线保留、两台机器、确认封存、坏地址、库故障和急停不等库。这一次提交同时用 synchronous=FULL 与 fullfsync，51 次中位 3.820833 毫秒、最大 4.847334 毫秒。前端单测核对「上次关闭前未确认」。未连真机。
 - **关联**：`crates/laser-runtime/src/db/stops.rs`、`crates/laser-api/src/jobs/stops.rs`、`frontend/src/shared/alerts/emergencyAlerts.js`。
 
+### 内置语音运动与出光前强制核验明确的一次性口头同意
+
+- **现象**：关闭严格模式时仅检查模型自填的 `confirmed`，搜索/资料/看图/Agent 等外部内容可诱使模型同轮自行预览并开刻；而接受“嗯/好/行”等含糊附和会在播报途中插话误判时引发误放行。
+- **根因与修复**：内置语音 R3 经 `laser_consent::dispatch` 核验上轮完整播完的单一动作询问、本轮最终识别与实际目标，60 秒内一次一动作；口头同意只认含明确词（确认/确定/同意，可带“我”或“了”）或一致动作名的整句（含糊附和及“可以……吧”/“确认要/确定要……吧”/反问/否定/推迟/修改均拒绝、“确认吧”放行并提示本轮勿再调），确认轮同口径并关闭原生联网、资料检索与历史照片。未新登记候选时仅当用户本轮为含糊附和或明确同意且未发起预览工具（预览不论成败先作废旧询问）才续签；外部内容（含 Agent）仅禁当轮执行；预览失效按新正式预览或内容真变更判断（`preview_watch`）；旁人/空识别/续说合并未调工具归还询问不重置 60 秒；只认最后一问、不解析提醒句里的“或”（2027-01-02 用户确认接受“走边框或直接开始，确认开始吗？”后说“确认”按最后一问执行，多问句与“还是/是否/要不要”仍拒签）；60 秒仅消费时判断，严格模式与停止类不变。
+- **验证**：覆盖原 12 条拦截清单、播报途中插话、改参数/换内容/预览失败不续签、“还是/是否/要不要”与多问句拒签、无插话含糊附和重问、采用调参建议与知识库零检索单测，以及 `voice_e2e` 8 条真实宿主+SQLite+FakeGrbl 端到端测试；跑通 `verify.mjs --affected --fmt-write` 及相关 crate 全量 nextest。未连接真机。
+- **关联**：`laser-runtime/src/preview_watch.rs`、`moss-voice-server/src/conversation/laser_consent.rs`、`laser_consent/speech.rs`、`turn_{llm,answer}.rs`、`session/{turn,input,playback,heard}.rs`、`moss-voice-host/src/builtin/tool_host.rs`、`approval/strict.rs`、`send/launch.rs`。
+
 ### 主界面 HTML 统一启用严格 CSP，静态资源与 `/preview` 补齐 `nosniff`
 
 - **现象**：桌面主窗口启动后导航至 `laser-api` 提供的本机页面，`tauri.conf.json` 的 CSP 不作用于该页面；同时 `laser-api` 返回 HTML 未带 CSP，静态资源与 `/preview` 未带 `X-Content-Type-Options: nosniff`，Excalidraw 生产构建还默认向 `https://esm.sh` 请求字体。

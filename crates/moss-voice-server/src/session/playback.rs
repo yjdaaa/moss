@@ -258,3 +258,56 @@ impl<'a> Session<'a> {
         Ok(())
     }
 }
+
+impl ActiveTurn {
+    pub(super) fn unused_laser_question(
+        &self,
+    ) -> Option<crate::conversation::laser_consent::Question> {
+        let latch = self.tool_latch.as_ref()?;
+        if latch.tools_started() {
+            return None;
+        }
+        latch.consent.lock().ok()?.take_question()
+    }
+
+    pub(super) fn played_laser_question(
+        &self,
+    ) -> Option<crate::conversation::laser_consent::Question> {
+        if !self.done
+            || self.close
+            || self.simulated
+            || self.last_error.is_some()
+            || !self.reply_audio_started
+            || self.frames_sent == 0
+        {
+            return None;
+        }
+        let mut consent = self.tool_latch.as_ref()?.consent.lock().ok()?;
+        let spoken = self.spoken.concat();
+        if self.route == Some("fast_repeat") {
+            consent.repeat(&spoken)
+        } else {
+            consent.played(&spoken)
+        }
+    }
+}
+
+pub(super) fn tool_screen_progress_subtitle(name: &str) -> Option<&'static str> {
+    match name.trim() {
+        "laser_workflow_tool" => Some("[执行中] 正在处理雕刻任务…"),
+        "regenerate_text_laser_task_tool" => Some("[执行中] 正在生成雕刻预览…"),
+        "material_params_tool" | "refine_laser_params_from_feedback_tool" => {
+            Some("[执行中] 正在计算雕刻参数…")
+        }
+        "check_laser_connection_tool" => Some("[执行中] 正在检查雕刻机连接…"),
+        "run_calibration_grid_tool" | "select_calibration_cell_tool" => {
+            Some("[执行中] 正在处理测试矩阵…")
+        }
+        crate::host_camera::CAMERA_LOOK_TOOL_NAME | "device__self_camera_take_photo" => {
+            Some("[执行中] 正在拍照看图…")
+        }
+        // 快路径急停与瞬时本地计时器不额外刷中间字幕
+        "" | "laser_safe_action_tool" | "voice_timer_tool" => None,
+        _ => Some("[执行中] 正在调用工具…"),
+    }
+}
