@@ -524,8 +524,10 @@ fn voice_snapshot_cancellation_preserves_desktop_and_lan_and_desktop_preempts_id
 
         // 已配对手机同时接入旁观
         let auth = service.auth.as_ref().unwrap();
-        let ch = auth.issue_code(3_000).unwrap();
-        let (phone_tok, _) = auth.pair("192.168.1.95", &ch.code, 3_010).unwrap();
+        let ch = auth.issue_code(crate::unix_seconds()).unwrap();
+        let (phone_tok, _) = auth
+            .pair("192.168.1.95", &ch.code, crate::unix_seconds())
+            .unwrap();
         let raw_get = format!(
             "GET /api/camera/mjpeg/stream HTTP/1.1\r\nHost: 192.168.1.50:{api_port}\r\nAuthorization: Bearer {phone_tok}\r\nConnection: close\r\n\r\n"
         );
@@ -1115,8 +1117,10 @@ fn voice_snapshot_never_enables_lan_sharing_and_blocks_paired_phone_snooping() {
 
     // 配对一台手机
     let auth = service.auth.as_ref().unwrap();
-    let ch = auth.issue_code(4_000).unwrap();
-    let (paired_tok, _) = auth.pair("192.168.1.96", &ch.code, 4_010).unwrap();
+    let ch = auth.issue_code(crate::unix_seconds()).unwrap();
+    let (paired_tok, _) = auth
+        .pair("192.168.1.96", &ch.code, crate::unix_seconds())
+        .unwrap();
     let raw_lan_get = format!(
         "GET /api/camera/mjpeg/stream HTTP/1.1\r\nHost: 192.168.1.50:{api_port}\r\nAuthorization: Bearer {paired_tok}\r\nConnection: close\r\n\r\n"
     );

@@ -815,8 +815,10 @@ fn lan_share_opt_in_single_phone_busy_and_token_revoke_cutoff() {
 
     // 配对一台手机拿到有效 Bearer token
     let auth = service.auth.as_ref().unwrap();
-    let ch = auth.issue_code(1_000).unwrap();
-    let (paired_token, _pairing_id) = auth.pair("192.168.1.88", &ch.code, 1_010).unwrap();
+    let ch = auth.issue_code(crate::unix_seconds()).unwrap();
+    let (paired_token, _pairing_id) = auth
+        .pair("192.168.1.88", &ch.code, crate::unix_seconds())
+        .unwrap();
 
     // 1) 未开流时，已配对手机 GET /stream 必须返回 409 camera_not_streaming（绝不自行拉上游）
     let raw_lan_get = format!(

@@ -666,8 +666,10 @@ fn i1_and_i3_lan_pairing_eviction_before_first_frame_and_mid_stream_cutoff() {
 
     // I1 场景 A：配对手机 1 通过 try_prepare 后、写首帧之前被 64 槽淘汰（不调用 revoke_all）-> 绝不可发出 200 OK
     let auth = service.auth.as_ref().unwrap();
-    let ch1 = auth.issue_code(2_000).unwrap();
-    let (tok1, pid1) = auth.pair("192.168.1.91", &ch1.code, 2_010).unwrap();
+    let ch1 = auth.issue_code(crate::unix_seconds()).unwrap();
+    let (tok1, pid1) = auth
+        .pair("192.168.1.91", &ch1.code, crate::unix_seconds())
+        .unwrap();
     let raw_get1 = format!(
         "GET /api/camera/mjpeg/stream HTTP/1.1\r\nHost: 192.168.1.50:{api_port}\r\nAuthorization: Bearer {tok1}\r\nConnection: close\r\n\r\n"
     );
@@ -696,8 +698,10 @@ fn i1_and_i3_lan_pairing_eviction_before_first_frame_and_mid_stream_cutoff() {
     assert_eq!(http_status_from_head(&head1), 401, "{head1}");
 
     // I1 场景 B：配对手机 2 已进入推流后，仅淘汰其配对令牌（不调用 kick_lan_viewers）-> 流必须在 1 秒内自行断开
-    let ch2 = auth.issue_code(2_100).unwrap();
-    let (tok2, pid2) = auth.pair("192.168.1.92", &ch2.code, 2_110).unwrap();
+    let ch2 = auth.issue_code(crate::unix_seconds()).unwrap();
+    let (tok2, pid2) = auth
+        .pair("192.168.1.92", &ch2.code, crate::unix_seconds())
+        .unwrap();
     let raw_get2 = format!(
         "GET /api/camera/mjpeg/stream HTTP/1.1\r\nHost: 192.168.1.50:{api_port}\r\nAuthorization: Bearer {tok2}\r\nConnection: close\r\n\r\n"
     );
@@ -732,8 +736,10 @@ fn i1_and_i3_lan_pairing_eviction_before_first_frame_and_mid_stream_cutoff() {
     th2.join().unwrap();
 
     // I3：桌面主连接主动调用 kick_lan_viewers 时立即 shutdown 手机套接字，绝不拖满 2 秒写超时
-    let ch3 = auth.issue_code(2_200).unwrap();
-    let (tok3, _pid3) = auth.pair("192.168.1.93", &ch3.code, 2_210).unwrap();
+    let ch3 = auth.issue_code(crate::unix_seconds()).unwrap();
+    let (tok3, _pid3) = auth
+        .pair("192.168.1.93", &ch3.code, crate::unix_seconds())
+        .unwrap();
     let raw_get3 = format!(
         "GET /api/camera/mjpeg/stream HTTP/1.1\r\nHost: 192.168.1.50:{api_port}\r\nAuthorization: Bearer {tok3}\r\nConnection: close\r\n\r\n"
     );

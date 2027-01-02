@@ -50,11 +50,18 @@ impl DeviceRegistry for DbRegistry {
                 &visit.ip,
                 now(),
             )
-            .map_err(db_error)?;
+            .map_err(|error| match error {
+                laser_runtime::SchemaError::InvalidRecord(code)
+                    if code == laser_runtime::RuntimeDb::VOICE_DEVICE_CONFLICT_LIMIT =>
+                {
+                    code
+                }
+                other => db_error(other),
+            })?;
         if is_new && record.status == laser_runtime::VOICE_DEVICE_PENDING && auto_allow {
             let ts = now();
             if db
-                .set_voice_device_status(&visit.device_id, laser_runtime::VOICE_DEVICE_ALLOWED, ts)
+                .auto_allow_voice_device(&visit.device_id, &visit.client_id, ts)
                 .map_err(db_error)?
             {
                 record.status = laser_runtime::VOICE_DEVICE_ALLOWED.to_owned();
@@ -602,6 +609,15 @@ impl BuiltinVoice {
     }
 
     pub fn set_device_status(&self, device_id: &str, status: &str) -> Result<Value, CenterError> {
+        self.set_device_status_checked(device_id, status, None)
+    }
+
+    pub fn set_device_status_checked(
+        &self,
+        device_id: &str,
+        status: &str,
+        expected_client_id: Option<&str>,
+    ) -> Result<Value, CenterError> {
         let device_id = device_id.trim();
         if device_id.is_empty() || device_id.len() > 128 {
             return Err(CenterError::new(
@@ -625,12 +641,27 @@ impl BuiltinVoice {
             .personal
             .device_changed(device_id, || {
                 self.memory.device_changed(device_id, || {
-                    self.host
-                        .api_service
-                        .set_voice_device_status(device_id, status, now())
+                    self.host.api_service.set_voice_device_status_checked(
+                        device_id,
+                        status,
+                        now(),
+                        expected_client_id,
+                    )
                 })
             })
-            .map_err(internal)?;
+            .map_err(|error| {
+                if error == laser_runtime::RuntimeDb::VOICE_DEVICE_IDENTITY_CHANGED {
+                    CenterError::new(&error, 409, "这台设备的身份刚刚变了，请重新核对后再允许")
+                } else if error == laser_runtime::RuntimeDb::VOICE_DEVICE_IDENTITY_CONFLICT {
+                    CenterError::new(
+                        laser_runtime::RuntimeDb::VOICE_DEVICE_IDENTITY_CONFLICT,
+                        409,
+                        "同一编号有两台设备在争用，请先排除冒用设备，再移除记录并重连",
+                    )
+                } else {
+                    internal(error)
+                }
+            })?;
         self.context.device_changed(device_id);
         if status != laser_runtime::VOICE_DEVICE_ALLOWED
             && let Ok(guard) = self.server.lock()
@@ -664,7 +695,7 @@ impl BuiltinVoice {
         Ok(self.status())
     }
 
-    /// n134：移除已允许（`allowed`）或待允许（`pending`）设备；已撤销（`revoked`）设备拒绝移除以免绕过撤销。
+    /// 已撤销设备仅在身份冲突时允许移除，重连仍需手动允许。
     pub fn remove_device(&self, device_id: &str) -> Result<Value, CenterError> {
         let device_id = device_id.trim();
         if device_id.is_empty() || device_id.len() > 128 {
@@ -725,3 +756,6 @@ impl BuiltinVoice {
 
 #[cfg(test)]
 mod ota_grace_tests;
+
+#[cfg(test)]
+mod conflict_tests;

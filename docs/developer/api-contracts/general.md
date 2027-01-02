@@ -108,7 +108,7 @@ Rust 实现复刻这些规则（`parse_bool` / `parse_float` / `parse_int`），
 |---|---|---|---|
 | `/api/health` | 无 | `{"status":"ok"}` | 无 |
 | `/api/system/info` | 无 | 见下方「`/api/system/info`」详述 | 无；非回环也免鉴权 |
-| `/api/system/lan-info` | 无 | `{lan_access_saved, lan_access_active, web_host, port, addresses:[本机局域网 IPv4], restart_required, static_pin_set, paired_devices_count}`；`restart_required` 为保存值与当前监听不一致 | 非回环 403 `仅允许在电脑本机查看` |
+| `/api/system/lan-info` | 无 | `{lan_access_saved, lan_access_active, web_host, port, addresses:[本机局域网 IPv4], restart_required, static_pin_set, static_pin_expires_at, static_pin_paused_until, paired_devices_count}，到期和暂停截止为 Unix 秒或 null，已过期时 static_pin_set 为 false`；`restart_required` 为保存值与当前监听不一致 | 非回环 403 `仅允许在电脑本机查看` |
 | `/api/ui/runtime-config` | 无 | `{connection:{default_mode, preferred_modes:[默认, 另一], serial:{default_port:"", baudrate:115200}, network:{default_host:"", transport:"telnet", http_port:80, telnet_port:23, timeout:5.0}}, upload:{gcode_suffixes:[".gcode",".nc"]}}` | 无 |
 | `/api/ui/serial-ports` | 无 | `{ports:[…], default_port, baudrate}`；只列系统真实识别到的串口 | 无 |
 | `/api/ui/discover-controllers`（**POST**，body `{}`；用 POST 防止跨站页面用无 Origin 的 GET 触发扫描） | 无 | 见下方「`/api/ui/discover-controllers`（**POST**，body `{}`；用 POST 防止跨站页面用无 Origin 的 GET 触发扫描）」详述 |

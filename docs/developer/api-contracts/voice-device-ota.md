@@ -4,23 +4,24 @@
 
 ### NV17 固件 OTA（内置语音 HTTP 路由 + 主窗口 Tauri 命令）
 
-内置语音 HTTP/OTA 端口（`builtin_http_port`，默认 `8003`，生产监听 `0.0.0.0`）默认不开启：桌面端默认使用官方小智链路（`mode = "official"`），仅在用户切到「MOSS 内置服务」或启动 `VoiceServer` 时监听；命令行宿主 `moss-host` 与 Android 不提供该服务。同端口所有路由共享 `http_requests` 信号量 **64** 并发上限（满额 `try_acquire_owned` 立即返回 `503 Service Unavailable` 纯文本 `"并发请求过多，请稍后重试"`，不排队），无按 IP 请求频率限制。
+内置语音 HTTP/OTA 端口（`builtin_http_port`，默认 `8003`，生产监听 `0.0.0.0`）默认不开启：桌面端默认使用官方小智链路（`mode = "official"`），仅在用户切到「MOSS 内置服务」或启动 `VoiceServer` 时监听；命令行宿主 `moss-host` 与 Android 不提供该服务。同端口所有路由共享全局 **64**、单个来源 IP **16** 的并发上限（任一满额立即返回 `503 Service Unavailable` 纯文本 `"并发请求过多，请稍后重试"`，不排队），无按 IP 请求频率限制。
 
+- **WebSocket 接入**：请求头或查询参数中的 `device-id`、`client-id` 去空白后限 1–128 字节，超长或缺少客户端编号返回 400。缺少设备编号时沿用升级后提示并关闭的行为。授权前全局 16、每 IP 4，满额返回 503。通过 hello、令牌或宽限检查及当前绑定复核后转入 64 个正式名额，正式名额满时关闭新连接。
 - **`GET /xiaozhi/ota`**（与 `GET /xiaozhi/ota/` 同路由处理器）：
   - **用途**：内置语音 OTA 端口存活自检。
   - **调用方与鉴权**：面向回环与局域网免鉴权开放，无来源 IP、桌面窗口或 `Origin` 限制。
   - **参数**：无查询参数、无请求头要求、无请求体。
-  - **返回与错误**：成功返回 `200 OK` 纯文本 `"MOSS 内置语音服务：OTA 接口运行中"`；超出端口 64 并发上限时返回 `503`；无单独请求超时。
+  - **返回与错误**：成功返回 `200 OK` 纯文本 `"MOSS 内置语音服务：OTA 接口运行中"`；超出全局或单 IP 并发上限时返回 `503`；无单独请求超时。
 - **`POST /xiaozhi/ota`**（与 `POST /xiaozhi/ota/` 同路由处理器）：
   - **用途**：小智设备开机报到与登记，按设备授权及 `Client-Id` 绑定状态返回 WebSocket 连接地址与签名 token、服务器时间与时区偏移，以及可选的常连 MQTT 配置和用户逐台确认过的固件推送地址。
-  - **调用方与鉴权**：面向同局域网或回环的小智设备免 Bearer 鉴权开放（固件开机时尚无 token），无窗口或 `Origin` 限制；服务端按 `Device-Id` + `Client-Id` 核对本地 `voice_devices` 表，仅当状态为 `allowed` **且** `Client-Id` 与绑定记录一致（`bound == true`）时才签发非空 `websocket.token`、记录绑定 OTA、下发 `mqtt` 与 `firmware`，未允许（`pending`）、已撤销（`revoked`）或同 `Device-Id` 但 `Client-Id` 不符的来访均返回空串 `token: ""` 且不写快照、不关闭宽限期、不下发 `mqtt` 与 `firmware`。
-  - **登记上限**：最多保留 64 台待允许设备，新增时超限淘汰最久未出现的待允许设备。开启自动允许后，新设备先登记再转为已允许，已允许设备总数不受此上限约束，但登记时仍可能淘汰旧的待允许记录。
+  - **调用方与鉴权**：面向同局域网或回环的小智设备免 Bearer 鉴权开放（固件开机时尚无 token），携带任意 `Origin` 请求头均在登记前返回 403 JSON `origin_not_allowed`，WebSocket 握手也在占用名额前执行相同检查；服务端按 `Device-Id` + `Client-Id` 核对本地 `voice_devices` 表，仅当状态为 `allowed` **且** `Client-Id` 与绑定记录一致（`bound == true`）时才签发非空 `websocket.token`、记录绑定 OTA、下发 `mqtt` 与 `firmware`，未允许（`pending`）、已撤销（`revoked`）或同 `Device-Id` 但 `Client-Id` 不符的来访均返回空串 `token: ""` 且不写快照、不关闭宽限期、不下发 `mqtt` 与 `firmware`。
+  - **登记上限**：普通待允许与身份冲突各限 64 条，新增只淘汰最久未出现的普通待允许设备。冲突已满时再发生争用，则删除新争用编号的待允许记录，双方均不登记，已有冲突保留。OTA 返回 409 纯文本 `voice_device_conflict_limit`，WebSocket 和 MQTT 拒绝接入，事件提示先处理冲突。冲突满 64 条时暂停自动允许，重连和新设备均停在待允许，仍可手动允许。腾出冲突名额后，自动允许仅对之后新登记的陌生设备恢复。用户因冲突移除的设备重连仍须手动允许，已允许设备总数不受此上限约束，但登记时仍可能淘汰旧的待允许记录。
   - **免令牌直连**：每次允许后，首次已绑定的开机 OTA 签发 token 即关闭 7 天宽限期。正文为空或超过 8 KiB 时照常签发并更新 `info_at`，保留原 `info_json`（无旧值则仍为空）。`info_at` 记录上报时间，不能用来判断所存正文的新旧。
   - **参数**：
     - 请求头：`Device-Id`（必填，去首尾空白后 `1..=128` 字节）、`Client-Id`（必填，去首尾空白后 `1..=128` 字节）；可选 `Device-Model`（`1..=128` 字节，优先于正文 `/board/type`，缺失或超长回退 `"default"`）、`Device-Version`（`1..=128` 字节，优先于正文 `/application/version`，缺失或超长回退 `"0.0.0"`）、`Host`（推导回包地址主机名：为空、含非法字符、`localhost`、`0.0.0.0`，或非回环对端请求 `*.local` 时按来访 `peer.ip()` 自动选取同网段真实物理网卡 IP，兜底 `"127.0.0.1"`）。
     - 请求体：可选系统信息 JSON 字符串（非合法 JSON 按 `null` 解析，不报错），读取 `/board/type`、`/board/name`（`1..=128` 字节，否则空串）、`/application/version`、`/application/elf_sha256`（64 位十六进制且非全 `0`，转小写，否则忽略）；`bound == true` 时原始正文尝试落库 `voice_devices.info_json`。
   - **返回**：`200 OK`（`application/json`），含 `server_time: {timestamp（Unix 毫秒）, timezone_offset（本机 UTC 偏移分钟）}`、`websocket: {url: "ws://<host>:<ws_port>/xiaozhi/v1/", token, version}`、`firmware: {version, url[, force: 1]}`（仅 `bound == true` 且存在用户确认过的有效推送、推送版本更新或 ELF 内容不同时给出 `http://<host>:<http_port>/xiaozhi/firmware/<token>.bin`，同版本重编或降级带 `force: 1`；无推送或 `ServerConfig::firmware` 为 `None` 时 `version` 原样回传设备当前版本、`url` 为 `""`），以及可选 `mqtt: {endpoint: "<host>:<mqtt_port>", client_id, username: <device_id>, password: <同一 token>, publish_topic: "device-server", keepalive: 30}`（仅常连模式已启动且 `bound == true`、`token` 非空时出现）。
-  - **错误与限制**：缺少 `Device-Id` / `Client-Id` 或去空白后为空 / 超 128 字节返回 `400 Bad Request` 纯文本错误并记 `Firmware` 警告事件；本地设备表读写异常返回 `500 Internal Server Error`（`"设备登记失败"`）；满 64 并发返回 `503`。请求体受 Axum `String` 默认 **2 MiB** 上限约束，设备快照 `info_json` 落库上限 **8 KiB**（为空或超 8192 字节时静默跳过正文存储，不报错）；无单独单请求超时与按 IP 频率限制。
+  - **错误与限制**：缺少 `Device-Id` / `Client-Id` 或去空白后为空 / 超 128 字节返回 `400 Bad Request` 纯文本错误并记 `Firmware` 警告事件；本地设备表读写异常返回 `500 Internal Server Error`（`"设备登记失败"`）；全局 64 或单 IP 16 并发满额时返回 `503`。请求体受 Axum `String` 默认 **2 MiB** 上限约束，设备快照 `info_json` 落库上限 **8 KiB**（为空或超 8192 字节时静默跳过正文存储，不报错）；无单独单请求超时与按 IP 频率限制。
 
 - `GET /xiaozhi/firmware/{token}.bin`：令牌必须是 32 位十六进制（其他形式、包含 `../` 等一律 404）；令牌对应一条未取消、未到期、设备尚未上报新版本的推送；请求方地址必须等于这台设备最近一次 OTA 请求的来源地址，设备当前必须是已允许状态；发送前重新读文件并核对 SHA-256，不一致不发。
 - 首次下载把 `pending` 改为 `downloading`。
@@ -45,7 +46,7 @@
 
 ### 彩屏预览图与小机器人动图（内置语音 HTTP 路由）
 
-两条路由随桌面端「MOSS 内置服务」在内置语音 HTTP/OTA 端口（默认 `0.0.0.0:8003`）启动而开启（默认官方小智链路、`moss-host` 与 Android 不开启），共享端口全局 **64** 并发信号量（满额返回 `503`），无单独请求超时与按 IP 频率限制：
+两条路由随桌面端「MOSS 内置服务」在内置语音 HTTP/OTA 端口（默认 `0.0.0.0:8003`）启动而开启（默认官方小智链路、`moss-host` 与 Android 不开启），共享端口全局 **64**、单 IP **16** 并发上限（满额返回 `503`），无单独请求超时与按 IP 频率限制：
 
 - **`GET /mcp/preview/{file}`**：
   - **用途**：按服务端内存 `PreviewStore` 的临时随机令牌向彩屏小智下发 1:1 点对点刀路缩略图、实时加工进度 HUD、待电脑审批警戒卡、完工/急停徽章或本地音乐卡 PNG（由会话调用设备 `self.screen.preview_image` 时生成 URL）。

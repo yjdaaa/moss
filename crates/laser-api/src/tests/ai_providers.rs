@@ -133,9 +133,9 @@ fn desktop_only_auth_matrix_and_minimal_readiness_for_lan_and_cli() {
 
     // 3) 真实 HTTP 报文头认证矩阵（I13：经 handle_http_from 实测 Bearer / Desktop Session 解析）
     let auth = Arc::new(crate::AuthManager::new());
-    let challenge = auth.issue_code(1_734_000_000).unwrap();
+    let challenge = auth.issue_code(crate::unix_seconds()).unwrap();
     let (lan_token, _) = auth
-        .pair("192.0.2.99", &challenge.code, 1_734_000_001)
+        .pair("192.0.2.99", &challenge.code, crate::unix_seconds())
         .unwrap();
     let dir_http = tempfile::tempdir().expect("tempdir");
     let db_http =
@@ -5073,9 +5073,9 @@ fn model_catalog_routes_enforce_desktop_only_and_persist_settings() {
 
     // 6) 真实 HTTP 线协议鉴权核验（无会话 403 / 局域网 Bearer 403 / 有效桌面会话 200）
     let auth = Arc::new(crate::AuthManager::new());
-    let challenge = auth.issue_code(1_734_000_000).unwrap();
+    let challenge = auth.issue_code(crate::unix_seconds()).unwrap();
     let (lan_token, _) = auth
-        .pair("192.0.2.88", &challenge.code, 1_734_000_001)
+        .pair("192.0.2.88", &challenge.code, crate::unix_seconds())
         .unwrap();
     let dir_http = tempfile::tempdir().unwrap();
     let db_http = laser_runtime::RuntimeDb::open(dir_http.path().join("moss.sqlite")).unwrap();

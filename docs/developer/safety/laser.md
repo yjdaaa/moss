@@ -139,7 +139,7 @@
   - 生成预览或综合测试卡时只要使用了机器专属数据（`param_source.kind == "machine"`、`midtone_gamma_source == "machine"` 或测试卡采用机器 `laser_class`），在 `artifacts` 与 `confirmation_snapshot` 记录 `machine_binding:{target, machine_id, display_name}`；
   - `confirm_send` 与 `/api/material-lab/send` 发送前按本次发送目标解析机器，同一 `machine_id` 放行，不一致返回 409 `preview_machine_mismatch` 拒绝发往其他机器。
   - 入口核对后，绑定还经内部键 `_preview_machine_binding` 带进发送预检：预检在 `$$` / `$CD` 之后、解除预检守卫与通知“开始”之前补读 `$I`（地址未登记或本次是新建连时才读），读完名册已反映真实机器（含同址换机），再按实际目标核对一次，不一致在预检内干净拒绝（不写刀路行、不打 `0x18`、不作废预览）；请求没带连接字段时入口跳过的核对也由这一步兜住。未用到机器专属数据的预览不受影响。
-- 局域网配对 token 哈希与固定码哈希在 `AuthManager` 的 `state` 锁内同步持久化到 `settings.json`（写盘失败中止变更，支持全部撤销；临时配对码只在内存）；配对码只允许回环签发，启用桌面会话时另须校验 `X-Moss-Desktop-Session`（403 `desktop_session_required`）。
+- 局域网配对 token 哈希与固定码哈希在 `AuthManager` 的 `state` 锁内同步持久化到 `settings.json`（配对、改码和撤销写盘失败中止变更，支持全部撤销；临时配对码只在内存）。令牌续期单独在状态锁外只更新已有记录，失败不阻止有效手机请求急停。配对码只允许回环签发，启用桌面会话时另须校验 `X-Moss-Desktop-Session`（403 `desktop_session_required`）。
 - 后端守护线程 `moss-bg-guardian`（及显式 `POST /api/connection/presence`）在设备已连接且本机无任何运行中或待确认停机任务时定期做只读在线与实时状态检测（r100 / r101）：
   - `SerialGrbl::open` 默认 `.dtr_on_open(false)`，工作台连通后保留长连接会话 `persistent_session`（借给本机发送、走边框、点射及安全动作时重新套上当次 `DryRunTransport`，仅在正常完结且 `is_channel_clean_for_reuse()` 为真时归还）；
   - 持有已打开长会话时直接在原句柄上发单字节实时 `?`（机器非空闲或 `deferred_handshake` 待补握手时 450 ms 一轮，空闲时 1500 ms 一轮；忙碌接入的 `deferred_handshake` 连接在观察到 `<Idle>` 时自动补完 `$$`/`$CD`/`$I` 并核验 `$32=1`）；

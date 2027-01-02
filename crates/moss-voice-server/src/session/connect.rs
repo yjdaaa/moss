@@ -3,12 +3,15 @@
 use super::*;
 
 pub fn router(shared: Arc<Shared>) -> Router {
-    Router::new().fallback(upgrade).with_state(shared)
+    Router::new()
+        .fallback(upgrade)
+        .layer(axum::middleware::from_fn(crate::ota::reject_origin))
+        .with_state(shared)
 }
 
 struct Identity {
     device_id: Option<String>,
-    client_id: Option<String>,
+    client_id: String,
     authorization: Option<String>,
     protocol_version: Option<u32>,
     host: Option<String>,
@@ -38,7 +41,7 @@ async fn upgrade(
     };
     let identity = Identity {
         device_id: pick("device-id"),
-        client_id: pick("client-id"),
+        client_id: pick("client-id").unwrap_or_default(),
         authorization: pick("authorization"),
         protocol_version: pick("protocol-version").and_then(|value| value.parse().ok()),
         host: headers
@@ -47,17 +50,22 @@ async fn upgrade(
             .and_then(crate::ota::host_without_port),
         ip: peer.ip().to_string(),
     };
-    let Ok(conn_permit) = shared.ws_connections.clone().try_acquire_owned() else {
+    if identity.device_id.as_ref().is_some_and(|id| id.len() > 128)
+        || !(1..=128).contains(&identity.client_id.len())
+    {
+        return axum::response::IntoResponse::into_response((
+            axum::http::StatusCode::BAD_REQUEST,
+            "Device-Id 和 Client-Id 应为 1 至 128 字节",
+        ));
+    }
+    let Some(pending) = shared.pending_ws.acquire(peer.ip()) else {
         return axum::response::IntoResponse::into_response((
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             "设备并发连接已达上限",
         ));
     };
     ws.max_message_size(64 * 1024)
-        .on_upgrade(move |socket| async move {
-            let _conn_permit = conn_permit;
-            run(shared, socket, identity).await;
-        })
+        .on_upgrade(move |socket| run(shared, socket, identity, pending))
 }
 
 pub(crate) fn random_id() -> Result<String, getrandom::Error> {
@@ -121,7 +129,12 @@ async fn wait_hello(
     }
 }
 
-async fn run(shared: Arc<Shared>, mut socket: WebSocket, identity: Identity) {
+async fn run(
+    shared: Arc<Shared>,
+    mut socket: WebSocket,
+    identity: Identity,
+    pending: crate::limits::Permit,
+) {
     let Some(device_id) = identity.device_id.clone() else {
         shared
             .state
@@ -137,7 +150,7 @@ async fn run(shared: Arc<Shared>, mut socket: WebSocket, identity: Identity) {
     };
     // 这台设备的连接、握手、授权与断开事件归到它自己的流程（完整过程记录，n110）
     let flow = super::device_flow(&device_id);
-    let client_id = identity.client_id.clone().unwrap_or_default();
+    let client_id = identity.client_id;
     let visit = DeviceVisit {
         device_id: device_id.clone(),
         client_id: client_id.clone(),
@@ -161,12 +174,7 @@ async fn run(shared: Arc<Shared>, mut socket: WebSocket, identity: Identity) {
         Ok(pair) => pair,
         Err(error) => {
             shared.state.event_in_flow(
-                EventRecord::error(
-                    DiagCategory::Internal,
-                    format!("登记设备 {device_id} 失败：本机设备记录读写出错"),
-                )
-                .hint("重启 MOSS 再试；一直失败请导出诊断包反馈")
-                .detail(&error),
+                crate::ota::registration_error(&format!("登记设备 {device_id} 失败"), &error),
                 flow.clone(),
             );
             let _ = socket.send(Message::Close(None)).await;
@@ -281,17 +289,23 @@ async fn run(shared: Arc<Shared>, mut socket: WebSocket, identity: Identity) {
         session_id.clone(),
     );
     let snapshot = hello_snapshot.to_string();
+    let connections = shared.ws_connections.clone();
     let opened = tokio::task::spawn_blocking(move || {
-        let allowed = registry.open_session(&d, &c, &s)?;
+        let lease = crate::SessionLease {
+            allowed: registry.open_session(&d, &c, &s)?,
+            registry: registry.clone(),
+            session: s,
+        };
+        // 登记复核绑定后才转入正式名额，满额或任务取消也由 lease 注销。
+        let permit = connections
+            .try_acquire_owned()
+            .map_err(|_| "设备并发连接已达上限".to_owned())?;
+        drop(pending);
         registry.device_snapshot(&d, crate::SNAPSHOT_HELLO, &snapshot);
-        Ok::<_, String>(allowed)
+        Ok::<_, String>((lease, permit))
     });
-    let lease = match opened.await {
-        Ok(Ok(allowed)) => crate::SessionLease {
-            allowed,
-            registry: shared.registry.clone(),
-            session: session_id.clone(),
-        },
+    let (lease, _connection) = match opened.await {
+        Ok(Ok(opened)) => opened,
         _ => {
             let _ = socket.send(Message::Close(None)).await;
             return;

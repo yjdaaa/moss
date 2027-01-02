@@ -206,7 +206,7 @@ Python 版把内置 `DEFAULT_MATERIAL_PARAMS`（椴木 3mm、亚克力 3mm、皮
 
 ### 3.10 已移除的 `auth_pairings` 表（局域网配对实际存 `settings.json`）
 
-原规格预建表无任何写入方，已在 schema v18 移除；`laser_api::AuthManager` 实际将自定义 6 位配对码与已配对 Bearer Token 的 SHA-256 哈希保存在运行目录 `settings.json`（`lan_static_pin_hash` / `lan_paired_tokens`），临时配对码仅在内存保留 5 分钟。
+原规格预建表无任何写入方，已在 schema v18 移除；`laser_api::AuthManager` 实际将自定义 6 位配对码与已配对 Bearer Token 的 SHA-256 哈希保存在运行目录 `settings.json`（`lan_static_pin_hash` / `lan_paired_tokens`），固定码到期时间为 `lan_static_pin_expires_at`，令牌哈希对应值为 `{id,last_used_at}`（Unix 秒）。旧固定码与仅存编号的令牌首次加载时原子补齐 90 天有效期起点。写入失败仍保留内存凭据，下次配对连同其余旧手机一起保存。加载和配对不清理过期记录，满 64 台时才按最近使用时间淘汰最久未用的一台。临时配对码仅在内存保留 5 分钟。
 
 ### 3.11 `audit_log`（新增，对应规格 §8 安全操作记录）
 
@@ -247,12 +247,15 @@ Python 版把内置 `DEFAULT_MATERIAL_PARAMS`（椴木 3mm、亚克力 3mm、皮
 
 ### 3.13 `voice_devices`（schema v6，内置语音技术书 NV1）
 
-内置语音服务登记的小智设备。新设备第一次请求 OTA 或连接时登记为待允许，桌面端允许后才签发 token。未认证的待允许记录最多保留 64 条，新登记超限时淘汰最近来访最早的待允许记录（2026-11-20，防止局域网刷量拖慢主库）。桌面端可通过 `RuntimeDb::delete_voice_device` 移除 `allowed` / `pending` 设备记录并同事务过期其未消费语音审批、清理待推送固件记录；`revoked` 记录禁止移除以免绕过撤销（n134）。
+内置语音服务登记的小智设备。新设备第一次请求 OTA 或连接时登记为待允许，桌面端允许后才签发 token。无冲突待允许记录最多 64 条，只淘汰其中最久未出现的一条。冲突记录（含已撤销）独立上限 64 条，满额后发生新争用则删除该编号的普通待允许记录，双方均未登记，原冲突不动。桌面端可通过 `RuntimeDb::delete_voice_device` 移除 `allowed` / `pending` 设备记录并同事务过期其未消费语音审批、清理待推送固件记录；无冲突的 `revoked` 记录禁止移除。
+
+v32 新增 `voice_device_manual_allow(device_id TEXT PRIMARY KEY NOT NULL)`，可重复建表，升级时默认为空。用户移除冲突记录时同事务写入编号，独立于设备列表和待允许淘汰。重新登记前无法授权，重连后自动允许更新以 `NOT EXISTS` 复核，仅桌面手动允许或 USB 绑定成功才清除对应编号。满额删除不写此表，自动允许更新时复核冲突数，满额即暂停。
 
 | 列 | 类型 | 说明 |
 | --- | --- | --- |
 | device_id | TEXT PK | 设备 MAC（固件请求头 `Device-Id`） |
 | client_id | TEXT | 设备 UUID（`Client-Id`）。与已登记值不同的来访不改记录：不替换已绑定的 `Client-Id`，也不把已允许设备降级（2026-11-20 起，防止伪造 MAC 把在线的合法设备踢下线）；OTA 只在已允许且 `Client-Id` 与绑定一致（`bound`）时签发 token 与 MQTT 配置 |
+| identity_conflict | INTEGER NOT NULL DEFAULT 0 | v31 按列存在性迁移，旧记录为 0。待允许时遇到不同的非空 Client-Id 置 1，拒绝普通允许，仅移除或 USB 成功绑定解除。 |
 | status | TEXT | `pending` 待允许 / `allowed` 已允许 / `revoked` 已撤销 |
 | name | TEXT | 用户起的名字（最长 32 字），默认空 |
 | model / firmware_version | TEXT | OTA 上报的型号（`board.type`）与固件版本；空值不覆盖已有记录 |
