@@ -836,10 +836,10 @@ test("两边都有凭证时只按凭证配对，没有凭证时按原来的规�
 
   const fromAir = deriveEmergencyAlerts({
     activeJobs: [
-      { jobId: "same", stateUnknown: true, target: "192.0.2.1:23", confirmToken: "halt-tok", recovered: false },
+      { jobId: "same", stateUnknown: true, target: "192.0.2.1:23", confirmToken: "same-tok", recovered: false },
     ],
     airAlerts: [
-      { jobId: "same", target: "192.0.2.1:23", confirmToken: "air-tok", recovered: true, startedAt, hint: "气泵" },
+      { jobId: "same", target: "192.0.2.1:23", confirmToken: "same-tok", recovered: true, startedAt, hint: "气泵" },
     ],
   });
   assert.equal(fromAir.length, 1);
@@ -876,4 +876,22 @@ test("两边都有凭证时只按凭证配对，没有凭证时按原来的规�
   assert.equal(legacy.length, 1);
   assert.equal(legacy[0].includesAirOff, true);
   assert.equal(legacy[0].airAlert.hint, "后");
+});
+
+test("乙机停机与甲机同编号气泵凭证不同时两条都在，甲机地址仍可见", () => {
+  const items = deriveEmergencyAlerts({
+    activeJobs: [
+      { jobId: "same", stateUnknown: true, target: "192.0.2.2:23", confirmToken: "y" },
+    ],
+    airAlerts: [
+      { jobId: "same", target: "192.0.2.1:23", confirmToken: "x", hint: "甲机气泵" },
+    ],
+  });
+  assert.equal(items.length, 2);
+  const halt = items.find((item) => item.kind === "halt");
+  const air = items.find((item) => item.kind === "air-off");
+  assert.equal(halt.includesAirOff, false);
+  assert.equal(halt.target, "192.0.2.2:23");
+  assert.equal(air.target, "192.0.2.1:23");
+  assert.match(air.detail, /甲机气泵/);
 });

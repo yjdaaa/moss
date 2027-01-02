@@ -514,8 +514,8 @@ try {
         { job_id: "job-both", clears_air: true, state: "unknown", confirm_token: "stop", target: "192.0.2.10:23" },
       ],
       airOff: [
-        { job_id: "job-both", target: "NETWORK:192.0.2.10", confirm_token: "air", manual_air_off_hint: "连接中断，请手动关闭气泵" },
-        { job_id: "air-other", target: "192.0.2.11:23", confirm_token: "air", manual_air_off_hint: "书房机请手动关闭气泵" },
+        { job_id: "job-both", target: "NETWORK:192.0.2.10", confirm_token: "stop", manual_air_off_hint: "连接中断，请手动关闭气泵" },
+        { job_id: "air-other", target: "192.0.2.11:23", confirm_token: "air-other", manual_air_off_hint: "书房机请手动关闭气泵" },
       ],
       handler(reqPath, body, state) {
         if (reqPath === "/api/machines") return { machines: MACHINES };
@@ -730,7 +730,7 @@ try {
       // (#7) 同任务新增气泵危险 → 读屏播报更新且按钮进入 650ms 防连点保护
       const liveBeforeUpgrade = await page.getByTestId("emergency-alert-live").textContent();
       Object.assign(st.jobs[0], { confirm_token: "both", clears_air: true });
-      st.airOff = [{ job_id: "halt-stale", target: "192.0.2.10:23", confirm_token: "air", manual_air_off_hint: "请手动关闭气泵" }];
+      st.airOff = [{ job_id: "halt-stale", target: "192.0.2.10:23", confirm_token: "both", manual_air_off_hint: "请手动关闭气泵" }];
       await wake(page);
       await bar.filter({ hasText: "已确认停稳并关气泵" }).waitFor({ timeout: 5_000 });
       const liveAfterUpgrade = await page.getByTestId("emergency-alert-live").textContent();

@@ -129,9 +129,6 @@ export function deriveEmergencyAlerts({
         paired = candidates[candidates.length - 1];
         markAll = haltCountForJob <= 1;
       }
-    } else if (!equal && haltCountForJob <= 1 && candidates.length === 1) {
-      // 两边都有凭证但不相等，且这一编号只有一条停机、一条气泵：仍合并。地址写法不同的同机旧记录靠这个留在一条里。
-      paired = candidates[0];
     }
     const pairedAir = paired?.alert || null;
     if (paired) {
