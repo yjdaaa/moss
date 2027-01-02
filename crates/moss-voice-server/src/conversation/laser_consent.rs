@@ -148,9 +148,13 @@ impl Consent {
                 host,
             });
         }
-        // 本轮未新登记候选（如含糊附和后助手未调工具直接重问同一动作）：原询问仍有效时续签。
+        // 本轮未新登记候选（如含糊附和后助手未调工具直接重问同一动作）：
+        // 仅当用户本轮整句为含糊附和或明确同意，且原询问与实时状态仍有效时才续签；其余（改参数、换内容、拒绝、无用户文字）一律作废。
         let mut q = self.take_question()?;
-        if !q.request.asked(spoken) || !q.host.upgrade()?.laser_target_is_current(&q.request.target)
+        if self.user.is_empty()
+            || (!speech::is_vague_ack(&self.user) && !q.request.agrees(&self.user))
+            || !q.request.asked(spoken)
+            || !q.host.upgrade()?.laser_target_is_current(&q.request.target)
         {
             return None;
         }
@@ -288,7 +292,7 @@ impl Turn {
 fn question_prompt(label: Option<String>) -> String {
     match label {
         Some(label) => format!(
-            "请复述参数，提醒用户说“确认”或“{label}”（单说“好/嗯/行”不算），并以“确认{label}吗？”结尾后再调用。"
+            "请复述参数，提醒用户说“确认”或“{label}”（单说“好/嗯/行”不算），并以“确认{label}吗？”结尾；本轮不要再调用，等用户下一句明确说出后再调用。"
         ),
         None => "未执行。请让用户明确说出“确认”或具体动作，不要自动重试。".into(),
     }
@@ -344,6 +348,12 @@ pub(crate) fn dispatch(
             return result;
         }
         LaserRule::Preview => {
+            // 本轮只要发起预览类工具，不论成败旧询问一律先作废（短暂上锁清理，绝不持锁调宿主）。
+            if let Some(t) = &turn
+                && let Ok(mut c) = t.latch.consent.lock()
+            {
+                c.clear();
+            }
             let result = host.call_with_live(context, name, &args, live);
             if let Some(t) = turn
                 && result.success

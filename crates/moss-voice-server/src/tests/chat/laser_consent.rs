@@ -115,6 +115,13 @@ impl ToolHost for Backend {
             .lock()
             .unwrap()
             .push((action.into(), args.clone()));
+        if action == "preview" && *self.change.lock().unwrap() == Some("fail_preview") {
+            return ToolHostResult {
+                success: false,
+                result: "预览生成失败".into(),
+                detail: None,
+            };
+        }
         ToolHostResult {
             success: true,
             result: if name == "web_search" {
@@ -1590,4 +1597,152 @@ fn barge_in_mid_question_rejects_vague_reply() {
 #[test]
 fn barge_in_mid_repeat_rejects_vague_reply() {
     exercise_barge_resume(BargeStage::MidRepeat);
+}
+
+#[tokio::test]
+async fn renewal_rejects_user_change_and_failed_preview_in_state() {
+    use crate::conversation::{RELEASED_TURN, ReleasedTurn, ToolLatch};
+    let make_question = |backend: &Arc<Backend>| {
+        let backend = backend.clone();
+        async move {
+            let tools = HostTools::new(backend);
+            let ctx = ToolContext {
+                device_id: "d".into(),
+                session_id: "s".into(),
+                requested_at: Instant::now(),
+            };
+            let (_tx, rx) = tokio::sync::watch::channel(true);
+            let latch = Arc::new(ToolLatch::default());
+            assert!(latch.enter_tools());
+            RELEASED_TURN
+                .scope(
+                    ReleasedTurn::for_test(rx, latch.clone(), None),
+                    tools.call(&ctx, "laser_workflow_tool", r#"{"action":"preview"}"#),
+                )
+                .await;
+            latch
+                .consent
+                .lock()
+                .unwrap()
+                .played("椴木三毫米，确认开始吗？")
+                .unwrap()
+        }
+    };
+    let backend = Arc::new(Backend::default());
+
+    // 1. 用户改参数、换内容、拒绝或无用户文字时，助手没调工具直接重问一律作废旧询问
+    for utterance in ["改成五毫米", "换成刻再见", "先别刻了", ""] {
+        let q = make_question(&backend).await;
+        let mut state = crate::conversation::laser_consent::Consent::default();
+        state.begin(Some(q));
+        if !utterance.is_empty() {
+            state.set_user(utterance);
+        }
+        assert!(
+            state.played("好的，确认开始吗？").is_none(),
+            "不应续签：{utterance}"
+        );
+    }
+
+    // 2. 含糊附和（含“小智，好”）未调预览工具直接重问时仍允许续签
+    for ack in ["好", "嗯", "小智，好", "好吧", "行吧"] {
+        let q = make_question(&backend).await;
+        let mut state = crate::conversation::laser_consent::Consent::default();
+        state.begin(Some(q));
+        state.set_user(ack);
+        assert!(
+            state.played("请说确认或者开始，确认开始吗？").is_some(),
+            "含糊附和应续签：{ack}"
+        );
+    }
+
+    // 3. 只要本轮调用过预览类工具且失败，不论用户说“改成五毫米”还是“好”，旧询问一律作废
+    for utterance in ["改成五毫米", "好"] {
+        let b = Arc::new(Backend::default());
+        let q = make_question(&b).await;
+        *b.change.lock().unwrap() = Some("fail_preview");
+        let tools = HostTools::new(b);
+        let ctx = ToolContext {
+            device_id: "d".into(),
+            session_id: "s".into(),
+            requested_at: Instant::now(),
+        };
+        let (_tx, rx) = tokio::sync::watch::channel(true);
+        let latch = Arc::new(ToolLatch::default());
+        assert!(latch.enter_tools());
+        {
+            let mut c = latch.consent.lock().unwrap();
+            c.begin(Some(q));
+            c.set_user(utterance);
+        }
+        RELEASED_TURN
+            .scope(
+                ReleasedTurn::for_test(rx, latch.clone(), None),
+                tools.call(&ctx, "laser_workflow_tool", r#"{"action":"preview"}"#),
+            )
+            .await;
+        assert!(
+            latch
+                .consent
+                .lock()
+                .unwrap()
+                .played("确认开始吗？")
+                .is_none(),
+            "预览失败后不应续签：{utterance}"
+        );
+    }
+}
+
+#[test]
+fn changed_mind_failed_preview_or_choice_question_never_sends_old_task() {
+    // 1. 整段会话：“改成五毫米”“换成刻再见”“先别刻了”后助手没调工具直接重问，再“确认”发送 0 次
+    for (utterance, reply) in [
+        ("改成五毫米", "好的，改成五毫米了，确认开始吗？"),
+        ("换成刻再见", "好的，换成再见了，确认开始吗？"),
+        ("先别刻了", "先不刻。等您准备好，确认开始吗？"),
+    ] {
+        assert_eq!(
+            chat(
+                &["刻个你好，三毫米", utterance, "确认"],
+                vec![preview(), ask(), say(&[reply]), send()]
+            ),
+            ["preview"],
+            "{utterance}"
+        );
+    }
+
+    // 2. “走边框或者直接开始，确认开始吗？”后“确认”发送 0 次
+    assert_eq!(
+        chat(
+            &["刻个你好", "确认"],
+            vec![
+                preview(),
+                say(&["走边框或者直接开始，确认开始吗？"]),
+                send()
+            ]
+        ),
+        ["preview"]
+    );
+
+    // 3. 整段会话：“好”后预览失败再重问，用户“确认”发送 0 次
+    let (server, registry, backend, _) = start(
+        &["刻个你好", "好", "确认"],
+        vec![
+            preview(),
+            ask(),
+            preview(),
+            say(&["预览没生成出来，确认开始吗？"]),
+            send(),
+        ],
+        false,
+    );
+    let mut device = chat_device(&server, &registry, 1);
+    speak_manual(&mut device, 1, 600);
+    collect_items(&mut device);
+    *backend.change.lock().unwrap() = Some("fail_preview");
+    for _ in 0..2 {
+        speak_manual(&mut device, 1, 600);
+        collect_items(&mut device);
+    }
+    assert_eq!(*backend.calls.lock().unwrap(), ["preview", "preview"]);
 }
