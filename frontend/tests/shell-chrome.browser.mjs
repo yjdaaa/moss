@@ -169,6 +169,12 @@ try {
     await baudSelect.scrollIntoViewIfNeeded();
     await waitFrames();
     await baudSelect.focus();
+    // 机器忙时初始聚焦会晚到：放慢 0 毫秒定时器，用户已按键移动后不得再把焦点抢回当前项
+    await page.evaluate(() => {
+      const raw = window.setTimeout.bind(window);
+      window.setTimeout = (fn, ms, ...args) => raw(fn, ms ? ms : 300, ...args);
+      window.__restoreTimeout = () => { window.setTimeout = raw; };
+    });
     await page.keyboard.press(" ");
     const baudPicker = page.locator('[data-testid="conn-baudrate-picker"]');
     await baudPicker.waitFor({ timeout: 5_000 });
@@ -180,6 +186,9 @@ try {
     await page.keyboard.press("Home");
     const firstFocused = await baudPicker.locator('[role="option"]').first().evaluate((el) => el === document.activeElement);
     assert.equal(firstFocused, true, "Home 应聚焦第一个波特率选项");
+    await page.waitForTimeout(400);
+    assert.equal(await baudPicker.locator('[role="option"]').first().evaluate((el) => el === document.activeElement), true, "迟到的初始聚焦不得抢走键盘移动后的焦点");
+    await page.evaluate(() => window.__restoreTimeout());
     await page.keyboard.press("Escape");
     await baudPicker.waitFor({ state: "detached", timeout: 5_000 });
     assert.equal(await page.locator("#device-connection-modal").count(), 1, "Esc 关 Picker 不得误关下层连接弹窗");

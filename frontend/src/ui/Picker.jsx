@@ -179,7 +179,8 @@ export function Picker({
     let skipRestoreFocus = false;
     const timer = window.setTimeout(() => {
       const root = popRef.current;
-      if (!root) return;
+      // 机器忙时这里会晚到：用户已用键盘移到别的选项，就不再把焦点抢回当前项
+      if (!root || root.contains(document.activeElement)) return;
       const selectedBtn = root.querySelector('[role="option"][aria-selected="true"]:not([disabled])');
       const firstFocusable = selectedBtn || root.querySelector(MODAL_FOCUSABLE_SELECTOR) || root;
       firstFocusable.focus?.();
