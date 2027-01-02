@@ -1694,7 +1694,7 @@ async fn renewal_rejects_user_change_and_failed_preview_in_state() {
 }
 
 #[test]
-fn changed_mind_failed_preview_or_choice_question_never_sends_old_task() {
+fn changed_mind_or_failed_preview_never_sends_old_task() {
     // 1. 整段会话：“改成五毫米”“换成刻再见”“先别刻了”后助手没调工具直接重问，再“确认”发送 0 次
     for (utterance, reply) in [
         ("改成五毫米", "好的，改成五毫米了，确认开始吗？"),
@@ -1711,7 +1711,7 @@ fn changed_mind_failed_preview_or_choice_question_never_sends_old_task() {
         );
     }
 
-    // 2. “走边框或者直接开始，确认开始吗？”后“确认”发送 0 次
+    // 2. 2027-01-02 用户确认接受的代价：只认最后一问，说“确认”按“开始”执行；但说“走边框”不触发“开始”
     assert_eq!(
         chat(
             &["刻个你好", "确认"],
@@ -1720,6 +1720,13 @@ fn changed_mind_failed_preview_or_choice_question_never_sends_old_task() {
                 say(&["走边框或者直接开始，确认开始吗？"]),
                 send()
             ]
+        ),
+        ["preview", "confirm_send"]
+    );
+    assert_eq!(
+        chat(
+            &["刻个你好", "走边框"],
+            vec![preview(), say(&["走边框或直接开始，确认开始吗？"]), send()]
         ),
         ["preview"]
     );
@@ -1759,5 +1766,38 @@ fn natural_or_hint_allows_single_confirm() {
             ]
         ),
         ["preview", "confirm_send"]
+    );
+}
+
+#[test]
+fn short_name_or_hint_for_calibration_and_relative_move_runs_once() {
+    let cal = "run_calibration_grid_tool";
+    assert_eq!(
+        chat(
+            &["做标定", "确认"],
+            vec![
+                invoke(cal, json!({"material":"椴木"})),
+                say(&["已生成标定预览，请说‘确认’或‘开始’，确认开始标定吗？"]),
+                invoke(cal, json!({"calibration_id":"cal-a","confirmed":true})),
+            ]
+        ),
+        [cal, cal]
+    );
+    assert_eq!(
+        chat(
+            &["往右移十毫米", "确认"],
+            vec![
+                invoke(
+                    "laser_safe_action_tool",
+                    json!({"action":"relative_move","x":10,"confirmed":false})
+                ),
+                say(&["将相对移动X轴10毫米，请说‘确认’或‘移动’，确认相对移动X轴10毫米吗？"]),
+                invoke(
+                    "laser_safe_action_tool",
+                    json!({"action":"relative_move","x":10,"confirmed":true})
+                ),
+            ]
+        ),
+        ["relative_move"]
     );
 }

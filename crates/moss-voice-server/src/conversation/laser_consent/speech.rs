@@ -7,28 +7,10 @@ pub(super) fn normalize(text: &str) -> String {
 }
 
 const VAGUE_ACKS: &str = "没问题 好的 好吧 行吧 嗯嗯 是的 可以 好 嗯 行 对";
-const ACTION_WORDS: &str =
-    "走边框 开始 加工 雕刻 开刻 续雕 标定 回零 解锁 设原点 移动 采用调参建议";
 
 pub(super) fn is_vague_ack(user: &str) -> bool {
     let user = user.strip_prefix("小智").unwrap_or(user);
     VAGUE_ACKS.split_whitespace().any(|w| w == user)
-}
-
-fn action_synonyms(label: &str) -> &'static [&'static str] {
-    match label {
-        "开始" => &[
-            "开始加工",
-            "开始雕刻",
-            "开始刻",
-            "开刻",
-            "可以开始了",
-            "可以刻了",
-        ],
-        "走边框" => &["可以走边框了", "开始走边框"],
-        "续雕" => &["继续刻"],
-        _ => &[],
-    }
 }
 
 // 只接受明确点名同意的完整短句（可选前缀 + 可选同意词 + 动作名，或可选前缀 + 明确同意词），
@@ -49,7 +31,18 @@ fn agrees(label: &str, user: &str) -> bool {
     }
     let user = user.strip_prefix("小智").unwrap_or(user);
     let user = user.strip_suffix('吧').unwrap_or(user);
-    let action = |s: &str| s == label || action_synonyms(label).contains(&s);
+    let action = |s: &str| {
+        s == label
+            || match label {
+                "开始" => matches!(
+                    s,
+                    "开始加工" | "开始雕刻" | "开始刻" | "开刻" | "可以开始了" | "可以刻了"
+                ),
+                "走边框" => matches!(s, "可以走边框了" | "开始走边框"),
+                "续雕" => s == "继续刻",
+                _ => false,
+            }
+    };
     // “请”后只能接动作，拒收“请确认”“请确认开始”等。
     if user.strip_prefix("请").is_some_and(action) {
         return true;
@@ -106,28 +99,6 @@ fn strip_paired_quotes(text: &str) -> String {
     out
 }
 
-fn has_other_action_choice(label: &str, clause: &str) -> bool {
-    if !clause.contains('或') {
-        return false;
-    }
-    if label == "走边框" && clause.contains("继续走边框") {
-        return true;
-    }
-    let extra: &[&str] = match label {
-        "开始" => &["加工", "雕刻"],
-        "开始标定" => &["标定"],
-        _ => &[],
-    };
-    let rest = action_synonyms(label)
-        .iter()
-        .chain(std::iter::once(&label))
-        .chain(extra)
-        .fold(clause.to_string(), |acc, own| acc.replace(own, " "));
-    ACTION_WORDS
-        .split_whitespace()
-        .any(|word| rest.contains(word))
-}
-
 fn is_unquoted_engraving_echo(clause: &str) -> bool {
     let tail = clause.rsplit(['，', ',']).next().unwrap_or(clause).trim();
     if tail.contains(['“', '”', '「', '」', '《', '》', '"']) {
@@ -176,13 +147,6 @@ fn asked(label: &str, spoken: &str) -> bool {
         .map_or(("", text), |(_, right)| {
             (&text[..text.len() - right.len()], right.trim())
         });
-    // 原文含“或”且去掉当前动作名后仍出现其他机器动作名时拒签（看未清空引号的原文，避免藏在引号里的选项漏网）。
-    if prefix
-        .split(['。', '？', '?', '！', '!', '，', ',', '；', '：', ':', '\n'])
-        .any(|piece| has_other_action_choice(label, piece))
-    {
-        return false;
-    }
     // 只允许刻字复述中的问号。其他问题（尤其确认、二选一）会令回答指向不明。
     let cleaned_prefix = strip_paired_quotes(prefix);
     for part in cleaned_prefix.split_inclusive(['？', '?', '。', '！', '!', '；', '\n']) {
@@ -496,10 +460,6 @@ mod tests {
             "是否开刻？确认开始吗？",
             "确认回零吗，确认开始吗？",
             "选文字还是图形，确认开始吗？",
-            "走边框或者直接开始，确认开始吗？",
-            "走边框或直接开始，确认开始吗？",
-            "请说走边框或者直接开始，确认开始吗？",
-            "请说‘走边框’或者‘开始’，确认开始吗？",
             "可以吗，确认开始吗？",
             "要修改文字吗？确认开始吗？",
             "这个内容对吗？确认开始吗？",
@@ -514,18 +474,42 @@ mod tests {
             "开始",
             "椴木三毫米，刻你好。您可以说‘确认’或者‘开始’，确认开始吗？"
         ));
-        assert!(asked("走边框", "请说确认或者走边框，确认走边框吗？"));
-        assert!(!asked("走边框", "走边框或者开始，确认走边框吗？"));
-        assert!(!asked("走边框", "走边框或者继续走边框，确认走边框吗？"));
-        assert!(asked(
-            "继续走边框",
-            "请说确认或者继续走边框，确认继续走边框吗？"
-        ));
-        assert!(!asked(
-            "继续走边框",
-            "继续走边框或者开始，确认继续走边框吗？"
-        ));
-        assert!(asked("开始标定", "请说确认或者开始标定，确认开始标定吗？"));
-        assert!(!asked("开始标定", "开始标定或者走边框，确认开始标定吗？"));
+        // 动作名说短或顺口提“开始”的提醒句均须签收
+        for (label, line) in [
+            ("开始标定", "请说‘确认’或‘开始’，确认开始标定吗？"),
+            (
+                "相对移动X轴10毫米",
+                "请说‘确认’或‘移动’，确认相对移动X轴10毫米吗？",
+            ),
+            (
+                "移动到X轴10毫米",
+                "请说‘确认’或‘移动’，确认移动到X轴10毫米吗？",
+            ),
+            ("继续走边框", "请说‘确认’或‘走边框’，确认继续走边框吗？"),
+            ("回零", "请说‘确认’或‘开始回零’，确认回零吗？"),
+            ("解锁", "请说‘确认’或‘开始解锁’，确认解锁吗？"),
+            ("回零", "您说‘确认’我就开始，确认回零吗？"),
+            ("回零", "您说‘确认’或者动作名我就开始，确认回零吗？"),
+            ("走边框", "您说‘确认’我就开始，确认走边框吗？"),
+            ("走边框", "您说‘确认’或者动作名我就开始，确认走边框吗？"),
+            ("走边框", "请说确认或者走边框，确认走边框吗？"),
+            ("继续走边框", "请说确认或者继续走边框，确认继续走边框吗？"),
+            ("开始标定", "请说确认或者开始标定，确认开始标定吗？"),
+        ] {
+            assert!(asked(label, line), "{label}: {line}");
+        }
+        // 2027-01-02 用户确认接受的代价：只认最后一问，不解析提醒句里的“或”
+        for (label, line) in [
+            ("开始", "走边框或者直接开始，确认开始吗？"),
+            ("开始", "走边框或直接开始，确认开始吗？"),
+            ("开始", "请说走边框或者直接开始，确认开始吗？"),
+            ("开始", "请说‘走边框’或者‘开始’，确认开始吗？"),
+            ("走边框", "走边框或者开始，确认走边框吗？"),
+            ("走边框", "走边框或者继续走边框，确认走边框吗？"),
+            ("继续走边框", "继续走边框或者开始，确认继续走边框吗？"),
+            ("开始标定", "开始标定或者走边框，确认开始标定吗？"),
+        ] {
+            assert!(asked(label, line), "{label}: {line}");
+        }
     }
 }
