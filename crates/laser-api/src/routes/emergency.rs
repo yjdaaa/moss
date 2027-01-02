@@ -31,7 +31,19 @@ impl<'a> Scope<'a> {
             });
         }
         for (key, a) in alerts {
-            if !scopes.iter().any(|s| s.pairs(a)) {
+            if scopes.iter().any(|s| s.pairs(a)) {
+                continue;
+            }
+            // 没有停机记录时，同编号同机的多条气泵提醒合成一个范围。
+            if let Some(scope) = scopes.iter_mut().find(|s| {
+                s.job.is_none()
+                    && s.id == a.job_id
+                    && s.air.first().is_some_and(|(_, item)| {
+                        laser_device::targets_match_canonical(&item.target, &a.target)
+                    })
+            }) {
+                scope.air.push((key, a));
+            } else {
                 scopes.push(Self {
                     key: None,
                     id: &a.job_id,
@@ -285,7 +297,14 @@ impl ApiService {
             }
             (removed, !keys.is_empty())
         };
+        let mut once = Vec::new();
         for run in changed {
+            if once.iter().any(|kept| std::sync::Arc::ptr_eq(kept, &run)) {
+                continue;
+            }
+            once.push(run);
+        }
+        for run in once {
             run.sync();
         }
         if let Some(job) = &dropped_job {

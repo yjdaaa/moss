@@ -1113,3 +1113,435 @@ fn recovered_estop_does_not_refuse_when_default_device_is_unknown() {
     assert!(!reply.to_string().contains("无法确定设备"), "{reply}");
     assert_eq!(stops(&a), 1, "{reply}");
 }
+
+#[test]
+fn confirm_deletes_one_stop_run_once() {
+    let (_dir, db) = disk();
+    let (s, _) = boot(&db);
+    drop(running(&s, "same", A, true));
+    drop(s);
+    let (s, _) = boot(&db);
+    db.lock()
+        .unwrap()
+        .test_execute_batch(
+            "CREATE TABLE sync_hits(n INTEGER);
+             CREATE TRIGGER count_stop_delete AFTER DELETE ON unresolved_stops BEGIN
+               INSERT INTO sync_hits VALUES(1);
+               INSERT INTO unresolved_stops(run_id,job_id,mode,target,connection,stop_pending,air_pending,started_at)
+               VALUES (OLD.run_id,OLD.job_id,OLD.mode,OLD.target,OLD.connection,0,0,OLD.started_at);
+             END;",
+        )
+        .unwrap();
+    let token = alerts(&s)["jobs"][0]["confirm_token"].clone();
+    assert_eq!(ack(&s, "same", &token), 200);
+    let hits = db
+        .lock()
+        .unwrap()
+        .test_query_i64("SELECT COUNT(*) FROM sync_hits")
+        .unwrap();
+    assert_eq!(hits, 1, "同一条停机记录确认时只能写一次库");
+}
+
+fn damage_connection(db: &Db) {
+    let (s, _) = boot(db);
+    drop(running(&s, "old", A, true));
+    drop(s);
+    db.lock()
+        .unwrap()
+        .test_execute_batch(
+            "UPDATE unresolved_stops SET connection='not-a-connection' WHERE job_id='old'",
+        )
+        .unwrap();
+}
+
+fn default_stop(s: &ApiService) -> laser_contracts::ToolCallResult {
+    s.stop_without_target(
+        &laser_contracts::LaserSafeActionArgs {
+            action: "emergency_stop".into(),
+            confirmed: Some(true),
+            host: Some("192.0.2.1".into()),
+            telnet_port: Some(23),
+            connection_mode: Some("network".into()),
+            ..Default::default()
+        },
+        &laser_contracts::CallerContext::Desktop,
+        None,
+    )
+    .result
+}
+
+#[test]
+fn recovered_same_machine_keeps_dialing_and_uses_the_candidate_spec() {
+    let (_dir, db) = disk();
+    let (s, _) = boot(&db);
+    drop(running(&s, "old", A, true));
+    drop(s);
+    let (s, m) = boot(&db);
+    let shop = m.clone();
+    let watcher = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if !shop.dialed().is_empty() {
+                return shop.power_on(A);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        shop.power_on(A)
+    });
+    let (code, reply) = press_with_candidate(&s, A);
+    let machine = watcher.join().unwrap();
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(stops(&machine), 1, "{reply}");
+    let view = alerts(&s);
+    let token = view["jobs"][0]["confirm_token"].as_str().unwrap();
+    assert!(!token.is_empty(), "{view}");
+    let air = view["manual_air_off_alerts"].as_array().unwrap();
+    assert!(
+        air.iter().any(|item| item["confirm_token"] == token),
+        "急停后停机和气泵仍共用同一凭证: {view}"
+    );
+    let outcome = *s
+        .uncertain_jobs
+        .lock()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .last_banner_outcome
+        .lock()
+        .unwrap();
+    assert!(
+        outcome.is_some(),
+        "换路线后急停结果仍要记回待确认记录: {reply}"
+    );
+}
+
+#[test]
+fn damaged_recovered_connection_uses_the_candidate_and_the_default_device() {
+    let (_dir, db) = disk();
+    damage_connection(&db);
+    let (s, m) = boot(&db);
+    let machine = m.power_on(A);
+    let (code, reply) = press_with_candidate(&s, A);
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(stops(&machine), 1, "{reply}");
+
+    let (_dir, db) = disk();
+    damage_connection(&db);
+    let (s, m) = boot(&db);
+    let machine = m.power_on(A);
+    let result = default_stop(&s);
+    assert!(result.success, "{result:?}");
+    assert_eq!(stops(&machine), 1, "{result:?}");
+    assert_eq!(m.dialed().len(), 1, "默认设备同机只拨一次: {result:?}");
+
+    let (_dir, db) = disk();
+    damage_connection(&db);
+    let (s, m) = boot(&db);
+    let result = default_stop(&s);
+    assert_eq!(m.dialed().len(), 1, "连不上时默认设备也不重拨: {result:?}");
+    assert!(!result.success, "{result:?}");
+}
+
+#[test]
+fn baud_600_job_stops_by_the_same_address() {
+    let (s, _) = shop();
+    let spec = laser_device::ConnectionSpec::Serial {
+        port: "MOSS-PLACEHOLDER".into(),
+        baud_rate: 600,
+    };
+    let held = Arc::new(laser_device::FakeGrbl::new(["ok".into()]));
+    run_job_on(
+        &s,
+        "job-600",
+        &spec.canonical_target_key(),
+        spec,
+        held.clone(),
+    );
+    let (code, reply) = post(
+        &s,
+        "/api/safe-action",
+        json!({
+            "action": "emergency_stop",
+            "confirmed": true,
+            "job_id": "job-600",
+            "connection_mode": "serial",
+            "port": "MOSS-PLACEHOLDER",
+            "baudrate": 600
+        }),
+    );
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(stops(&held), 1, "{reply}");
+}
+
+#[test]
+fn air_only_same_machine_shares_one_token() {
+    let (_dir, db) = disk();
+    let (s, _) = boot(&db);
+    {
+        let mut alerts = s.manual_air_off_alerts.lock().unwrap();
+        for (key, target) in [("a1", A), ("a2", A), ("b1", B)] {
+            alerts.insert(
+                key.into(),
+                ManualAirOffAlert {
+                    run: None,
+                    generation: Default::default(),
+                    job_id: "pump".into(),
+                    target: target.into(),
+                    hint: key.into(),
+                    created_at: 1,
+                },
+            );
+        }
+    }
+    let view = alerts(&s);
+    let airs = view["manual_air_off_alerts"].as_array().unwrap();
+    let token_of = |target| {
+        airs.iter().find(|item| item["target"] == target).unwrap()["confirm_token"].clone()
+    };
+    assert_eq!(airs.len(), 3, "{view}");
+    assert_eq!(
+        token_of(A),
+        airs.iter()
+            .filter(|item| item["target"] == A)
+            .nth(1)
+            .unwrap()["confirm_token"]
+    );
+    assert_ne!(token_of(A), token_of(B), "{view}");
+    assert!(view["jobs"].as_array().unwrap().is_empty(), "{view}");
+}
+
+struct FrameControl {
+    next: std::sync::atomic::AtomicUsize,
+    dropped: std::sync::atomic::AtomicUsize,
+    motion: AtomicBool,
+    release: AtomicBool,
+    disconnect: AtomicBool,
+    stops: Mutex<Vec<Vec<u8>>>,
+    lines: Mutex<Vec<String>>,
+}
+
+struct FrameLink {
+    control: Arc<FrameControl>,
+    index: usize,
+    queue: Mutex<VecDeque<String>>,
+    eof: AtomicBool,
+    life: Arc<()>,
+}
+
+impl FrameControl {
+    fn new(disconnect: bool) -> Arc<Self> {
+        Arc::new(Self {
+            next: Default::default(),
+            dropped: Default::default(),
+            motion: AtomicBool::new(false),
+            release: AtomicBool::new(false),
+            disconnect: AtomicBool::new(disconnect),
+            stops: Mutex::new(Vec::new()),
+            lines: Mutex::new(Vec::new()),
+        })
+    }
+    fn saw_stop(&self, index: usize) -> bool {
+        self.stops
+            .lock()
+            .unwrap()
+            .get(index)
+            .is_some_and(|bytes| bytes.contains(&0x18))
+    }
+}
+
+impl Drop for FrameLink {
+    fn drop(&mut self) {
+        self.control.dropped.fetch_add(1, Ordering::Release);
+    }
+}
+
+impl FrameLink {
+    fn open(control: Arc<FrameControl>) -> Self {
+        let index = control.next.fetch_add(1, Ordering::AcqRel);
+        Self {
+            control,
+            index,
+            queue: Mutex::new(VecDeque::new()),
+            eof: AtomicBool::new(false),
+            life: Arc::new(()),
+        }
+    }
+    fn push(&self, line: &str) {
+        self.queue.lock().unwrap().push_back(line.into());
+    }
+    fn reply(&self, line: &str) {
+        if line == "$$" {
+            for item in ["$32=1", "$30=1000", "$10=1", "$130=300", "$131=300", "ok"] {
+                self.push(item);
+            }
+        } else if line.eq_ignore_ascii_case("$CD") || line.eq_ignore_ascii_case("$I") {
+            self.push("error:3");
+        } else if !line.is_empty() {
+            self.push("ok");
+        }
+    }
+}
+
+impl laser_device::DeviceTransport for FrameLink {
+    fn write_line(&self, line: &str) -> Result<(), String> {
+        let line = line.trim();
+        self.control
+            .lines
+            .lock()
+            .unwrap()
+            .push(format!("{}:{line}", self.index));
+        if self.index == 0
+            && !line.is_empty()
+            && !line.starts_with('$')
+            && !self.control.motion.swap(true, Ordering::AcqRel)
+        {
+            while !self.control.release.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if self.control.disconnect.load(Ordering::Acquire) {
+                return Err("设备断开".into());
+            }
+        }
+        self.reply(line);
+        Ok(())
+    }
+    fn write_realtime(&self, command: laser_device::RealtimeCommand) -> Result<(), String> {
+        let byte = command.byte();
+        let mut stops = self.control.stops.lock().unwrap();
+        if stops.len() <= self.index {
+            stops.resize(self.index + 1, Vec::new());
+        }
+        stops[self.index].push(byte);
+        drop(stops);
+        if command == laser_device::RealtimeCommand::StatusQuery {
+            self.push("<Idle|MPos:0.000,0.000,0.000|FS:0,0>");
+        } else if command == laser_device::RealtimeCommand::EmergencyStop
+            && self.control.disconnect.load(Ordering::Acquire)
+            && self.index == 0
+        {
+            self.eof.store(true, Ordering::Release);
+        } else if command == laser_device::RealtimeCommand::EmergencyStop {
+            self.push("Grbl 1.1f ['$' for help]");
+        }
+        Ok(())
+    }
+    fn read_line(&self) -> Result<Option<String>, String> {
+        if let Some(line) = self.queue.lock().unwrap().pop_front() {
+            return Ok(Some(line));
+        }
+        if self.eof.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        Err("read timed out".into())
+    }
+    fn serial_lifetime(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.life)
+    }
+}
+
+fn frame_service(db: &Db, control: &Arc<FrameControl>) -> Arc<ApiService> {
+    let made = control.clone();
+    Arc::new(
+        ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_persistent_transport_factory(Arc::new(move |_| {
+            Ok(Box::new(FrameLink::open(made.clone())) as Box<dyn laser_device::DeviceTransport>)
+        }))
+        .with_runtime_db(db.clone()),
+    )
+}
+
+fn framing_body() -> serde_json::Value {
+    json!({
+        "connection_mode": "serial",
+        "port": "MOSS-PLACEHOLDER",
+        "baudrate": 230400,
+        "min_x": 0, "min_y": 0, "max_x": 10, "max_y": 10,
+        "feed_rate": 1000,
+        "power": 0
+    })
+}
+
+fn wait_motion(control: &FrameControl, worker: &std::thread::JoinHandle<(u16, serde_json::Value)>) {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        if control.motion.load(Ordering::Acquire) {
+            return;
+        }
+        if worker.is_finished() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let note = control.lines.lock().unwrap().join(" | ");
+    panic!("走边框没有走到运动行: {note}");
+}
+
+#[test]
+fn framing_disconnect_reopens_serial_while_the_stop_row_is_locked() {
+    let (_dir, db) = disk();
+    let control = FrameControl::new(true);
+    let s = frame_service(&db, &control);
+    let service = Arc::clone(&s);
+    let worker = std::thread::spawn(move || post(&service, "/api/device/framing", framing_body()));
+    wait_motion(&control, &worker);
+    let lock = db.lock().unwrap();
+    control.release.store(true, Ordering::Release);
+    let wrote = std::thread::scope(|scope| {
+        let deadline = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < deadline && control.dropped.load(Ordering::Acquire) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let estop = scope.spawn(|| press(&s));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut wrote = false;
+        while Instant::now() < deadline {
+            if control.next.load(Ordering::Acquire) >= 2 && control.saw_stop(1) {
+                wrote = true;
+                break;
+            }
+            std::thread::yield_now();
+        }
+        drop(lock);
+        let _ = estop.join();
+        wrote
+    });
+    drop(db);
+    let (code, reply) = worker.join().unwrap();
+    assert!(wrote, "库锁住时急停应重开串口写出 0x18: {code} {reply}");
+}
+
+#[test]
+fn framing_finish_returns_the_connection_before_the_locked_delete() {
+    let (_dir, db) = disk();
+    let control = FrameControl::new(false);
+    let s = frame_service(&db, &control);
+    let service = Arc::clone(&s);
+    let worker = std::thread::spawn(move || post(&service, "/api/device/framing", framing_body()));
+    wait_motion(&control, &worker);
+    let lock = db.lock().unwrap();
+    control.release.store(true, Ordering::Release);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && !s.has_persistent_session() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        s.has_persistent_session(),
+        "完成时应先归还连接再写库: {}",
+        control.lines.lock().unwrap().join(" | ")
+    );
+    let (code, reply) = press(&s);
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(
+        control.next.load(Ordering::Acquire),
+        1,
+        "急停应借用归还的连接，不再另开: {reply}"
+    );
+    assert!(control.saw_stop(0), "{reply}");
+    drop(lock);
+    let (code, reply) = worker.join().unwrap();
+    assert_eq!(code, 200, "{reply}");
+}

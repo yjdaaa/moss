@@ -425,11 +425,16 @@ impl ApiService {
         if let Err(e) = spawn_worker() {
             if preflight_guard.action_dispatched() {
                 preflight_guard.keep_uncertain();
-            } else if let Some(run) = &preflight_guard.run {
-                run.complete();
-            }
-            if let Ok(mut jobs) = self.active_jobs.lock() {
-                jobs.remove(workflow_id);
+            } else {
+                let run = preflight_guard.run.clone();
+                preflight_guard.armed = false;
+                drop(preflight_guard);
+                if let Ok(mut jobs) = self.active_jobs.lock() {
+                    jobs.remove(workflow_id);
+                }
+                if let Some(run) = run {
+                    run.complete();
+                }
             }
             if let Some(lid) = launch_id {
                 self.rollback_launch_spawn_failed(

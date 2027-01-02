@@ -79,3 +79,34 @@ impl ApiService {
         )
     }
 }
+
+/// 按地址拨号写出的最终结果，记回同机待确认记录。只认这一次按下的最后一次结果。
+pub(super) fn note_address_banner(
+    io: &EstopIo,
+    target: &str,
+    result: &laser_contracts::ToolCallResult,
+) {
+    let Some(detail) = result.detail.as_deref() else {
+        return;
+    };
+    let Some(raw) = detail.split("post_reset_banner=").nth(1) else {
+        return;
+    };
+    let word = raw.split([',', ' ', '\n']).next().unwrap_or("");
+    let outcome = match word {
+        "banner" => laser_device::PostResetBannerOutcome::Banner,
+        "timeout" => laser_device::PostResetBannerOutcome::Timeout,
+        "eof" => laser_device::PostResetBannerOutcome::Eof,
+        "shared" => laser_device::PostResetBannerOutcome::Shared,
+        _ => return,
+    };
+    let pending = io
+        .uncertain_jobs
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for job in pending.values() {
+        if laser_device::targets_match_canonical(&job.target, target) {
+            job.record_banner_outcome(outcome, Some(&io.manual_air_off_alerts));
+        }
+    }
+}

@@ -10,7 +10,7 @@ pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
 
 #[derive(Clone, Debug)]
 pub struct UnresolvedStop {
-    /// 读出来的行才有。坏编号靠它删除，不能按合成的 `run_id` 再插一行。
+    /// 只有编号读不出来才有。合法文本是 `None`，一律按 `run_id` 改删。
     pub rowid: Option<i64>,
     pub run_id: String,
     pub job_id: String,
@@ -45,12 +45,14 @@ impl RuntimeDb {
     }
 
     /// 获得写连接后再取两位最新值，迟到 EOF 可以重建仅气泵行。
-    /// 从库里读出的行按 `rowid` 改、按 `rowid` 删，避免坏编号被当成新行插回去。
+    /// 合法文本编号按 `run_id` 改删。只有读不出来的编号才按 `rowid`，并且库里的 `run_id` 不能是文本，避免复用 rowid 时删掉别的机器刚插入的新行。
     pub fn sync_stop(&self, r: &UnresolvedStop, stop: bool, air: bool) -> Result<(), SchemaError> {
         if !stop && !air {
             if let Some(rowid) = r.rowid {
-                self.connection
-                    .execute("DELETE FROM unresolved_stops WHERE rowid=?1", [rowid])?;
+                self.connection.execute(
+                    "DELETE FROM unresolved_stops WHERE rowid=?1 AND typeof(run_id)<>'text'",
+                    [rowid],
+                )?;
             } else {
                 self.connection
                     .execute("DELETE FROM unresolved_stops WHERE run_id=?1", [&r.run_id])?;
@@ -59,7 +61,7 @@ impl RuntimeDb {
         }
         if let Some(rowid) = r.rowid {
             self.connection.execute(
-                "UPDATE unresolved_stops SET stop_pending=?1, air_pending=?2 WHERE rowid=?3",
+                "UPDATE unresolved_stops SET stop_pending=?1, air_pending=?2 WHERE rowid=?3 AND typeof(run_id)<>'text'",
                 params![stop, air, rowid],
             )?;
             return Ok(());
@@ -111,13 +113,14 @@ fn read_unresolved_stops(
             crate::app_log::error("laser", "读取未确认停机记录失败：这一行没有 rowid");
             continue;
         };
-        let run_id = row
-            .get::<_, String>(1)
-            .unwrap_or_else(|_| format!("row-{rowid}"));
+        let (run_id, stored_rowid) = match row.get::<_, String>(1) {
+            Ok(id) => (id, None),
+            Err(_) => (format!("row-{rowid}"), Some(rowid)),
+        };
         let id: String = row.get(2).unwrap_or_default();
         let air = !matches!(row.get::<_, i64>(7), Ok(0));
         out.push(UnresolvedStop {
-            rowid: Some(rowid),
+            rowid: stored_rowid,
             run_id: run_id.clone(),
             job_id: if id.trim().is_empty() {
                 format!("unknown-{run_id}")
@@ -298,5 +301,67 @@ mod tests {
             .execute_batch("DROP TABLE unresolved_stops")
             .unwrap();
         assert!(db.unresolved_stops().is_err());
+    }
+
+    #[test]
+    fn text_run_sync_leaves_the_row_that_reused_its_rowid() {
+        let db = RuntimeDb::open_memory().unwrap();
+        db.connection
+            .execute(
+                "INSERT INTO unresolved_stops(run_id,job_id,mode,target,connection,stop_pending,air_pending,started_at)
+                 VALUES ('old','job-old','network','192.0.2.1:23','192.0.2.1:23',1,1,1)",
+                [],
+            )
+            .unwrap();
+        let old = db.unresolved_stops().unwrap().pop().unwrap();
+        assert!(
+            old.rowid.is_none(),
+            "合法文本编号不能再按 rowid 改删: {old:?}"
+        );
+        db.connection
+            .execute("DELETE FROM unresolved_stops WHERE run_id='old'", [])
+            .unwrap();
+        db.connection
+            .execute(
+                "INSERT INTO unresolved_stops(run_id,job_id,mode,target,connection,stop_pending,air_pending,started_at)
+                 VALUES ('new','job-new','network','192.0.2.2:23','192.0.2.2:23',1,0,2)",
+                [],
+            )
+            .unwrap();
+        db.sync_stop(&old, false, false).unwrap();
+        let left = db.unresolved_stops().unwrap();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0].run_id, "new");
+    }
+
+    #[test]
+    fn bad_rowid_does_not_delete_a_later_text_row() {
+        let db = RuntimeDb::open_memory().unwrap();
+        db.connection
+            .execute(
+                "INSERT INTO unresolved_stops(run_id,job_id,mode,target,connection,stop_pending,air_pending,started_at)
+                 VALUES (x'FF','job-bad','network','192.0.2.2:23','192.0.2.2:23',1,0,1)",
+                [],
+            )
+            .unwrap();
+        let bad = db.unresolved_stops().unwrap().pop().unwrap();
+        assert!(bad.rowid.is_some(), "{bad:?}");
+        db.connection
+            .execute(
+                "DELETE FROM unresolved_stops WHERE typeof(run_id)='blob'",
+                [],
+            )
+            .unwrap();
+        db.connection
+            .execute(
+                "INSERT INTO unresolved_stops(run_id,job_id,mode,target,connection,stop_pending,air_pending,started_at)
+                 VALUES ('new','job-new','network','192.0.2.1:23','192.0.2.1:23',1,0,2)",
+                [],
+            )
+            .unwrap();
+        db.sync_stop(&bad, false, false).unwrap();
+        let left = db.unresolved_stops().unwrap();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0].run_id, "new");
     }
 }

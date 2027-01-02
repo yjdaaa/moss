@@ -269,8 +269,8 @@ impl ApiService {
             match fallback {
                 Ok(spec) => {
                     let target = spec.canonical_target_key();
-                    if machines.iter().any(|machine| machine.target == target) {
-                        dialing = false;
+                    if let Some(machine) = machines.iter_mut().find(|m| m.target == target) {
+                        machine.route = EstopRoute::Address(spec);
                     } else {
                         machines.push(EstopMachine {
                             target,
@@ -369,6 +369,7 @@ impl EstopIo {
         dialing: bool,
         give_up: &laser_device::CancellationToken,
     ) -> laser_contracts::ToolCallResult {
+        let target = machine.target.clone();
         let preview = args.dry_run == Some(true);
         let spec = &match machine.route {
             EstopRoute::Running(_) | EstopRoute::Uncertain(_) if preview => {
@@ -382,7 +383,7 @@ impl EstopIo {
         apply_spec_to_safe_action(&mut args, spec);
         let started = std::time::Instant::now();
         let until = started + ESTOP_DIAL_WINDOW;
-        loop {
+        let result = loop {
             let result = self.stop_address(&args, Some(spec), give_up);
             let retry = dialing
                 && !result.success
@@ -392,14 +393,17 @@ impl EstopIo {
                     .shutdown_requested
                     .load(std::sync::atomic::Ordering::Acquire);
             if !retry {
-                return result;
+                break result;
             }
             std::thread::sleep(ESTOP_DIAL_PAUSE);
             // 等着重连时用户主动断开了：不再去连
             if disconnected_since(&self.user_disconnected_at, Some(started)) {
-                return result;
+                break result;
             }
-        }
+        };
+        // 路线换成地址之后，复位横幅和气泵结论仍记回同机的待确认记录。
+        by_job::note_address_banner(self, &target, &result);
+        result
     }
 
     /// 停正在运行的任务：取消作业并立即从它的原通道写 `0x18`；原通道已断开就当场按任务自己的设备参数重连再写。

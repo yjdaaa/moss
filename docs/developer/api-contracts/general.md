@@ -143,7 +143,7 @@ Rust 实现复刻这些规则（`parse_bool` / `parse_float` / `parse_int`），
 #### `/api/jobs/stop-targets` 与 `/api/jobs/acknowledge-stop` 详述
 
 - `GET /api/jobs/stop-targets`：
-  - 每条未知任务和每条气泵提醒均带不透明 `confirm_token`、`clears_stop`（清除待确认停机）、`clears_air`（同时确认气泵）。红条原样回传 `confirm_token` 给 `acknowledge-stop`。记录重建、关联提醒变化、目标急停或宿主重启后旧凭证失效，返回 409 `detail.error_code=state_changed`，不清除任何项。同一编号在不同机器上有多条，或恢复出来的记录没带凭证，返回 409，不猜测。同一台同一编号合成一条范围，不是恢复出来的可以不带凭证确认。只有一条且不是恢复出来的记录时，省略凭证仍按旧语义确认。凭证不授予权限。恢复出来的记录另带 `recovered: true` 与 `started_at`（Unix 秒，上次关闭前未确认的开始时间）。
+  - 每条未知任务和每条气泵提醒均带不透明 `confirm_token`、`clears_stop`（清除待确认停机）、`clears_air`（同时确认气泵）。红条原样回传 `confirm_token` 给 `acknowledge-stop`。记录重建、关联提醒变化、目标急停或宿主重启后旧凭证失效，返回 409 `detail.error_code=state_changed`，不清除任何项。同一编号在不同机器上有多条，或恢复出来的记录没带凭证，返回 409，不猜测。同一台同一编号合成一条范围，没有停机记录时同编号同机的多条气泵提醒也合成一个范围、同一凭证。确认同一条停机记录只写一次库。不是恢复出来的可以不带凭证确认。只有一条且不是恢复出来的记录时，省略凭证仍按旧语义确认。凭证不授予权限。恢复出来的记录另带 `recovered: true` 与 `started_at`（Unix 秒，上次关闭前未确认的开始时间）。
   - 激光任务进度浮层与提醒用的后端原始任务目标（急停不查它）：`result.jobs` 数组、`result.air_assist_manual_off_required` 布尔值、`result.manual_air_off_alerts` 数组（`[{job_id, target, manual_air_off_hint, created_at, confirm_token, clears_stop, clears_air}]`，恢复出来的另带 `recovered`、`started_at`；跨后续走边框/非气泵任务持续保留直至操作者确认）与 `result.can_acknowledge_stop` 布尔值（当前请求身份是否允许调用 `/api/jobs/acknowledge-stop`）。出光任务无法落下停机提醒时拒绝启动，500 `detail.error_code=stop_persist_failed`。
   - 除 `job_id`、`target`、`state` (`running` / `unknown`) 外，2026-11-02 起运行中的作业还带只读进度字段 `workflow_id`、`phase` (`streaming` / `awaiting_completion`)、`lines_sent`、`total_lines`、`elapsed_ms`、`mode`（取自 `ActiveJob::live_send_result`），2026-11-18 起另带 `paused`（走边框被暂停还没继续）。
   - **纯只读**：不开设备连接、不写实时通道；状态未知不代表已停机，多个目标不得随机选择

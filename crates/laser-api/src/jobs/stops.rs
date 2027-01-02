@@ -285,7 +285,7 @@ pub(crate) fn stage_handoff(
     PendingStopWrite { job, old }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn handoff(
     active: &ActiveJobs,
     pending: &UncertainJobs,
@@ -336,7 +336,7 @@ pub(crate) struct StopGuard {
     active: ActiveJobs,
     pending: UncertainJobs,
     alerts: ManualAirOffAlerts,
-    job: Arc<ActiveJob>,
+    job: Option<Arc<ActiveJob>>,
     spec: laser_device::ConnectionSpec,
     pub(crate) run: Run,
     pub(crate) armed: bool,
@@ -351,7 +351,7 @@ impl StopGuard {
             active: s.active_jobs.clone(),
             pending: s.uncertain_jobs.clone(),
             alerts: s.manual_air_off_alerts.clone(),
-            job: job.clone(),
+            job: Some(job.clone()),
             spec: spec.clone(),
             armed: true,
             run: None,
@@ -362,8 +362,9 @@ impl StopGuard {
         s: &ApiService,
         lines: &[String],
     ) -> Result<(), (u16, serde_json::Value)> {
+        let job = self.job.as_ref().expect("停机守卫还没登记任务");
         let (m7, m8) = crate::send::gcode_air_commands(lines);
-        let run = new_run(s.runtime_db.as_ref(), &self.job, &self.spec, m7 || m8);
+        let run = new_run(s.runtime_db.as_ref(), job, &self.spec, m7 || m8);
         let ok = run.as_ref().map_or(cfg!(test), |r| {
             r.db.lock().is_ok_and(|db| db.begin_stop(&r.row).is_ok())
         });
@@ -372,7 +373,7 @@ impl StopGuard {
             self.active
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .remove(&self.job.workflow_id);
+                .remove(&job.workflow_id);
             return Err((
                 500,
                 failure(
@@ -388,27 +389,32 @@ impl StopGuard {
 impl StopGuard {
     pub(crate) fn action_dispatched(&self) -> bool {
         self.job
+            .as_ref()
+            .expect("停机守卫还没登记任务")
             .progress
             .action_dispatched
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// `$X` 或取消之后：补发 0x18，转待确认，保留这一行。库写到线程里，外层还握着任务句柄。
+    /// `$X` 或取消之后：补发 0x18，转待确认，保留这一行。先放开任务句柄，再写库。
     pub(crate) fn keep_uncertain(&mut self) {
         self.armed = false;
+        let job = self.job.take().expect("停机守卫还没登记任务");
         if let Ok(laser_device::PostResetBannerOutcome::Eof) =
-            send_emergency_stop_and_await_reset(self.job.transport.as_ref())
+            send_emergency_stop_and_await_reset(job.transport.as_ref())
         {
-            self.job.progress.connection_lost.store(true, SeqCst);
+            job.progress.connection_lost.store(true, SeqCst);
         }
         let entry = UncertainJob::for_run(
-            &self.job,
+            &job,
             Some(self.spec.clone()),
             false,
             false,
             self.run.clone(),
         );
-        stage_handoff(&self.active, &self.pending, &self.alerts, entry).sync_off_thread();
+        let write = stage_handoff(&self.active, &self.pending, &self.alerts, entry);
+        drop(job);
+        write.sync_off_thread();
     }
 }
 impl Drop for StopGuard {
@@ -416,19 +422,21 @@ impl Drop for StopGuard {
         if !self.armed {
             return;
         }
-        if self.job.cancel.is_cancelled()
-            || self
-                .job
+        let job = self.job.take().expect("停机守卫还没登记任务");
+        if job.cancel.is_cancelled()
+            || job
                 .progress
                 .action_dispatched
                 .load(std::sync::atomic::Ordering::Acquire)
         {
+            self.job = Some(job);
             self.keep_uncertain();
         } else {
             self.active
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .remove(&self.job.workflow_id);
+                .remove(&job.workflow_id);
+            drop(job);
             if !std::thread::panicking()
                 && let Some(run) = &self.run
             {

@@ -198,9 +198,8 @@ impl ApiService {
                 if let Ok(mut jobs) = self.active_jobs.lock() {
                     jobs.remove(&job_id);
                 }
-                if let Some(run) = &preflight_cleanup.run {
-                    run.complete();
-                }
+                let run = preflight_cleanup.run.take();
+                drop(preflight_cleanup);
                 drop(job);
                 drop(transport);
                 if channel_clean && let Some(raw) = recyclable_raw {
@@ -217,6 +216,9 @@ impl ApiService {
                         &spec,
                         raw,
                     );
+                }
+                if let Some(run) = run {
+                    run.complete();
                 }
                 Ok(ShortJobOutcome {
                     job_id,
@@ -236,13 +238,9 @@ impl ApiService {
                 } else {
                     Ok(())
                 };
-                let entry = UncertainJob::for_run(
-                    &job,
-                    Some(spec),
-                    false,
-                    false,
-                    preflight_cleanup.run.clone(),
-                );
+                let run = preflight_cleanup.run.clone();
+                drop(preflight_cleanup);
+                let entry = UncertainJob::for_run(&job, Some(spec), false, false, run);
                 let write = stage_handoff(
                     &self.active_jobs,
                     &self.uncertain_jobs,

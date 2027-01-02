@@ -736,13 +736,13 @@ impl ConnectionSpec {
         }
     }
 
+    #[rustfmt::skip]
     pub fn matches_target(&self, recorded: &str) -> bool {
+        if targets_match_canonical(&self.canonical_target_key(), recorded) { return true; }
         // 旧版将 IPv6 地址与端口直接拼接。只接受当前明确目标的同一旧格式，不猜端口边界。
         if let Self::Tcp { host, port } = self
             && host.contains(':')
-            && recorded
-                .trim()
-                .eq_ignore_ascii_case(&format!("{host}:{port}"))
+            && recorded.trim().eq_ignore_ascii_case(&format!("{host}:{port}"))
         {
             return true;
         }
@@ -763,9 +763,7 @@ impl ConnectionSpec {
                     port: rec_port,
                     baud_rate: rec_baud,
                 },
-            ) => {
-                normalize_serial_port(port) == rec_port && rec_baud.is_none_or(|b| b == *baud_rate)
-            }
+            ) => normalize_serial_port(port) == rec_port && rec_baud.is_none_or(|b| b == *baud_rate),
             _ => false,
         }
     }
@@ -1392,6 +1390,16 @@ mod tests {
         assert!(serial.matches_target("serial:COM3:115200"));
         assert!(serial.matches_target("COM3"));
         assert!(!serial.matches_target("COM3@9600"));
+        let slow = ConnectionSpec::Serial {
+            port: "MOSS-PLACEHOLDER".into(),
+            baud_rate: 600,
+        };
+        assert!(
+            slow.matches_target("MOSS-PLACEHOLDER@600"),
+            "波特率超出常规范围时仍按规范键匹配"
+        );
+        assert!(slow.matches_target("moss-placeholder@600"));
+        assert!(!slow.matches_target("MOSS-PLACEHOLDER@1200"));
         assert!(!serial.matches_target("COM4@115200"));
         assert!(!serial.matches_target("127.0.0.1:23"));
     }

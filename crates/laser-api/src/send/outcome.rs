@@ -229,9 +229,6 @@ pub(super) fn finish_active_send_job(
     fallback_estop_failed: bool,
 ) {
     if status == "completed" {
-        if let Some(run) = &params.run {
-            run.complete();
-        }
         let recyclable = params.recyclable_raw_transport.take();
         if let Ok(mut jobs) = params.active_jobs.lock() {
             jobs.remove(&params.workflow_id);
@@ -251,6 +248,9 @@ pub(super) fn finish_active_send_job(
                 &params.spec,
                 raw,
             );
+        }
+        if let Some(run) = &params.run {
+            run.complete();
         }
     } else {
         // 底层连接先于任务句柄放开：急停等任务句柄放开后就会重开串口。库在句柄放开后再写。
