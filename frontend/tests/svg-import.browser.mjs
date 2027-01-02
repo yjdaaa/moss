@@ -448,6 +448,40 @@ try {
       return names.includes("multi-a.svg") && names.includes("multi-b.svg");
     }, undefined, { timeout: 8_000 });
 
+    // 10d. 读文件期间用户清掉了画布：导入完成后只多出新图，不能把读文件前的旧画布写回来
+    await drawPage.evaluate(() => {
+      const original = File.prototype.text;
+      File.prototype.text = function text() {
+        if (this.name !== "slow.svg") return original.call(this);
+        File.prototype.text = original;
+        window.__slowRead = true;
+        return new Promise((done) => { window.__finishSlowRead = () => done(original.call(this)); });
+      };
+      const dt = new DataTransfer();
+      dt.items.add(new File(
+        ['<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'],
+        "slow.svg",
+        { type: "image/svg+xml" },
+      ));
+      document.querySelector(".excalidraw canvas.interactive")
+        .dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+    });
+    await drawPage.waitForFunction(() => window.__slowRead === true);
+    await drawPage.click("#draw-more");
+    await drawPage.click("#draw-clear-canvas");
+    await drawPage.click('[data-dialog-action="confirm"]');
+    await drawPage.waitForFunction(() => {
+      const raw = localStorage.getItem("moss.draw.scene.v1");
+      return !raw || !(JSON.parse(raw).elements || []).some((e) => !e.isDeleted);
+    }, undefined, { timeout: 8_000 });
+    await drawPage.evaluate(() => window.__finishSlowRead());
+    const sceneNames = () => drawPage.evaluate(() => (
+      (JSON.parse(localStorage.getItem("moss.draw.scene.v1") || "{}").elements || [])
+        .filter((e) => !e.isDeleted).map((e) => e.customData?.source_name || e.id)
+    ));
+    await drawPage.waitForFunction(() => (localStorage.getItem("moss.draw.scene.v1") || "").includes("slow.svg"), undefined, { timeout: 8_000 });
+    assert.deepEqual(await sceneNames(), ["slow.svg"], "读文件期间删掉的图形不得被写回");
+
     await drawPage.waitForTimeout(200);
     assert.deepEqual(sceneExtReqs, [], `画板场景全链路不得触发任何外部请求，实际: ${sceneExtReqs.join(", ")}`);
     assert.deepEqual(app.st.errors, [], `画板场景全链路不得产生页面异常: ${app.st.errors.join("; ")}`);

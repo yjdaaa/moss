@@ -202,12 +202,12 @@ export function useDrawBoardIO({
 
   /** 只建导入矢量元素（加文件、排位置），不写回画布；AI 生图用它，再经撤销入口一次写回。 */
   const buildImportedVectorElement = useCallback(
-    ({ name, data, sizeMm, naturalMm = sizeMm, svg, api: apiOverride = null, existingElements = null }) => {
+    ({ name, data, sizeMm, naturalMm = sizeMm, svg, api: apiOverride = null }) => {
       const api = apiOverride || excalidrawApiRef.current;
       if (!api) return null;
       const fileId = `moss-svg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       api.addFiles([{ id: fileId, dataURL: svgDataUrl(svg), mimeType: "image/svg+xml", created: Date.now() }]);
-      const live = (existingElements || api.getSceneElements()).filter((el) => !el.isDeleted);
+      const live = api.getSceneElements().filter((el) => !el.isDeleted);
       let x = 0;
       let y = 0;
       if (live.length > 0) {
@@ -286,7 +286,6 @@ export function useDrawBoardIO({
         const lostNotices = [];
         const errors = [];
         let singleStatus = "";
-        let workingElements = api.getSceneElements();
 
         for (const file of list) {
           try {
@@ -303,10 +302,10 @@ export function useDrawBoardIO({
               sizeMm: parsed.sizeMm,
               svg: parsed.svg,
               api,
-              existingElements: workingElements,
             });
             if (!element) continue;
-            workingElements = [...workingElements, element];
+            // 读文件期间用户可能改过画布，以此刻的画布为准
+            const workingElements = [...api.getSceneElements(), element];
             addedElements.push(element);
             importedNames.push(file.name);
             sceneDirtyRef.current = true;
