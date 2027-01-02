@@ -253,7 +253,7 @@ pub(super) fn finish_active_send_job(
             run.complete();
         }
     } else {
-        // 底层连接先于任务句柄放开：急停等任务句柄放开后就会重开串口。库在句柄放开后再写。
+        // 急停在任务句柄释放后就能重连，先放开底层串口的额外引用。
         drop(params.recyclable_raw_transport.take());
         let uncertain_entry = UncertainJob::for_run(
             &params.job,
@@ -262,14 +262,12 @@ pub(super) fn finish_active_send_job(
             fallback_estop_failed,
             params.run,
         );
-        let write = stage_handoff(
+        handoff(
             &params.active_jobs,
             &params.uncertain_jobs,
             &params.manual_air_off_alerts,
             uncertain_entry,
         );
-        drop(params.job);
-        write.sync();
     }
 }
 

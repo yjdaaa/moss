@@ -10,6 +10,12 @@ fn disk() -> (tempfile::TempDir, Db) {
     let db = RuntimeDb::open(dir.path().join("test.db")).unwrap();
     (dir, Arc::new(Mutex::new(db)))
 }
+fn drain(s: &ApiService) {
+    assert!(
+        s.drain_stop_writes(Duration::from_secs(2)),
+        "停机记录队列没有排空"
+    );
+}
 fn boot(db: &Db) -> (ApiService, Arc<Shop>) {
     let (s, devices) = shop();
     (
@@ -89,6 +95,7 @@ fn killed_before_cleanup_restores_stop_and_air_only_on_demand() {
         let (s, _) = boot(&db);
         assert_eq!(ack(&s, id, &token), 409);
         assert_eq!(ack(&s, id, &alerts(&s)["jobs"][0]["confirm_token"]), 200);
+        drain(&s);
         assert!(db.lock().unwrap().unresolved_stops().unwrap().is_empty());
         assert_eq!(alerts(&boot(&db).0)["jobs"], json!([]));
     }
@@ -102,6 +109,7 @@ fn same_workflow_two_machines_survive_and_confirm_separately() {
     failed(&s, B, true);
     assert_eq!(alerts(&s)["jobs"].as_array().unwrap().len(), 2);
     assert_eq!(ack_without(&s, "same"), 409);
+    drain(&s);
     drop(s);
     let (s, m) = boot(&db);
     let a = m.power_on(A);
@@ -120,6 +128,7 @@ fn same_workflow_two_machines_survive_and_confirm_separately() {
         .find(|v| v["target"] == A)
         .unwrap();
     assert_eq!(ack(&s, "same", &job["confirm_token"]), 200);
+    drain(&s);
     drop(s);
     let view = alerts(&boot(&db).0);
     for key in ["jobs", "manual_air_off_alerts"] {
@@ -133,6 +142,7 @@ fn reset_then_late_eof_then_idle_keeps_only_air() {
     let (_dir, db) = disk();
     let (s, _) = boot(&db);
     let entry = failed(&s, A, false);
+    drain(&s);
     assert_eq!(
         alerts(&boot(&db).0)["air_assist_manual_off_required"],
         false
@@ -147,6 +157,7 @@ fn reset_then_late_eof_then_idle_keeps_only_air() {
     assert_eq!(alerts(&boot(&db).0)["air_assist_manual_off_required"], true);
     s.uncertain_jobs.lock().unwrap().clear();
     clear_idle(&[entry]);
+    drain(&s);
     drop(s);
     let (s, _) = boot(&db);
     let view = alerts(&s);
@@ -160,6 +171,7 @@ fn reset_then_late_eof_then_idle_keeps_only_air() {
         ),
         200
     );
+    drain(&s);
     assert!(db.lock().unwrap().unresolved_stops().unwrap().is_empty());
 }
 
@@ -174,10 +186,12 @@ fn delayed_clear_never_deletes_reused_job() {
         scope.spawn(|| run.complete());
         scope.spawn(|| clear_idle(std::slice::from_ref(&old)));
     });
+    drain(&s);
     let rows = db.lock().unwrap().unresolved_stops().unwrap();
     assert_eq!(rows.len(), 1);
     assert!(rows[0].air_pending && rows[0].stop_pending);
     current.run.as_ref().unwrap().complete();
+    drain(&s);
     assert!(db.lock().unwrap().unresolved_stops().unwrap().is_empty());
 }
 
@@ -195,6 +209,7 @@ fn cancel_preflight_and_exit_active_keep_stop() {
         assert!(job.cancel.is_cancelled());
         guard.armed = true;
         drop(guard);
+        drain(&s);
         drop(s);
         let view = alerts(&boot(&db).0);
         assert_eq!(view["jobs"][0]["job_id"], "wf");
@@ -208,6 +223,7 @@ fn broken_connection_is_visible_and_acknowledgeable() {
     let (s, _) = boot(&db);
     failed(&s, A, true);
     failed(&s, B, false);
+    drain(&s);
     drop(s);
     db.lock()
         .unwrap()
@@ -235,6 +251,7 @@ fn broken_connection_is_visible_and_acknowledgeable() {
         .unwrap();
     assert_eq!(ack(&s, "same", &j["confirm_token"]), 200);
     assert!(m.dialed().is_empty());
+    drain(&s);
     assert_eq!(db.lock().unwrap().unresolved_stops().unwrap()[0].target, B);
 }
 
@@ -337,6 +354,7 @@ fn completed_short_jobs_and_rejected_preflight_clear_row() {
         let (_, reply) = post(&s, route, request());
         assert_eq!(reply["success"], true, "{reply}");
         assert!(lines.lock().unwrap().iter().any(|l| l.starts_with('G')));
+        drain(&s);
         drop(s);
         assert_eq!(alerts(&boot(&db).0)["jobs"], json!([]));
     }
@@ -344,6 +362,7 @@ fn completed_short_jobs_and_rejected_preflight_clear_row() {
     m.power_on(A);
     let (_, reply) = post(&s, "/api/device/framing", request());
     assert_eq!(reply["success"], false);
+    drain(&s);
     drop(s);
     assert_eq!(alerts(&boot(&db).0)["jobs"], json!([]));
 }
@@ -354,6 +373,7 @@ fn specified_machine_estop_stops_only_that_target() {
     let (s, _) = boot(&db);
     failed(&s, A, true);
     failed(&s, B, true);
+    drain(&s);
     drop(s);
     let (s, m) = boot(&db);
     let a = m.power_on(A);
@@ -373,6 +393,7 @@ fn normal_finish_then_restart_has_no_alert() {
     let (_job, guard) = running(&s, "wf", A, true);
     guard.run.as_ref().unwrap().complete();
     drop(guard);
+    drain(&s);
     drop(s);
     let view = alerts(&boot(&db).0);
     assert_eq!(view["jobs"], json!([]));
@@ -391,6 +412,7 @@ fn confirm_seals_out_late_eof() {
         Some(&s.manual_air_off_alerts),
     );
     assert!(s.manual_air_off_alerts.lock().unwrap().is_empty());
+    drain(&s);
     assert!(db.lock().unwrap().unresolved_stops().unwrap().is_empty());
     drop(s);
     let view = alerts(&boot(&db).0);
@@ -410,6 +432,7 @@ fn failed_sync_keeps_same_machine_stop_bit() {
         &s.manual_air_off_alerts,
         old,
     );
+    drain(&s);
     let old_row = db.lock().unwrap().unresolved_stops().unwrap();
     assert_eq!(old_row.len(), 1);
     assert!(old_row[0].stop_pending);
@@ -426,7 +449,7 @@ fn failed_sync_keeps_same_machine_stop_bit() {
         tcp(A),
         Arc::new(laser_device::FakeGrbl::new(["ok".into()])),
     );
-    let run = new_run(s.runtime_db.as_ref(), &job2, &tcp(A), false);
+    let run = new_run(s.stop_writer.as_ref(), &job2, &tcp(A), false);
     let entry = UncertainJob::for_run(&job2, Some(tcp(A)), true, false, run);
     handoff(
         &s.active_jobs,
@@ -442,6 +465,7 @@ fn failed_sync_keeps_same_machine_stop_bit() {
         .map(|j| j.workflow_id.clone())
         .collect();
     assert_eq!(pending, vec!["new-job".to_string()]);
+    drain(&s);
     let rows = db.lock().unwrap().unresolved_stops().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].job_id, "old-job");
@@ -684,6 +708,9 @@ fn launch_send_row_exists_while_sending_clears_on_finish_keeps_on_disconnect() {
     assert_eq!(db.lock().unwrap().unresolved_stops().unwrap().len(), 1);
     hold.release(None);
     wait_idle(&s);
+    wait_until("发送完成后删除停机行", || {
+        db.lock().unwrap().unresolved_stops().unwrap().is_empty()
+    });
     assert!(db.lock().unwrap().unresolved_stops().unwrap().is_empty());
 
     hold.reset();
@@ -703,6 +730,7 @@ fn launch_send_row_exists_while_sending_clears_on_finish_keeps_on_disconnect() {
     assert_eq!(rows, 1);
     hold.release(Some(2));
     wait_idle(&s);
+    drain(&s);
     let rows = db.lock().unwrap().unresolved_stops().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].job_id, "wf-drop");
@@ -737,6 +765,9 @@ fn launch_send_row_exists_when_first_byte_including_resume_dollar_x_arrives() {
     hold.release(None);
     worker.join().unwrap().unwrap();
     wait_idle(&s);
+    wait_until("发送完成后删除停机行", || {
+        db.lock().unwrap().unresolved_stops().unwrap().is_empty()
+    });
     assert!(db.lock().unwrap().unresolved_stops().unwrap().is_empty());
 }
 
@@ -949,6 +980,7 @@ fn resume_dollar_x_failure_keeps_row_and_sends_0x18() {
     hold.release(Some(1));
     let err = worker.join().unwrap().unwrap_err();
     assert!(hold.stops.load(Ordering::Relaxed) > 0, "{err:?}");
+    drain(&s);
     let left = db.lock().unwrap().unresolved_stops().unwrap();
     assert_eq!(left.len(), 1, "{err:?}");
     assert_eq!(left[0].job_id, "wf-xfail");
@@ -981,6 +1013,7 @@ fn resume_spawn_failure_after_dollar_x_keeps_row_and_sends_0x18() {
     hold.release(None);
     let err = worker.join().unwrap().unwrap_err();
     assert!(hold.stops.load(Ordering::Relaxed) > 0, "{err:?}");
+    drain(&s);
     assert_eq!(
         db.lock().unwrap().unresolved_stops().unwrap().len(),
         1,
@@ -1011,6 +1044,7 @@ fn resume_reject_before_action_byte_clears_the_row() {
             &laser_contracts::CallerContext::Desktop,
         )
         .unwrap_err();
+    drain(&s);
     assert!(
         db.lock().unwrap().unresolved_stops().unwrap().is_empty(),
         "{err:?}"
@@ -1080,9 +1114,25 @@ fn bad_run_id_row_still_alerts_and_confirms_offline() {
         .find(|j| j["job_id"] == "job-bad")
         .unwrap();
     assert_eq!(ack(&s, "job-bad", &bad["confirm_token"]), 200, "{view}");
+    drain(&s);
     let rows = db.lock().unwrap().unresolved_stops().unwrap();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].job_id, "job-good");
+}
+
+#[test]
+fn invalid_utf8_text_confirms_offline_and_stays_deleted() {
+    let (_dir, db) = disk();
+    db.lock().unwrap().test_execute_batch(
+        "INSERT INTO unresolved_stops VALUES(CAST(x'FF' AS TEXT),'bad','serial','bad','bad',1,1,1)"
+    ).unwrap();
+    let (s, _) = boot(&db);
+    let token = alerts(&s)["jobs"][0]["confirm_token"].clone();
+    assert!(token.is_string());
+    assert_eq!(ack(&s, "bad", &token), 200);
+    drain(&s);
+    assert!(db.lock().unwrap().unresolved_stops().unwrap().is_empty());
+    assert_eq!(alerts(&boot(&db).0)["jobs"], json!([]));
 }
 
 #[test]
@@ -1134,6 +1184,7 @@ fn confirm_deletes_one_stop_run_once() {
         .unwrap();
     let token = alerts(&s)["jobs"][0]["confirm_token"].clone();
     assert_eq!(ack(&s, "same", &token), 200);
+    drain(&s);
     let hits = db
         .lock()
         .unwrap()
@@ -1311,7 +1362,10 @@ fn air_only_same_machine_shares_one_token() {
     assert!(view["jobs"].as_array().unwrap().is_empty(), "{view}");
 }
 
+mod locked;
+
 struct FrameControl {
+    gate: Mutex<Option<locked::Gate>>,
     next: std::sync::atomic::AtomicUsize,
     dropped: std::sync::atomic::AtomicUsize,
     motion: AtomicBool,
@@ -1332,6 +1386,7 @@ struct FrameLink {
 impl FrameControl {
     fn new(disconnect: bool) -> Arc<Self> {
         Arc::new(Self {
+            gate: Mutex::default(),
             next: Default::default(),
             dropped: Default::default(),
             motion: AtomicBool::new(false),
@@ -1357,15 +1412,20 @@ impl Drop for FrameLink {
 }
 
 impl FrameLink {
-    fn open(control: Arc<FrameControl>) -> Self {
-        let index = control.next.fetch_add(1, Ordering::AcqRel);
-        Self {
+    fn open(control: Arc<FrameControl>) -> Result<Self, String> {
+        let index = control
+            .next
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |next| {
+                (next == control.dropped.load(Ordering::Acquire)).then_some(next + 1)
+            })
+            .map_err(|_| "串口已独占")?;
+        Ok(Self {
             control,
             index,
             queue: Mutex::new(VecDeque::new()),
             eof: AtomicBool::new(false),
             life: Arc::new(()),
-        }
+        })
     }
     fn push(&self, line: &str) {
         self.queue.lock().unwrap().push_back(line.into());
@@ -1391,6 +1451,9 @@ impl laser_device::DeviceTransport for FrameLink {
             .lock()
             .unwrap()
             .push(format!("{}:{line}", self.index));
+        if self.index == 0 {
+            self.control.pause(line)?;
+        }
         if self.index == 0
             && !line.is_empty()
             && !line.starts_with('$')
@@ -1448,7 +1511,7 @@ fn frame_service(db: &Db, control: &Arc<FrameControl>) -> Arc<ApiService> {
             laser_contracts::builtin_material_library(),
         )
         .with_persistent_transport_factory(Arc::new(move |_| {
-            Ok(Box::new(FrameLink::open(made.clone())) as Box<dyn laser_device::DeviceTransport>)
+            Ok(Box::new(FrameLink::open(made.clone())?) as Box<dyn laser_device::DeviceTransport>)
         }))
         .with_runtime_db(db.clone()),
     )

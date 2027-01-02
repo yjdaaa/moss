@@ -135,6 +135,7 @@ pub struct ApiService {
     calibrations:
         std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>>,
     store: Option<std::sync::Arc<dyn laser_runtime::RuntimeStore + Send + Sync>>,
+    stop_writer: Option<StopWriter>,
     runtime_db: Option<std::sync::Arc<std::sync::Mutex<laser_runtime::RuntimeDb>>>,
     read_db: Option<std::sync::Arc<std::sync::Mutex<laser_runtime::RuntimeDb>>>,
     generated_root: Option<std::path::PathBuf>,

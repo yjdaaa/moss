@@ -251,6 +251,7 @@ impl ApiService {
                 std::collections::BTreeMap::new(),
             )),
             store: None,
+            stop_writer: None,
             runtime_db: None,
             read_db: None,
             generated_root: None,

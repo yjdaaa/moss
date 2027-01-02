@@ -432,8 +432,8 @@ impl ApiService {
             if preflight_guard.action_dispatched() {
                 preflight_guard.keep_uncertain();
             } else {
-                let run = preflight_guard.run.clone();
-                preflight_guard.armed = false;
+                // 后续仍需同步还原 workflow，此时要归还独占串口。
+                let run = preflight_guard.run.take();
                 drop(preflight_guard);
                 if let Ok(mut jobs) = self.active_jobs.lock() {
                     jobs.remove(workflow_id);

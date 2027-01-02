@@ -7,12 +7,21 @@ use std::sync::{
     atomic::{AtomicU8, Ordering::SeqCst},
 };
 
+mod writer;
+pub(crate) use writer::StopWriter;
+
 type Db = Arc<Mutex<RuntimeDb>>;
 const STOP: u8 = 1;
 const AIR: u8 = 2;
 const SEALED: u8 = 4;
+const REPLACING: u8 = 8;
+
 pub(crate) struct StopRun {
-    db: Db,
+    writer: StopWriter,
+    state: Arc<StopState>,
+}
+
+struct StopState {
     row: UnresolvedStop,
     bits: AtomicU8,
     recovered: bool,
@@ -20,102 +29,49 @@ pub(crate) struct StopRun {
 pub(crate) type Run = Option<Arc<StopRun>>;
 
 impl StopRun {
-    fn new(db: Db, row: UnresolvedStop, recovered: bool) -> Arc<Self> {
+    fn new(writer: StopWriter, row: UnresolvedStop, recovered: bool) -> Arc<Self> {
         let bits = (u8::from(row.stop_pending) * STOP) | (u8::from(row.air_pending) * AIR);
         Arc::new(Self {
-            db,
-            row,
-            bits: AtomicU8::new(bits),
-            recovered,
+            writer,
+            state: Arc::new(StopState {
+                row,
+                bits: AtomicU8::new(bits),
+                recovered,
+            }),
         })
     }
     pub(crate) fn recovered_at(&self) -> Option<u64> {
-        self.recovered.then_some(self.row.started_at)
-    }
-    fn write(&self, db: &RuntimeDb) -> bool {
-        // 调用方已持有库锁。封存后的读取必须盖过锁外看到的旧气泵位。
-        let bits = self.bits.load(SeqCst);
-        let open = bits & SEALED == 0;
-        match db.sync_stop(&self.row, open && bits & STOP != 0, open && bits & AIR != 0) {
-            Ok(()) => true,
-            Err(e) => {
-                laser_runtime::app_log::warn("laser", format!("同步停机提醒失败：{e:?}"));
-                false
-            }
-        }
-    }
-    pub(crate) fn sync(&self) -> bool {
-        match self.db.lock() {
-            Ok(db) => self.write(&db),
-            Err(_) => {
-                laser_runtime::app_log::warn("laser", "停机提醒库不可用");
-                false
-            }
-        }
+        self.state.recovered.then_some(self.state.row.started_at)
     }
     pub(crate) fn clear_air(&self) {
-        self.bits.fetch_and(!AIR, SeqCst);
+        self.state.bits.fetch_and(!AIR, SeqCst);
     }
     pub(crate) fn clear_stop(&self) {
-        self.bits.fetch_and(!STOP, SeqCst);
+        self.state.bits.fetch_and(!STOP, SeqCst);
     }
-    fn seal(&self) {
-        let mut cur = self.bits.load(SeqCst);
-        loop {
-            let next = (cur & !(STOP | AIR)) | SEALED;
-            match self.bits.compare_exchange(cur, next, SeqCst, SeqCst) {
-                Ok(_) => return,
-                Err(seen) => cur = seen,
-            }
-        }
-    }
-    /// 两位都已清掉才封存。气泵位还在时什么都不做，迟到的 EOF 仍能补上。
+    /// 两位都清掉才封存。仅 Idle 清位时仍允许迟到的 EOF 补气泵。
     pub(crate) fn close_if_clear(&self) {
-        let mut cur = self.bits.load(SeqCst);
-        loop {
-            if cur & (SEALED | STOP | AIR) != 0 {
-                return;
-            }
-            match self
-                .bits
-                .compare_exchange(cur, cur | SEALED, SeqCst, SeqCst)
-            {
-                Ok(_) => return,
-                Err(seen) => cur = seen,
-            }
-        }
+        let _ = self.state.bits.try_update(SeqCst, SeqCst, |bits| {
+            (bits & (STOP | AIR | SEALED) == 0).then_some(bits | SEALED)
+        });
     }
     pub(crate) fn complete(&self) {
-        self.seal();
-        self.sync();
+        self.state.bits.store(SEALED, SeqCst);
+        self.enqueue();
     }
     pub(crate) fn late_air(&self) -> bool {
-        let mut cur = self.bits.load(SeqCst);
-        loop {
-            if cur & SEALED != 0 {
-                return false;
-            }
-            match self.bits.compare_exchange(cur, cur | AIR, SeqCst, SeqCst) {
-                Ok(_) => return true,
-                Err(seen) => cur = seen,
-            }
-        }
-    }
-    // 横幅 EOF 后可能还要重连补发 0x18，绝不在该线程等库。
-    pub(crate) fn defer_sync(self: &Arc<Self>) {
-        let run = self.clone();
-        if std::thread::Builder::new()
-            .name("laser-air-alert".into())
-            .spawn(move || run.sync())
-            .is_err()
-        {
-            laser_runtime::app_log::warn("laser", "无法启动气泵提醒写入线程");
-        }
+        self.state
+            .bits
+            .try_update(SeqCst, SeqCst, |bits| {
+                (bits & SEALED == 0).then_some(bits | AIR)
+            })
+            .is_ok()
     }
 }
 
 impl ApiService {
-    pub(crate) fn restore_stops(&self, db: &Db) {
+    pub(crate) fn restore_stops(&mut self, db: &Db) {
+        let writer = self.stop_writer.insert(StopWriter::start(db.clone()));
         let rows = match db
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -136,8 +92,8 @@ impl ApiService {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         for row in rows {
-            let run = StopRun::new(db.clone(), row, true);
-            let r = &run.row;
+            let run = StopRun::new(writer.clone(), row, true);
+            let r = &run.state.row;
             let spec = laser_device::ConnectionSpec::from_target_key(&r.connection)
                 .filter(|s| s.canonical_target_key() == r.target);
             if r.stop_pending {
@@ -185,16 +141,16 @@ impl ApiService {
 }
 
 pub(crate) fn new_run(
-    db: Option<&Db>,
+    writer: Option<&StopWriter>,
     job: &ActiveJob,
     spec: &laser_device::ConnectionSpec,
     air: bool,
 ) -> Run {
-    let db = db?;
+    let writer = writer?;
     let mut nonce = [0; 16];
     getrandom::fill(&mut nonce).expect("无法生成执行编号");
     Some(StopRun::new(
-        db.clone(),
+        writer.clone(),
         UnresolvedStop {
             rowid: None,
             run_id: hex::encode(nonce),
@@ -214,54 +170,19 @@ pub(crate) fn clear_idle(old: &[Arc<UncertainJob>]) {
     for job in old {
         if let Some(run) = &job.run {
             run.clear_stop();
-            run.sync();
+            run.enqueue();
         }
     }
 }
 
-pub(crate) struct PendingStopWrite {
-    job: Arc<UncertainJob>,
-    old: Vec<Arc<UncertainJob>>,
-}
-
-impl PendingStopWrite {
-    /// 新记录没写上时保留同机旧停机位。调用方必须先放开串口句柄再写。
-    pub(crate) fn sync(self) {
-        let wrote = self.job.run.as_ref().is_none_or(|run| run.sync());
-        if wrote {
-            clear_idle(&self.old);
-        }
-    }
-
-    /// 外层还握着任务句柄时用。线程起不来就在当前线程写，不能把这一行丢掉。
-    pub(crate) fn sync_off_thread(self) {
-        let slot = Arc::new(Mutex::new(Some(self)));
-        let worker = Arc::clone(&slot);
-        if std::thread::Builder::new()
-            .name("laser-stop-write".into())
-            .spawn(move || {
-                if let Some(write) = worker.lock().unwrap_or_else(|p| p.into_inner()).take() {
-                    write.sync();
-                }
-            })
-            .is_err()
-        {
-            laser_runtime::app_log::warn("laser", "无法启动停机记录写入线程，改为当前线程写入");
-            if let Some(write) = slot.lock().unwrap_or_else(|p| p.into_inner()).take() {
-                write.sync();
-            }
-        }
-    }
-}
-
-/// 只改内存。库写入由返回值在句柄放开之后做。
-pub(crate) fn stage_handoff(
+pub(crate) fn handoff(
     active: &ActiveJobs,
     pending: &UncertainJobs,
     alerts: &ManualAirOffAlerts,
     job: Arc<UncertainJob>,
-) -> PendingStopWrite {
+) {
     let mut old = Vec::new();
+    let mut replaced = Vec::new();
     {
         let mut jobs = active.lock().unwrap_or_else(|p| p.into_inner());
         let mut pending = pending.lock().unwrap_or_else(|p| p.into_inner());
@@ -269,6 +190,15 @@ pub(crate) fn stage_handoff(
         jobs.remove(&job.workflow_id);
         pending.retain(|_, j| {
             if laser_device::targets_match_canonical(&j.target, &job.target) {
+                if job.run.is_some()
+                    && let Some(run) = &j.run
+                {
+                    // 与从待确认表移除同步，避免确认气泵时仍看见旧停机位而漏封存。
+                    let _ = run.state.bits.try_update(SeqCst, SeqCst, |bits| {
+                        (bits & STOP != 0).then_some((bits & !STOP) | REPLACING)
+                    });
+                    replaced.push(run.state.clone());
+                }
                 old.push(j.clone());
                 false
             } else {
@@ -282,24 +212,18 @@ pub(crate) fn stage_handoff(
         }
         pending.insert(job.entry_key(), job.clone());
     }
-    PendingStopWrite { job, old }
-}
-
-#[cfg(test)]
-pub(crate) fn handoff(
-    active: &ActiveJobs,
-    pending: &UncertainJobs,
-    alerts: &ManualAirOffAlerts,
-    job: Arc<UncertainJob>,
-) {
-    stage_handoff(active, pending, alerts, job).sync();
+    if let Some(run) = &job.run {
+        run.enqueue_replacing(replaced);
+    } else {
+        clear_idle(&old);
+    }
 }
 
 impl UncertainJob {
     fn entry_key(&self) -> String {
         self.run.as_ref().map_or_else(
             || format!("pending-{}", self.generation.0),
-            |r| r.row.run_id.clone(),
+            |r| r.state.row.run_id.clone(),
         )
     }
     pub(crate) fn add_air(
@@ -315,7 +239,7 @@ impl UncertainJob {
         let key = self
             .run
             .as_ref()
-            .map(|run| run.row.run_id.clone())
+            .map(|run| run.state.row.run_id.clone())
             .unwrap_or_else(|| self.target.clone());
         alerts.insert(
             key,
@@ -364,9 +288,12 @@ impl StopGuard {
     ) -> Result<(), (u16, serde_json::Value)> {
         let job = self.job.as_ref().expect("停机守卫还没登记任务");
         let (m7, m8) = crate::send::gcode_air_commands(lines);
-        let run = new_run(s.runtime_db.as_ref(), job, &self.spec, m7 || m8);
+        let run = new_run(s.stop_writer.as_ref(), job, &self.spec, m7 || m8);
         let ok = run.as_ref().map_or(cfg!(test), |r| {
-            r.db.lock().is_ok_and(|db| db.begin_stop(&r.row).is_ok())
+            s.runtime_db.as_ref().is_some_and(|db| {
+                db.lock()
+                    .is_ok_and(|db| db.begin_stop(&r.state.row).is_ok())
+            })
         });
         if !ok {
             self.armed = false;
@@ -396,7 +323,7 @@ impl StopGuard {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// `$X` 或取消之后：补发 0x18，转待确认，保留这一行。先放开任务句柄，再写库。
+    /// `$X` 或取消之后：补发 0x18，转待确认，保留这一行。
     pub(crate) fn keep_uncertain(&mut self) {
         self.armed = false;
         let job = self.job.take().expect("停机守卫还没登记任务");
@@ -412,9 +339,7 @@ impl StopGuard {
             false,
             self.run.clone(),
         );
-        let write = stage_handoff(&self.active, &self.pending, &self.alerts, entry);
-        drop(job);
-        write.sync_off_thread();
+        handoff(&self.active, &self.pending, &self.alerts, entry);
     }
 }
 impl Drop for StopGuard {
@@ -436,7 +361,6 @@ impl Drop for StopGuard {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&job.workflow_id);
-            drop(job);
             if !std::thread::panicking()
                 && let Some(run) = &self.run
             {

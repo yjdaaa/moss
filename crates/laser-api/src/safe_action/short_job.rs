@@ -198,10 +198,9 @@ impl ApiService {
                 if let Ok(mut jobs) = self.active_jobs.lock() {
                     jobs.remove(&job_id);
                 }
-                let run = preflight_cleanup.run.take();
-                drop(preflight_cleanup);
-                drop(job);
-                drop(transport);
+                if let Some(run) = &preflight_cleanup.run {
+                    run.complete();
+                }
                 if channel_clean && let Some(raw) = recyclable_raw {
                     crate::service::recycle_clean_raw_transport(
                         &self.persistent_session,
@@ -216,9 +215,6 @@ impl ApiService {
                         &spec,
                         raw,
                     );
-                }
-                if let Some(run) = run {
-                    run.complete();
                 }
                 Ok(ShortJobOutcome {
                     job_id,
@@ -238,19 +234,16 @@ impl ApiService {
                 } else {
                     Ok(())
                 };
+                // 急停在任务句柄释放后就能重连，先放开底层串口的额外引用。
+                drop(recyclable_raw);
                 let run = preflight_cleanup.run.clone();
-                drop(preflight_cleanup);
                 let entry = UncertainJob::for_run(&job, Some(spec), false, false, run);
-                let write = stage_handoff(
+                handoff(
                     &self.active_jobs,
                     &self.uncertain_jobs,
                     &self.manual_air_off_alerts,
                     entry,
                 );
-                drop(job);
-                drop(transport);
-                drop(recyclable_raw);
-                write.sync();
                 match result {
                     Err(e) => {
                         let fallback_note = match fallback_res {

@@ -256,7 +256,7 @@ impl UncertainJob {
                 && self.add_air(&mut alerts.lock().unwrap_or_else(|p| p.into_inner()))
                 && let Some(run) = &self.run
             {
-                run.defer_sync();
+                run.enqueue();
             }
         }
     }

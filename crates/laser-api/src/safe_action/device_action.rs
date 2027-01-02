@@ -92,7 +92,7 @@ impl ApiService {
         );
         let dispatched = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut cleanup = SafeActionJobCleanup {
-            db: self.runtime_db.clone(),
+            stop_writer: self.stop_writer.clone(),
             alerts: self.manual_air_off_alerts.clone(),
             active_jobs: self.active_jobs.clone(),
             uncertain_jobs: self.uncertain_jobs.clone(),
@@ -494,7 +494,7 @@ impl ApiService {
 }
 
 struct SafeActionJobCleanup {
-    db: Option<std::sync::Arc<std::sync::Mutex<laser_runtime::RuntimeDb>>>,
+    stop_writer: Option<StopWriter>,
     alerts: ManualAirOffAlerts,
     active_jobs: ActiveJobs,
     uncertain_jobs: UncertainJobs,
@@ -536,14 +536,11 @@ impl Drop for SafeActionJobCleanup {
                 && (self.cancel.is_cancelled()
                     || self.dispatched.load(std::sync::atomic::Ordering::Acquire))
             {
-                // 底层连接先于任务句柄放开：急停等任务句柄放开后就会重开串口。库在句柄放开后再写。
+                // 急停在任务句柄释放后就能重连，先放开底层串口的额外引用。
                 drop(recyclable);
-                let run = new_run(self.db.as_ref(), &job, &spec, false);
+                let run = new_run(self.stop_writer.as_ref(), &job, &spec, false);
                 let entry = UncertainJob::for_run(&job, Some(spec), false, false, run);
-                let write =
-                    stage_handoff(&self.active_jobs, &self.uncertain_jobs, &self.alerts, entry);
-                drop(job);
-                write.sync();
+                handoff(&self.active_jobs, &self.uncertain_jobs, &self.alerts, entry);
                 return;
             }
             let mut jobs = self

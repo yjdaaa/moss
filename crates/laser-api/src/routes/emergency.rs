@@ -305,7 +305,7 @@ impl ApiService {
             once.push(run);
         }
         for run in once {
-            run.sync();
+            run.enqueue();
         }
         if let Some(job) = &dropped_job {
             self.bench_runs.acknowledged(job);
