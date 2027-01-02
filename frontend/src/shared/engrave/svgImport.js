@@ -15,7 +15,7 @@
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
-import { encodeSvgBase64DataUrl, sanitizeSceneFilesWith, sanitizeStyleText, sanitizeSvgElementAttr, sanitizeSvgStylesheet } from "./svgStyleSanitizer.js";
+import { encodeSvgBase64DataUrl, sanitizeStyleText, sanitizeSvgElementAttr, sanitizeSvgStylesheet } from "./svgStyleSanitizer.js";
 export { sanitizeStyleText };
 
 export const SVG_IMPORT_LIMITS = Object.freeze({
@@ -108,11 +108,6 @@ const USE_STYLE_ATTRS = [
 ];
 /** 设计软件常带、本来就不画出来的元素：去掉但不算“忽略了的图形” */
 const SILENT_DROPS = new Set(["metadata", "namedview", "lineargradient", "radialgradient", "stop", "clippath", "mask", "pattern", "filter", "symbol", "marker", "sodipodi:namedview"]);
-
-/** 清洗画板场景 `files` 中的 SVG data URL 并拦截外部 URL（非 SVG 位图保持不变）。 */
-export function sanitizeSceneFiles(files, options = undefined) {
-  return sanitizeSceneFilesWith(files, (text) => sanitizeSvgText(text, options));
-}
 
 function fmtTransformNumber(value) {
   const rounded = Math.round(value * 1e6) / 1e6;

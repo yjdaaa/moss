@@ -403,11 +403,6 @@ export function sanitizeStyleText(text) {
   return sanitizeSvgInlineStyle(src);
 }
 
-const MAX_CLEAN_SVG_CACHE = 128;
-const cleanSvgDataUrlCache = new Map();
-const EXTERNAL_FILE_URL_RE = /^\s*(?:https?:|\/\/|javascript:|vbscript:|file:)/i;
-const SVG_DATA_URL_RE = /^\s*data:\s*image\/svg\+xml([^,]*),(.*)$/is;
-
 export function encodeSvgBase64DataUrl(svg) {
   const bytes = new TextEncoder().encode(svg);
   let binary = "";
@@ -415,60 +410,4 @@ export function encodeSvgBase64DataUrl(svg) {
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   }
   return `data:image/svg+xml;base64,${btoa(binary)}`;
-}
-
-function decodeSvgDataUrl(dataURL) {
-  const match = SVG_DATA_URL_RE.exec(String(dataURL ?? ""));
-  if (!match) return null;
-  const meta = match[1] || "";
-  const payload = match[2] || "";
-  if (/;base64\b/i.test(meta)) {
-    try {
-      const bin = atob(payload.replace(/\s+/g, ""));
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-      return new TextDecoder("utf-8").decode(bytes);
-    } catch {
-      return null;
-    }
-  }
-  try {
-    return decodeURIComponent(payload);
-  } catch {
-    return null;
-  }
-}
-
-/** 清洗画板场景 `files` 里的 SVG data URL，并拒绝外部/脚本 URL；非 SVG 位图保持不变。 */
-export function sanitizeSceneFilesWith(files, sanitizeSvg) {
-  if (!files || typeof files !== "object") return files;
-  const out = {};
-  for (const [id, entry] of Object.entries(files)) {
-    if (!entry || typeof entry !== "object") continue;
-    const rawUrl = typeof entry.dataURL === "string" ? entry.dataURL : "";
-    if (EXTERNAL_FILE_URL_RE.test(rawUrl)) continue;
-    const isSvg = String(entry.mimeType || "").toLowerCase().includes("svg") || SVG_DATA_URL_RE.test(rawUrl);
-    if (!isSvg) {
-      out[id] = entry;
-      continue;
-    }
-    const cached = cleanSvgDataUrlCache.get(rawUrl);
-    if (cached) {
-      out[id] = { ...entry, mimeType: "image/svg+xml", dataURL: cached };
-      continue;
-    }
-    const decoded = decodeSvgDataUrl(rawUrl);
-    if (!decoded) continue;
-    try {
-      const { svg } = sanitizeSvg(decoded);
-      const cleanUrl = encodeSvgBase64DataUrl(svg);
-      if (cleanSvgDataUrlCache.size >= MAX_CLEAN_SVG_CACHE) cleanSvgDataUrlCache.clear();
-      cleanSvgDataUrlCache.set(rawUrl, cleanUrl);
-      cleanSvgDataUrlCache.set(cleanUrl, cleanUrl);
-      out[id] = { ...entry, mimeType: "image/svg+xml", dataURL: cleanUrl };
-    } catch {
-      // 无 DOMParser、SVG 损坏或超限时 fail-closed 丢弃，绝不放行未清洗 SVG
-    }
-  }
-  return out;
 }

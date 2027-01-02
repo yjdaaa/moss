@@ -15,7 +15,7 @@ const UI_OPTIONS = {
 const MULTI_TOUCH_DOUBLE_TAP_GUARD_MS = 350;
 
 // 只让材料底图透出来。始终同一个浅色实例，激光导出在 useDrawBoardIO 独立强制白底。
-export function DrawBoardCanvas({ stageRef = null, setExcalidrawAPI, initialScene, onChange, onImportSvgFile = null }) {
+export function DrawBoardCanvas({ stageRef = null, setExcalidrawAPI, initialScene, onChange, onImportSvgFiles = null }) {
   useEffect(() => {
     const stageEl = stageRef?.current;
     if (!stageEl) return undefined;
@@ -37,14 +37,12 @@ export function DrawBoardCanvas({ stageRef = null, setExcalidrawAPI, initialScen
       }
     };
     const interceptSvgFiles = (fileList, event) => {
-      if (!onImportSvgFile || !fileList?.length) return;
+      if (!onImportSvgFiles || !fileList?.length) return;
       const svgFiles = Array.from(fileList).filter((f) => isSvgFile(f));
       if (svgFiles.length === 0) return;
       event.preventDefault();
       event.stopPropagation();
-      for (const file of svgFiles) {
-        void onImportSvgFile(file);
-      }
+      void onImportSvgFiles(svgFiles);
     };
     const onDropCapture = (event) => {
       if (!event.target?.closest?.(".excalidraw")) return;
@@ -64,7 +62,7 @@ export function DrawBoardCanvas({ stageRef = null, setExcalidrawAPI, initialScen
       stageEl.removeEventListener("drop", onDropCapture, { capture: true });
       stageEl.removeEventListener("paste", onPasteCapture, { capture: true });
     };
-  }, [stageRef, onImportSvgFile]);
+  }, [stageRef, onImportSvgFiles]);
 
   return (
     <Excalidraw

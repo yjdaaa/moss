@@ -3,7 +3,8 @@
 // <use>/<symbol> 安全展开后图形数量与几何坐标准确、<text> 跳过内容提示、错误提示。
 // Run: PLAYWRIGHT_CHANNEL=chrome node tests/svg-import.browser.mjs (from frontend/)
 import assert from "node:assert/strict";
-import { openTestPage } from "./_harness.mjs";
+import { openTestEnv, openTestPage } from "./_harness.mjs";
+import { openApp } from "./_appFixture.mjs";
 
 const { local, page, close } = await openTestPage();
 try {
@@ -233,40 +234,13 @@ try {
   assert.equal(bypassRes.paths.length, 4, "4 个可见图形保留，display:none 的隐藏图形跳过");
   assert.ok(bypassRes.paths[3].fill && bypassRes.paths[3].stroke && bypassRes.paths[3].rings === 2, "url(#渐变) 与 fill-rule:evenodd 正常生效");
 
-  // 把清洗后的 SVG 转成图片、经场景存盘再打开也必须只含清洗结果且外部请求为 0
-  const sceneCheck = await page.evaluate(async ({ cleanedSvg, rawDirtySvg }) => {
+  // 把清洗后的 SVG 转成图片加载也不得触发任何外部请求
+  await page.evaluate(async (cleanedSvg) => {
     const mod = await import("/src/shared/engrave/svgImport.js");
-    const { parseImportedSceneJson } = await import("/src/shared/engrave/drawConnection.js");
-    const { parseDrawScene, serializeDrawScene } = await import("/src/features/draw/drawScenePersist.js");
     const img = new Image();
     img.src = mod.svgDataUrl(cleanedSvg);
     await img.decode();
-
-    const dirtyUrl = mod.svgDataUrl(rawDirtySvg);
-    const imported = parseImportedSceneJson(JSON.stringify({
-      type: "excalidraw",
-      elements: [{ id: "e1", type: "image", fileId: "f1" }],
-      files: {
-        f1: { id: "f1", mimeType: "image/svg+xml", dataURL: dirtyUrl },
-        f2: { id: "f2", mimeType: "image/png", dataURL: "https://x.test/external.png" },
-      },
-    }));
-    const savedRaw = serializeDrawScene(
-      [{ id: "e1", type: "image", fileId: "f1", isDeleted: false }],
-      {},
-      { f1: { id: "f1", mimeType: "image/svg+xml", dataURL: dirtyUrl } },
-    );
-    const restored = parseDrawScene(savedRaw);
-    const decodeB64 = (u) => new TextDecoder().decode(Uint8Array.from(atob(u.split(",")[1]), (c) => c.charCodeAt(0)));
-    return {
-      importedHasExt: Boolean(imported.files?.f2),
-      importedSvg: decodeB64(imported.files.f1.dataURL),
-      restoredSvg: decodeB64(restored.files.f1.dataURL),
-    };
-  }, { cleanedSvg: bypassRes.svg, rawDirtySvg: bypassSvg });
-  assert.equal(sceneCheck.importedHasExt, false, "导入场景丢弃外部图片 URL");
-  assert.doesNotMatch(sceneCheck.importedSvg.replaceAll('xmlns="http://www.w3.org/2000/svg"', ""), /x\.test|https?:|@import|@font-face|image-set|cross-fade|\bsrc\s*\(|\bvar\s*\(/i);
-  assert.doesNotMatch(sceneCheck.restoredSvg.replaceAll('xmlns="http://www.w3.org/2000/svg"', ""), /x\.test|https?:|@import|@font-face|image-set|cross-fade|\bsrc\s*\(|\bvar\s*\(/i);
+  }, bypassRes.svg);
   await new Promise((r) => setTimeout(r, 150));
   assert.deepEqual(externalRequests, [], `导入恶意 SVG 期间外部请求必须为 0，实际: ${externalRequests.join(", ")}`);
 
@@ -297,6 +271,187 @@ try {
   assert.ok(designRes.paths[4].fill, "CSS transform 图形保留");
 
   assert.deepEqual(errors, []);
+
+  // 10. 端到端验证画板真实场景链路：
+  // (a) 含 <image href="https://x.test/...">、外链 CSS、<script>、<text>、渐变的 SVG 经 Excalidraw 图片工具插入、
+  //     自动存盘、刷新重开、导出 PNG 与激光预览，外部请求严格为 0、脚本不执行、未内联进 DOM，且原样保留 dataURL；
+  // (b) 导入 .excalidraw.json 仅拒绝非 data: 外部链接并弹提示，保留 data:image/svg+xml 逐字节不变；
+  // (c) 画布一次拖入多个 SVG 文件时依次导入不互相覆盖，且合并保留每个文件的“忽略了哪些内容”提示。
+  const appEnv = await openTestEnv({ viteUrl: local });
+  try {
+    const persistedDrawState = {};
+    const app = await openApp(appEnv, {
+      kind: "desktop",
+      viewport: { width: 1280, height: 800 },
+      handler: (p, body) => {
+        if (p === "/api/draw/state") {
+          if (body && typeof body === "object" && Object.keys(body).length > 0) {
+            Object.assign(persistedDrawState, body);
+          }
+          return { ...persistedDrawState };
+        }
+        return undefined;
+      },
+    });
+    const drawPage = app.page;
+    drawPage.setDefaultTimeout(12_000);
+    const sceneExtReqs = [];
+    await app.context.addInitScript(() => {
+      // 让 Excalidraw 图片工具（browser-fs-access）退回标准 <input type="file"> 以便 Playwright 拦截 filechooser
+      delete window.showOpenFilePicker;
+    });
+    await app.context.route("**/*", async (route) => {
+      const u = route.request().url();
+      if (u.includes("x.test")) {
+        sceneExtReqs.push(u);
+        await route.abort();
+        return;
+      }
+      await route.fallback();
+    });
+
+    await app.open("/draw");
+    await drawPage.locator(".excalidraw canvas.interactive").waitFor();
+
+    const hostileSceneSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">' +
+        '<defs><linearGradient id="g1"><stop offset="0%" stop-color="#000"/><stop offset="100%" stop-color="#666"/></linearGradient></defs>' +
+        '<style>@import "https://x.test/imp1"; @\\69mport "https://x.test/imp2"; .x{fill:\\75rl(https://x.test/css);background:image-set("https://x.test/bg" 1x)}</style>' +
+        "<script>window.__pwned_scene = 1;</script>" +
+        '<image href="https://x.test/ext-img.png" width="40" height="40"/>' +
+        '<rect class="x" x="5" y="5" width="50" height="30" fill="url(#g1)" onload="window.__pwned_scene = 2"/>' +
+        '<text x="10" y="65" font-size="16" fill="#000">保留字形</text>' +
+      "</svg>";
+
+    // 10a. 通过 Excalidraw 自带图片工具插入该 SVG
+    const [chooser] = await Promise.all([
+      drawPage.waitForEvent("filechooser"),
+      drawPage.click("#draw-tool-image"),
+    ]);
+    await chooser.setFiles({
+      name: "scene-hostile.svg",
+      mimeType: "image/svg+xml",
+      buffer: Buffer.from(hostileSceneSvg, "utf8"),
+    });
+    const canvasBox = await drawPage.locator(".excalidraw canvas.interactive").boundingBox();
+    await drawPage.mouse.click(canvasBox.x + canvasBox.width / 2, canvasBox.y + canvasBox.height / 2);
+    // 等待自动存盘落盘到 localStorage（600ms 防抖）
+    await drawPage.waitForFunction(() => {
+      const raw = localStorage.getItem("moss.draw.scene.v1") || "";
+      return raw.includes("image/svg+xml");
+    }, undefined, { timeout: 8_000 });
+    const savedBeforeReload = await drawPage.evaluate(() => {
+      const parsed = JSON.parse(localStorage.getItem("moss.draw.scene.v1"));
+      const svgEntry = Object.values(parsed.files || {}).find((f) => f?.mimeType === "image/svg+xml");
+      return {
+        dataURL: svgEntry?.dataURL || "",
+        pwned: window.__pwned_scene ?? null,
+        domScripts: document.querySelectorAll("svg script").length,
+        domExtImgs: document.querySelectorAll("svg image").length,
+      };
+    });
+    assert.ok(savedBeforeReload.dataURL.startsWith("data:image/svg+xml;"), "图片工具插入的 SVG 应存入场景 files");
+    assert.equal(savedBeforeReload.pwned, null, "SVG 作为图片插入画板不得执行脚本");
+    assert.equal(savedBeforeReload.domScripts, 0, "场景 SVG 不得内联 script 到页面 DOM");
+    assert.equal(savedBeforeReload.domExtImgs, 0, "场景 SVG 不得内联 image 到页面 DOM");
+    const savedDecoded = Buffer.from(savedBeforeReload.dataURL.split(",")[1], "base64").toString("utf8");
+    assert.match(savedDecoded, /保留字形/, "未经静默清洗，保留场景 SVG 内的原始文字");
+
+    // 导出 PNG 并等待导出完成弹窗后关闭
+    await drawPage.click("#draw-more");
+    await drawPage.click("#draw-export-png");
+    await drawPage.locator('[data-testid="app-dialog"]').getByText(/导出完成|已取消导出/).waitFor();
+    await drawPage.click('[data-dialog-action="cancel"], [data-dialog-action="confirm"]');
+    await drawPage.locator('[data-testid="app-dialog"]').waitFor({ state: "detached" });
+
+    // 显式触发激光预览（经过 exportScene -> exportToBlob）
+    if (!app.st.posts.some((p) => p.path === "/api/draw/preview")) {
+      await drawPage.click("#draw-more");
+      await drawPage.click("#draw-tab-send-btn");
+      await drawPage.click("#draw-dock-preview-btn");
+      await drawPage.click("#draw-panel-close");
+    }
+    for (let i = 0; i < 60 && !app.st.posts.some((p) => p.path === "/api/draw/preview"); i += 1) {
+      await drawPage.waitForTimeout(100);
+    }
+    assert.ok(app.st.posts.some((p) => p.path === "/api/draw/preview"), "应完成至少一次激光预览（exportToBlob）");
+
+    // 刷新页面重开场景，确认 dataURL 逐字节一致且无外链、无脚本执行
+    await drawPage.reload({ waitUntil: "domcontentloaded" });
+    await drawPage.locator(".excalidraw canvas.interactive").waitFor();
+    await drawPage.waitForTimeout(500);
+    const afterReload = await drawPage.evaluate(() => {
+      const parsed = JSON.parse(localStorage.getItem("moss.draw.scene.v1"));
+      const svgEntry = Object.values(parsed.files || {}).find((f) => f?.mimeType === "image/svg+xml");
+      return {
+        dataURL: svgEntry?.dataURL || "",
+        pwned: window.__pwned_scene ?? null,
+        domScripts: document.querySelectorAll("svg script").length,
+      };
+    });
+    assert.equal(afterReload.dataURL, savedBeforeReload.dataURL, "重开后场景 SVG dataURL 必须逐字节一致");
+    assert.equal(afterReload.pwned, null);
+    assert.equal(afterReload.domScripts, 0);
+
+    // 10b. 导入 .excalidraw.json：拒绝非 data: 外链并提示用户，同时原样保留含文字/渐变的 data: SVG
+    const keepUrl = `data:image/svg+xml;base64,${Buffer.from(hostileSceneSvg, "utf8").toString("base64")}`;
+    await drawPage.setInputFiles("#draw-import-scene-input", {
+      name: "ext-and-svg.excalidraw.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify({
+        type: "excalidraw",
+        version: 2,
+        elements: [{ id: "svg-keep", type: "image", x: 0, y: 0, width: 120, height: 80, fileId: "f-keep", status: "saved", isDeleted: false }],
+        files: {
+          "f-keep": { id: "f-keep", mimeType: "image/svg+xml", dataURL: keepUrl, created: 1 },
+          "f-ext": { id: "f-ext", mimeType: "image/png", dataURL: "https://x.test/should-drop.png", created: 2 },
+        },
+      }), "utf8"),
+    });
+    await drawPage.locator('[data-testid="app-dialog"]').getByText(/非 data: 链接的外部图片/).waitFor();
+    await drawPage.click('[data-dialog-action="confirm"]');
+    await drawPage.locator('[data-testid="app-dialog"]').waitFor({ state: "detached" });
+    await drawPage.waitForFunction((expectedUrl) => {
+      const raw = localStorage.getItem("moss.draw.scene.v1");
+      if (!raw) return false;
+      const p = JSON.parse(raw);
+      return p.files?.["f-keep"]?.dataURL === expectedUrl && !p.files?.["f-ext"];
+    }, keepUrl, { timeout: 8_000 });
+
+    // 10c. 画布一次拖入 2 个带 <text> 的 SVG：依次导入不互相覆盖，且合并提示两份忽略文字
+    await drawPage.evaluate(() => {
+      const target = document.querySelector(".excalidraw canvas.interactive");
+      const dt = new DataTransfer();
+      dt.items.add(new File(
+        ['<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><rect width="10" height="10"/><text>甲</text></svg>'],
+        "multi-a.svg",
+        { type: "image/svg+xml" },
+      ));
+      dt.items.add(new File(
+        ['<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5"/><text>乙</text></svg>'],
+        "multi-b.svg",
+        { type: "image/svg+xml" },
+      ));
+      target.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+    });
+    const multiDialog = drawPage.locator('[data-testid="app-dialog"]');
+    await multiDialog.getByText(/multi-a\.svg.*「甲」.*multi-b\.svg.*「乙」/).waitFor();
+    await drawPage.click('[data-dialog-action="confirm"]');
+    await multiDialog.waitFor({ state: "detached" });
+    await drawPage.waitForFunction(() => {
+      const raw = localStorage.getItem("moss.draw.scene.v1");
+      if (!raw) return false;
+      const names = (JSON.parse(raw).elements || []).map((e) => e.customData?.source_name).filter(Boolean);
+      return names.includes("multi-a.svg") && names.includes("multi-b.svg");
+    }, undefined, { timeout: 8_000 });
+
+    await drawPage.waitForTimeout(200);
+    assert.deepEqual(sceneExtReqs, [], `画板场景全链路不得触发任何外部请求，实际: ${sceneExtReqs.join(", ")}`);
+    assert.deepEqual(app.st.errors, [], `画板场景全链路不得产生页面异常: ${app.st.errors.join("; ")}`);
+  } finally {
+    await appEnv.close();
+  }
+
   console.log("svg-import browser: OK");
 } finally {
   await close();

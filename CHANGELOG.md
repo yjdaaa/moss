@@ -14,9 +14,9 @@
 ### 导入 SVG 的样式清洗改为严格白名单，拦截 CSS 转义与外链绕过
 
 - **现象**：导入恶意 SVG 时，`<style>`、行内 `style` 或展示属性里的 CSS 转义（如 `\75rl(...)`、`@\69mport`）及 `image-set()` 等写法可绕过原有正则清洗，触发外部网络请求。
-- **根因与修复**：`sanitizeStyleText` 原先只按黑名单正则替换 `@import` 和 `url(...)`。现改由 `svgStyleSanitizer.js` 优先经浏览器原生 CSSOM（无浏览器环境则凡含反斜杠转义即丢弃）做严格白名单清洗，仅保留激光矢量测量与显示实际用到的绘制属性和颜色 / 数值 / 关键字值，丢弃全部 `@` 规则与外链 `url(...)`（本地 `url(#id)` 仍映射 `#000000`）；离屏测量改用 XML `DOMParser` + `importNode`；画板导入、拖放、粘贴、场景存盘恢复与导出均经 `sanitizeSceneFiles` 兜底清洗。设计软件常规 class 与渐变语义不变。
-- **验证**：`svgImport.test.mjs` 新增绕过与场景文件清洗单测（16 项通过，修前失败、修后通过）；`svg-import.browser.mjs` 实测导入全部变体外部请求为 0，并回归画板相关浏览器测试与 `--affected`。
-- **关联**：`svgStyleSanitizer.js`、`svgImport.js`、`drawConnection.js`、`drawScenePersist.js`、`useDrawBoardIO.js`、`useDrawScenePersistence.js`、`DrawBoardCanvas.jsx`。
+- **根因与修复**：`sanitizeStyleText` 原先只按黑名单正则替换 `@import` 和 `url(...)`。现改由 `svgStyleSanitizer.js` 优先经浏览器原生 CSSOM（无浏览器环境则凡含反斜杠转义即丢弃）做严格白名单清洗，仅保留激光矢量测量与显示实际用到的绘制属性和颜色 / 数值 / 关键字值，丢弃全部 `@` 规则与外链 `url(...)`（本地 `url(#id)` 仍映射 `#000000`）；离屏测量改用 XML `DOMParser` + `importNode`；画板拖放与粘贴 `.svg` 依次走「导入图案」并保留忽略提示。已存盘与导出的画板场景 `files` 仅以 `<img>`/canvas 方式展示，不再二次改写（仅在导入场景 JSON 时拒绝非 `data:` 外部链接并提示）。
+- **验证**：`svgImport.test.mjs` 覆盖绕过与场景存盘原样保真单测（修前失败、修后通过）；`svg-import.browser.mjs` 实测导入全部变体与场景 SVG 经图片工具/存盘/重开/导出 PNG/预览外部请求均为 0、脚本不执行，并回归多文件拖放与画板浏览器测试。
+- **关联**：`svgStyleSanitizer.js`、`svgImport.js`、`drawConnection.js`、`useDrawBoardIO.js`、`DrawBoardCanvas.jsx`。
 
 ### 后端慢时，刚打开的开刻确认框不再自己关掉
 

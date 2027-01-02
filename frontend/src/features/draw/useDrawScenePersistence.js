@@ -38,7 +38,6 @@ import {
   LAST_ACCEPTED_FINGERPRINT_KEY,
   applyPreviewFingerprintSuccess,
 } from "../../shared/job/repeatSendGuard.js";
-import { sanitizeSceneFiles } from "../../shared/engrave/svgImport.js";
 
 const BACKEND_CONFIG_KEYS = DRAW_BACKEND_CONFIG_KEYS;
 const CONFIG_KEYS = [...BACKEND_CONFIG_KEYS, "origin"];
@@ -94,7 +93,6 @@ export function useDrawScenePersistence({
   const pendingRemoteSceneRef = useRef(null);
   const formHydratedRef = useRef(false);
   const lastPersistedPreviewRef = useRef(undefined);
-  const sanitizedFileIdsRef = useRef(new Set());
 
   const syncSceneHydrated = useCallback(() => {
     if (canvasReadyRef.current && remoteHydratedRef.current && !pendingRemoteSceneRef.current) {
@@ -460,29 +458,6 @@ export function useDrawScenePersistence({
 
   const handleExcalidrawChange = (elements, appState, files) => {
     if (applyingRemoteSceneRef.current) return;
-    // 若通过 Excalidraw 内置图片工具或粘贴直接写入未清洗 SVG，异步就地替换为清洗后的版本（每个 fileId 仅处理一次，避免与 Excalidraw normalizeSVG 往复触发）
-    if (files && typeof files === "object") {
-      const unchecked = {};
-      let hasUncheckedSvg = false;
-      for (const [id, orig] of Object.entries(files)) {
-        if (!orig || typeof orig !== "object" || sanitizedFileIdsRef.current.has(id)) continue;
-        const isSvg = String(orig.mimeType || "").toLowerCase().includes("svg")
-          || /^\s*data:\s*image\/svg\+xml\b/i.test(String(orig.dataURL || ""));
-        if (!isSvg) continue;
-        sanitizedFileIdsRef.current.add(id);
-        // MOSS 自身经 extractSvgVectors 生成的矢量图已清洗，无需再写回
-        if (id.startsWith("moss-svg-")) continue;
-        unchecked[id] = orig;
-        hasUncheckedSvg = true;
-      }
-      if (hasUncheckedSvg) {
-        const cleanFiles = sanitizeSceneFiles(unchecked);
-        const patched = Object.values(cleanFiles || {});
-        if (patched.length > 0) {
-          queueMicrotask(() => excalidrawApiRef.current?.addFiles?.(patched));
-        }
-      }
-    }
     const prunedLayers = pruneDeletedLayerElements(layersStateRef.current, elements);
     if (prunedLayers !== layersStateRef.current) {
       layersStateRef.current = prunedLayers;

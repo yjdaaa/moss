@@ -26,7 +26,6 @@ import {
 import { drawAiErrorMessage, DRAW_AI_LAYER_LABELS } from "./drawAiGenerate.js";
 import { blobToDataUrl } from "./useDrawBoardIO.js";
 import { computeSceneRevision, selectedElementIds } from "../../shared/engrave/drawConnection.js";
-import { sanitizeSceneFiles } from "../../shared/engrave/svgImport.js";
 import {
   assignElementsToDrawLayer,
   resolveDrawLayersMembership,
@@ -264,7 +263,7 @@ async function prepareCutFrame(element, kind, files, dataURL, step) {
     const height = Math.max(maxY - minY, 1);
     const blob = await exportToBlob({
       elements: [element],
-      files: sanitizeSceneFiles(files),
+      files,
       appState: {
         exportBackground: true,
         viewBackgroundColor: "#ffffff",

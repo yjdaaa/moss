@@ -22,7 +22,6 @@ import {
   parseSvgLengthMm,
   parseUseReference,
   parseViewBox,
-  sanitizeSceneFiles,
   sanitizeStyleText,
   sanitizeSvgText,
   shapeFromSubpaths,
@@ -32,7 +31,8 @@ import {
   svgUserUnitMm,
   takeDrawVector,
 } from "../src/shared/engrave/svgImport.js";
-import { hasSceneImageElements } from "../src/shared/engrave/drawConnection.js";
+import { hasSceneImageElements, parseImportedSceneJson } from "../src/shared/engrave/drawConnection.js";
+import { parseDrawScene, serializeDrawScene } from "../src/features/draw/drawScenePersist.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
@@ -630,31 +630,58 @@ test("SVG 样式白名单：拦截转义、@规则、image-set、src、cross-fad
   assert.doesNotMatch(attrSvgWithoutNs, /x\.test|https?:|image-set|@\\?69mport|\\75rl/i);
   assert.match(attrRes.svg, /fill="#000000"/, "本地 url(#渐变) 仍映射为 #000000");
 
-  // 存盘 / 导入场景 files 中的 SVG data URL 必须重新清洗，外部 URL 条目丢弃，非 SVG 位图保持不变
-  const dirtySvg =
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
-      '<style>@\\69mport "https://x.test/s"; .x{fill:\\75rl(https://x.test/f);stroke:#000}</style>' +
-      '<script>evil()</script><rect class="x" width="10" height="10" fill="url(#渐变)"/>' +
+  // 画板场景存盘 / 重开 / 导入必须原样逐字节保留 data: SVG 条目（含文字、位图、渐变、损坏与超限 SVG），仅导入场景时拒绝非 data: 外链
+  const richSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60">' +
+      '<defs><linearGradient id="g"><stop offset="0%" stop-color="#000"/><stop offset="100%" stop-color="#fff"/></linearGradient></defs>' +
+      '<rect width="100" height="60" fill="url(#g)"/>' +
+      '<image href="data:image/png;base64,iVBORw0KGgo=" width="20" height="20"/>' +
+      '<text x="10" y="40">保留原样文字</text>' +
     "</svg>";
-  const dirtyB64 = `data:image/svg+xml;base64,${Buffer.from(dirtySvg, "utf8").toString("base64")}`;
-  const dirtyPct = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(dirtySvg)}`;
-  const cleanedFiles = sanitizeSceneFiles(
-    {
-      b64: { id: "b64", mimeType: "image/svg+xml", dataURL: dirtyB64 },
-      pct: { id: "pct", mimeType: "image/png", dataURL: dirtyPct },
-      ext: { id: "ext", mimeType: "image/png", dataURL: "https://x.test/leak.png" },
-      png: { id: "png", mimeType: "image/png", dataURL: "data:image/png;base64,AAAA" },
+  const richUrl = `data:image/svg+xml;base64,${Buffer.from(richSvg, "utf8").toString("base64")}`;
+  const corruptUrl = `data:image/svg+xml;base64,${Buffer.from("<svg><unclosed-broken", "utf8").toString("base64")}`;
+  const oversizedSvg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${"M0 0 ".repeat(1_050_000)}"/></svg>`;
+  assert.ok(oversizedSvg.length > SVG_IMPORT_LIMITS.maxBytes, "超限样本应大于 5 MB");
+  const oversizedUrl = `data:image/svg+xml;base64,${Buffer.from(oversizedSvg, "utf8").toString("base64")}`;
+
+  // 1) serializeDrawScene -> parseDrawScene：含文字/内嵌位图/渐变与损坏 SVG 逐字节不变，条目一个不少
+  const persistElements = [
+    { id: "e-rich", type: "image", fileId: "f-rich", isDeleted: false },
+    { id: "e-corrupt", type: "image", fileId: "f-corrupt", isDeleted: false },
+  ];
+  const persistFiles = {
+    "f-rich": { id: "f-rich", mimeType: "image/svg+xml", dataURL: richUrl, created: 1 },
+    "f-corrupt": { id: "f-corrupt", mimeType: "image/svg+xml", dataURL: corruptUrl, created: 2 },
+  };
+  const savedRaw = serializeDrawScene(persistElements, {}, persistFiles);
+  const restored = parseDrawScene(savedRaw);
+  assert.deepEqual(Object.keys(restored.files).sort(), ["f-corrupt", "f-rich"]);
+  assert.equal(restored.files["f-rich"].dataURL, richUrl, "含文字/位图/渐变的 SVG 存盘重开后必须逐字节一致");
+  assert.equal(restored.files["f-corrupt"].dataURL, corruptUrl, "损坏 SVG 存盘重开后必须逐字节保留不丢条目");
+
+  // 2) parseImportedSceneJson：保留全部 data:（含超限 >5MB 与损坏 SVG），仅拒绝非 data: 外部链接并计数
+  const imported = parseImportedSceneJson(JSON.stringify({
+    type: "excalidraw",
+    elements: [
+      { id: "e-rich", type: "image", fileId: "f-rich" },
+      { id: "e-corrupt", type: "image", fileId: "f-corrupt" },
+      { id: "e-big", type: "image", fileId: "f-big" },
+    ],
+    files: {
+      "f-rich": { id: "f-rich", mimeType: "image/svg+xml", dataURL: richUrl },
+      "f-corrupt": { id: "f-corrupt", mimeType: "image/svg+xml", dataURL: corruptUrl },
+      "f-big": { id: "f-big", mimeType: "image/svg+xml", dataURL: oversizedUrl },
+      "f-png": { id: "f-png", mimeType: "image/png", dataURL: "data:image/png;base64,AAAA" },
+      "f-ext-https": { id: "f-ext-https", mimeType: "image/png", dataURL: "https://x.test/leak.png" },
+      "f-ext-http": { id: "f-ext-http", mimeType: "image/svg+xml", dataURL: "http://x.test/a.svg" },
+      "f-ext-js": { id: "f-ext-js", mimeType: "image/png", dataURL: "javascript:alert(1)" },
     },
-    { DOMParserImpl: MiniDOMParser, XMLSerializerImpl: MiniXMLSerializer },
-  );
-  assert.equal(cleanedFiles.ext, undefined, "场景 files 不得保留外部 HTTP URL");
-  assert.equal(cleanedFiles.png?.dataURL, "data:image/png;base64,AAAA", "普通位图保持不变");
-  for (const key of ["b64", "pct"]) {
-    assert.equal(cleanedFiles[key]?.mimeType, "image/svg+xml");
-    const decoded = Buffer.from(cleanedFiles[key].dataURL.split(",")[1], "base64").toString("utf8");
-    const withoutNs = decoded.replaceAll('xmlns="http://www.w3.org/2000/svg"', "");
-    assert.doesNotMatch(withoutNs, /x\.test|https?:|<script|\\69mport|\\75rl/i);
-    assert.match(decoded, /fill="#000000"/);
-    assert.match(decoded, /stroke:#000/);
-  }
+  }));
+  assert.equal(imported.error, undefined);
+  assert.equal(imported.rejectedFilesCount, 3, "必须拒绝 3 条非 data: 外部/脚本链接并上报数量");
+  assert.deepEqual(Object.keys(imported.files).sort(), ["f-big", "f-corrupt", "f-png", "f-rich"]);
+  assert.equal(imported.files["f-rich"].dataURL, richUrl);
+  assert.equal(imported.files["f-corrupt"].dataURL, corruptUrl);
+  assert.equal(imported.files["f-big"].dataURL, oversizedUrl, "超限 SVG 场景条目不得被静默丢弃");
+  assert.equal(imported.files["f-png"].dataURL, "data:image/png;base64,AAAA");
 });
