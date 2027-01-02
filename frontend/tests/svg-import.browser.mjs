@@ -3,7 +3,7 @@
 // <use>/<symbol> 安全展开后图形数量与几何坐标准确、<text> 跳过内容提示、错误提示。
 // Run: PLAYWRIGHT_CHANNEL=chrome node tests/svg-import.browser.mjs (from frontend/)
 import assert from "node:assert/strict";
-import { openTestEnv, openTestPage } from "./_harness.mjs";
+import { openTestEnv, openTestPage, waitUntil } from "./_harness.mjs";
 import { openApp } from "./_appFixture.mjs";
 
 const { local, page, close } = await openTestPage();
@@ -364,15 +364,18 @@ try {
     await drawPage.click('[data-dialog-action="cancel"], [data-dialog-action="confirm"]');
     await drawPage.locator('[data-testid="app-dialog"]').waitFor({ state: "detached" });
 
-    // 显式触发激光预览（经过 exportScene -> exportToBlob）
+    // 显式触发激光预览（经过 exportScene -> exportToBlob），并等待请求落定后再关面板
     if (!app.st.posts.some((p) => p.path === "/api/draw/preview")) {
       await drawPage.click("#draw-more");
       await drawPage.click("#draw-tab-send-btn");
+      await drawPage.locator("#draw-dock-preview-btn:enabled").waitFor();
       await drawPage.click("#draw-dock-preview-btn");
+      await waitUntil(
+        () => app.st.posts.some((p) => p.path === "/api/draw/preview"),
+        () => `激光预览 /api/draw/preview 发出，已发 POST: ${app.st.posts.map((p) => p.path).join(",")}`,
+        12_000,
+      );
       await drawPage.click("#draw-panel-close");
-    }
-    for (let i = 0; i < 60 && !app.st.posts.some((p) => p.path === "/api/draw/preview"); i += 1) {
-      await drawPage.waitForTimeout(100);
     }
     assert.ok(app.st.posts.some((p) => p.path === "/api/draw/preview"), "应完成至少一次激光预览（exportToBlob）");
 

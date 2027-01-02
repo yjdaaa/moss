@@ -139,14 +139,18 @@ function buildMockApiResponse(pathname) {
   }
 }
 
+function resolveBuiltDistCheck(distDir) {
+  const prebuiltIndex = path.join(distDir, "index.html");
+  if (!fs.existsSync(prebuiltIndex)) return false;
+  const html = fs.readFileSync(prebuiltIndex, "utf8");
+  const xiaolaiDir = path.join(distDir, "assets", "excalidraw-fonts", "fonts", "Xiaolai");
+  const libDir = path.join(distDir, "assets", "excalidraw-fonts", "fonts", "Liberation");
+  return html.includes("/assets/theme-boot.js") && fs.existsSync(xiaolaiDir) && !fs.existsSync(libDir);
+}
+
 async function resolveBuiltDist() {
-  const prebuiltIndex = path.join(DIST_DIR, "index.html");
-  if (fs.existsSync(prebuiltIndex)) {
-    const html = fs.readFileSync(prebuiltIndex, "utf8");
-    // 只有包含新离线改造后的 /assets/theme-boot.js 时直接复用，否则临时重新构建避免旧缓存干扰
-    if (html.includes("/assets/theme-boot.js")) {
-      return { dir: DIST_DIR, cleanup: () => {} };
-    }
+  if (resolveBuiltDistCheck(DIST_DIR)) {
+    return { dir: DIST_DIR, cleanup: () => {} };
   }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "moss-csp-dist-"));
   await viteBuild({
@@ -174,6 +178,19 @@ function assertBuiltArtifactsClean(distDir) {
     const text = fs.readFileSync(path.join(assetsDir, entry), "utf8");
     assert.ok(!text.includes("https://esm.sh/"), `生产构建产物 ${entry} 不得残留 esm.sh 外链字体地址`);
   }
+  const xiaolaiDir = path.join(assetsDir, "excalidraw-fonts", "fonts", "Xiaolai");
+  const xiaolaiShards = fs.readdirSync(xiaolaiDir).filter((f) => f.endsWith(".woff2"));
+  assert.ok(xiaolaiShards.length >= 200, `Xiaolai 全量分片应随构建输出，当前仅 ${xiaolaiShards.length} 个`);
+  assert.equal(
+    fs.existsSync(path.join(assetsDir, "excalidraw-fonts", "fonts", "Liberation")),
+    false,
+    "serverSide 专用 GPLv2 Liberation v1.05 字体不得打进主仓构建产物",
+  );
+  assert.equal(
+    fs.existsSync(path.join(assetsDir, "excalidraw-fonts", "OFL.txt")),
+    true,
+    "SIL OFL 1.1 完整许可文本 OFL.txt 必须随自托管字体一并输出",
+  );
 }
 
 function startProdCspServer(distDir, csp) {
@@ -276,7 +293,9 @@ try {
           if (cmd === "get_desktop_session") return "a".repeat(64);
           if (cmd === "get_backend_origin") return location.origin;
           if (cmd === "save_export_file") {
-            window.__savedExports.push({ filename: args?.filename, bytes: args?.bytes?.length || 0 });
+            const arr = Array.isArray(args?.bytes) ? args.bytes : [];
+            window.__savedExports.push({ filename: args?.filename, bytes: arr.length });
+            window.__lastExportBytes = arr;
             return `/tmp/${args?.filename || "export.bin"}`;
           }
           return null;
@@ -330,7 +349,7 @@ try {
   await page.waitForTimeout(300);
   await flushViolations("home");
 
-  // 2. 画板：文字（Excalidraw 自托管字体）、SVG 导入、PNG 导出与场景 JSON 导出
+  // 2. 画板：文字（Excalidraw 自托管拉丁与中文手写 Xiaolai 字体）、SVG 导入、PNG 导出与场景 JSON 导出
   const drawResp = await page.goto(`${base}/draw`, { waitUntil: "domcontentloaded" });
   assert.equal(drawResp.headers()["content-security-policy"], csp);
   await page.locator(".excalidraw canvas.interactive").waitFor();
@@ -339,8 +358,23 @@ try {
   await page.click("#draw-tool-text");
   const canvasBox = await page.locator(".excalidraw canvas.interactive").boundingBox();
   await page.mouse.click(canvasBox.x + canvasBox.width / 2, canvasBox.y + canvasBox.height / 2);
-  await page.keyboard.type("MOSS CSP Font 123");
+  await page.keyboard.type("MOSS 激光雕刻测试 123");
   await page.keyboard.press("Escape");
+  // 等浏览器实际加载中文手写回退字体 Xiaolai 分片（document.fonts 与网络请求双重核对）
+  await page.waitForFunction(() => (
+    Array.from(document.fonts).some((f) => f.family.includes("Xiaolai") && f.status === "loaded")
+  ), undefined, { timeout: 10_000 });
+  const loadedXiaolaiFaces = await page.evaluate(() => (
+    Array.from(document.fonts)
+      .filter((f) => f.family.includes("Xiaolai") && f.status === "loaded")
+      .map((f) => f.unicodeRange)
+  ));
+  assert.ok(loadedXiaolaiFaces.length >= 1, "document.fonts 必须实际加载至少一个 Xiaolai 中文分片");
+  assert.ok(
+    [...servedAssets].some((p) => p.startsWith("/assets/excalidraw-fonts/fonts/Xiaolai/Xiaolai-Regular-")),
+    `网络记录必须实际从本机加载 Xiaolai woff2 分片: ${[...servedAssets].join(", ")}`,
+  );
+
   await page.setInputFiles("#draw-import-svg-input", {
     name: "badge.svg",
     mimeType: "image/svg+xml",
@@ -372,6 +406,165 @@ try {
     `画板文字应从同源加载 Excalifont 离线字体: ${[...servedAssets].join(", ")}`,
   );
   await flushViolations("draw");
+
+  // 2b. 固定中文字形导出比对：
+  //     自托管 Xiaolai 导出 PNG === 改动前从 esm.sh 加载原版 Xiaolai 导出 PNG !== 屏蔽 Xiaolai 退回系统字体导出 PNG
+  const fixedChineseScene = JSON.stringify({
+    type: "excalidraw",
+    version: 2,
+    elements: [
+      {
+        id: "cn-glyph-check",
+        type: "text",
+        x: 100,
+        y: 100,
+        width: 240,
+        height: 46,
+        angle: 0,
+        strokeColor: "#1e1e1e",
+        backgroundColor: "transparent",
+        fillStyle: "solid",
+        strokeWidth: 2,
+        strokeStyle: "solid",
+        roughness: 0,
+        opacity: 100,
+        groupIds: [],
+        frameId: null,
+        index: "a0",
+        roundness: null,
+        seed: 42,
+        version: 1,
+        versionNonce: 42,
+        isDeleted: false,
+        boundElements: null,
+        updated: 1,
+        link: null,
+        locked: false,
+        text: "激光雕刻字形",
+        fontSize: 36,
+        fontFamily: 5,
+        textAlign: "left",
+        verticalAlign: "top",
+        containerId: null,
+        originalText: "激光雕刻字形",
+        autoResize: true,
+        lineHeight: 1.25,
+      },
+    ],
+    appState: { viewBackgroundColor: "#ffffff" },
+    files: {},
+  });
+  const upstreamFontsRoot = path.join(FRONTEND_ROOT, "node_modules", "@excalidraw", "excalidraw", "dist", "prod", "fonts");
+
+  const exportChineseScenePng = async (mode) => {
+    const subCtx = await env.newContext({
+      viewport: { width: 1280, height: 800 },
+      locale: "zh-CN",
+      reducedMotion: "reduce",
+    });
+    const subExtReqs = [];
+    const subViolations = [];
+    await subCtx.addInitScript((m) => {
+      window.__subViolations = [];
+      window.addEventListener("securitypolicyviolation", (e) => {
+        window.__subViolations.push({ directive: e.violatedDirective, blockedURI: e.blockedURI });
+      });
+      if (m === "online-xiaolai") {
+        // 模拟改动前从 esm.sh 加载原版 Xiaolai 字体
+        window.EXCALIDRAW_ASSET_PATH = "https://esm.sh/@excalidraw/excalidraw@0.18.1/dist/prod/";
+      }
+      window.__TAURI__ = {
+        core: {
+          invoke: async (cmd, args) => {
+            if (cmd === "get_desktop_session") return "a".repeat(64);
+            if (cmd === "get_backend_origin") return location.origin;
+            if (cmd === "save_export_file") {
+              window.__exportedPng = args?.bytes || [];
+              return "/tmp/glyph-check.png";
+            }
+            return null;
+          },
+        },
+        event: { listen: async () => () => {} },
+      };
+    }, mode);
+    const subPage = await subCtx.newPage();
+    subPage.setDefaultTimeout(15_000);
+    await subPage.route("**/*", async (route) => {
+      const reqUrl = route.request().url();
+      if (mode === "online-xiaolai" && reqUrl.startsWith("https://esm.sh/@excalidraw/excalidraw@0.18.1/dist/prod/fonts/")) {
+        const rel = reqUrl.slice("https://esm.sh/@excalidraw/excalidraw@0.18.1/dist/prod/fonts/".length);
+        const abs = path.join(upstreamFontsRoot, rel);
+        if (fs.existsSync(abs)) {
+          await route.fulfill({
+            status: 200,
+            headers: { "Content-Type": "font/woff2", "Access-Control-Allow-Origin": "*" },
+            body: fs.readFileSync(abs),
+          });
+          return;
+        }
+      }
+      if (mode === "online-xiaolai" && reqUrl === `${base}/draw`) {
+        // 模拟改动前无 CSP 限制，允许从 esm.sh 拉原版字体
+        const resp = await route.fetch();
+        const headers = { ...resp.headers() };
+        delete headers["content-security-policy"];
+        await route.fulfill({ response: resp, headers });
+        return;
+      }
+      if (mode === "system-fallback" && reqUrl.includes("/fonts/Xiaolai/")) {
+        await route.abort();
+        return;
+      }
+      if (reqUrl.startsWith(base) || reqUrl.startsWith("data:") || reqUrl.startsWith("blob:")) {
+        await route.continue();
+        return;
+      }
+      subExtReqs.push(reqUrl);
+      await route.abort();
+    });
+    try {
+      await subPage.goto(`${base}/draw`, { waitUntil: "domcontentloaded" });
+      await subPage.locator(".excalidraw canvas.interactive").waitFor();
+      await subPage.setInputFiles("#draw-import-scene-input", {
+        name: "cn-glyph.excalidraw.json",
+        mimeType: "application/json",
+        buffer: Buffer.from(fixedChineseScene, "utf8"),
+      });
+      await subPage.getByText(/已导入场景：cn-glyph\.excalidraw\.json/).waitFor();
+      if (mode !== "system-fallback") {
+        await subPage.waitForFunction(() => (
+          Array.from(document.fonts).some((f) => f.family.includes("Xiaolai") && f.status === "loaded")
+        ), undefined, { timeout: 10_000 });
+      } else {
+        await subPage.waitForTimeout(300);
+      }
+      await subPage.click("#draw-more");
+      await subPage.click("#draw-export-png");
+      await subPage.locator('[data-testid="app-dialog"]').getByText(/导出完成/).waitFor();
+      const bytes = await subPage.evaluate(() => window.__exportedPng);
+      const vs = await subPage.evaluate(() => window.__subViolations);
+      subViolations.push(...vs);
+      return { png: Buffer.from(bytes), extReqs: subExtReqs, violations: subViolations };
+    } finally {
+      await subCtx.close();
+    }
+  };
+
+  const selfHostedGlyph = await exportChineseScenePng("self-hosted");
+  const onlineXiaolaiGlyph = await exportChineseScenePng("online-xiaolai");
+  const systemFallbackGlyph = await exportChineseScenePng("system-fallback");
+  assert.deepEqual(selfHostedGlyph.extReqs, [], "自托管 Xiaolai 导出中文不得发外部请求");
+  assert.deepEqual(selfHostedGlyph.violations, [], "自托管 Xiaolai 导出中文不得有 CSP 违规");
+  assert.ok(selfHostedGlyph.png.length > 100);
+  assert.ok(
+    selfHostedGlyph.png.equals(onlineXiaolaiGlyph.png),
+    "自托管 Xiaolai 导出中文 PNG 必须与改动前联网加载 Xiaolai 逐字节一致",
+  );
+  assert.ok(
+    !selfHostedGlyph.png.equals(systemFallbackGlyph.png),
+    "自托管 Xiaolai 导出中文 PNG 必须与回退系统字体结果不同（证明真实使用手写字形）",
+  );
 
   // 3. 数字孪生 3D（WebGL + gcodeWorker 模块 Worker）
   await page.goto(`${base}/device/twin`, { waitUntil: "domcontentloaded" });

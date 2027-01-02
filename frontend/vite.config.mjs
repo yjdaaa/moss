@@ -6,14 +6,17 @@ import { join, resolve } from "node:path";
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 const frontendVersion = (process.env.MOSS_RELEASE_VERSION || "").trim() || pkg.version;
 
+// 仅自托管浏览器画板实际使用且许可为 SIL OFL 1.1 / MIT 的 7 套字体（含 Xiaolai 全部 209 个 unicode-range 分片）；
+// 刻意排除 Excalidraw 自带的 LiberationSans-Regular.woff2（实查 SFNT 元数据为 2009 年 v1.05，属 GPLv2 + Font Exception，
+// 且 Excalidraw 仅将其标为 serverSide: true，浏览器端并不使用）。
 const EXCALIDRAW_LOCAL_FONT_FAMILIES = [
   "Cascadia",
   "ComicShanns",
   "Excalifont",
-  "Liberation",
   "Lilita",
   "Nunito",
   "Virgil",
+  "Xiaolai",
 ];
 const EXCALIDRAW_FONTS_SRC_DIR = resolve(
   process.cwd(),
@@ -40,8 +43,9 @@ export default { parseMermaidToExcalidraw };
 
 // 画板固定使用中文（回退英文），且激光雕刻画板不使用 Mermaid 流程图/数学公式转换；
 // 将约 60 个未用外语包及 @excalidraw/mermaid-to-excalidraw（连带 mermaid/cytoscape/katex）替换为轻量空模块；
-// 同时消除 Excalidraw 0.18 默认回退 https://esm.sh 拉字体的行为：7 套轻量拉丁字体随 /assets/excalidraw-fonts/ 自托管，
-// 12 MB 的 Xiaolai 改标为 local 走系统 CJK 字体，确保在严格 CSP（font-src 'self' data:）与离线环境下零外链、零报错；
+// 同时消除 Excalidraw 0.18 默认回退 https://esm.sh 拉字体的行为：将 SIL OFL 1.1 / MIT 的 7 套浏览器字体
+// （含中文手写回退字体 Xiaolai 全部 woff2 分片）随 /assets/excalidraw-fonts/ 自托管；仅将浏览器不用的 serverSide 字体
+// Liberation Sans（v1.05 GPLv2+FE）标为 local 且不随包分发，确保在严格 CSP（font-src 'self' data:）与离线环境下零外链、零报错；
 // 并把 public 里的 theme-boot.js / favicon.ico / GeistMono-Variable.woff2 同发一份到 /assets/ 下，使局域网手机免鉴权直出。
 function stubUnusedExcalidrawModules() {
   return {
@@ -99,17 +103,17 @@ function stubUnusedExcalidrawModules() {
       }
       next = next.replace(
         createUrlsReturnRe,
-        'if(/^\\.?\\/?fonts\\/Xiaolai\\//.test($2))return[];if(!$1.length)$1.push(new URL($2,this.normalizeBaseUrl($3.ASSETS_FALLBACK_URL)));return $1}',
+        'if(/^\\.?\\/?fonts\\/Liberation\\//.test($2))return[];if(!$1.length)$1.push(new URL($2,this.normalizeBaseUrl($3.ASSETS_FALLBACK_URL)));return $1}',
       );
 
-      const xiaolaiMetaRe = /(\[[A-Za-z0-9_$]+\.Xiaolai\]:\{metrics:\{[^}]+\}),(fallback:!0\})/;
-      if (!xiaolaiMetaRe.test(next)) {
-        throw new Error("无法在 Excalidraw 产物中定位 Xiaolai 字体元数据，请核对 @excalidraw/excalidraw 版本");
+      const liberationMetaRe = /(\[[A-Za-z0-9_$]+\["Liberation Sans"\]\]:\{metrics:\{[^}]+\}),(serverSide:!0\})/;
+      if (!liberationMetaRe.test(next)) {
+        throw new Error("无法在 Excalidraw 产物中定位 Liberation Sans 字体元数据，请核对 @excalidraw/excalidraw 版本");
       }
-      next = next.replace(xiaolaiMetaRe, "$1,local:!0,$2");
+      next = next.replace(liberationMetaRe, "$1,local:!0,$2");
       return { code: next, map: null };
     },
-    generateBundle(_options, bundle) {
+    generateBundle() {
       for (const family of EXCALIDRAW_LOCAL_FONT_FAMILIES) {
         const familyDir = join(EXCALIDRAW_FONTS_SRC_DIR, family);
         if (!existsSync(familyDir)) continue;
@@ -127,6 +131,7 @@ function stubUnusedExcalidrawModules() {
         ["theme-boot.js", "assets/theme-boot.js"],
         ["favicon.ico", "assets/favicon.ico"],
         ["fonts/GeistMono-Variable.woff2", "assets/fonts/GeistMono-Variable.woff2"],
+        ["fonts/OFL.txt", "assets/excalidraw-fonts/OFL.txt"],
       ]) {
         const abs = join(publicDir, srcRel);
         if (existsSync(abs)) {

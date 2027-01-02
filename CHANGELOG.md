@@ -7,8 +7,8 @@
 ### 主界面 HTML 统一启用严格 CSP，静态资源与 `/preview` 补齐 `nosniff`
 
 - **现象**：桌面主窗口启动后导航至 `laser-api` 提供的本机页面，`tauri.conf.json` 的 CSP 不作用于该页面；同时 `laser-api` 返回 HTML 未带 CSP，静态资源与 `/preview` 未带 `X-Content-Type-Options: nosniff`，Excalidraw 生产构建还默认向 `https://esm.sh` 请求字体。
-- **根因与修复**：`laser-api` 在 `http_bytes_wire_with_cache` 对全部 HTML 响应附带 `UI_CONTENT_SECURITY_POLICY`（`default-src 'self'`、`script-src 'self' 'wasm-unsafe-eval'`、不含 `'unsafe-inline'`/`'unsafe-eval'`、`object-src 'none'`、`base-uri 'none'`、`frame-ancestors 'none'`，按最小集合放行 `data:`/`blob:`/Worker/Tauri IPC），对全部静态资源与 `/preview` 附带 `X-Content-Type-Options: nosniff` 并补齐 MIME 映射。Vite 生产构建自托管 Excalidraw 7 套拉丁字体与首帧脚本/图标/Geist Mono 到 `/assets/`，移除 `esm.sh` 外链并保证局域网手机可用。`tauri.conf.json` 与 Android 配置暂保持不变待真机核验。
-- **验证**：`laser-api` 新增 HTTP 响应头单测与路由测试；新增 `csp-headers.browser.mjs` 基于真实生产构建产物与真实 CSP/`nosniff` 头覆盖首页、画板（字体/SVG 导入/PNG 与场景导出）、数字孪生 3D、摄像头、语音、设置与局域网手机视角，断言零 CSP 违规与控制台错误。未在 Windows WebView2 与 Android 真机实测。
+- **根因与修复**：`laser-api` 在 `http_bytes_wire_with_cache` 对全部 HTML 响应附带 `UI_CONTENT_SECURITY_POLICY`（`default-src 'self'`、`script-src 'self' 'wasm-unsafe-eval'`、不含 `'unsafe-inline'`/`'unsafe-eval'`、`object-src 'none'`、`base-uri 'none'`、`frame-ancestors 'none'`，按最小集合放行 `data:`/`blob:`/Worker/Tauri IPC），对全部静态资源与 `/preview` 附带 `X-Content-Type-Options: nosniff` 并补齐 MIME 映射。Vite 生产构建将 Excalidraw 浏览器端 7 套 SIL OFL 1.1 / MIT 字体（含中文手写回退 `Xiaolai` 全部分片，排除 `serverSide` 专用 GPLv2 `Liberation` v1.05）及首帧脚本/图标/Geist Mono 自托管到 `/assets/`，消除 `esm.sh` 外链并保证局域网手机可用。`tauri.conf.json` 与 Android 配置暂保持不变待真机核验。
+- **验证**：`laser-api` 新增 HTTP 响应头单测与路由测试；新增 `csp-headers.browser.mjs` 基于真实生产构建产物与真实 CSP/`nosniff` 头覆盖首页、画板（含中文字体 `Xiaolai` 分片加载与导出字形像素比对、SVG 导入、PNG 与场景导出）、数字孪生 3D、摄像头、语音、设置与局域网手机视角，断言零 CSP 违规与控制台错误。未在 Windows WebView2 与 Android 真机实测。
 - **关联**：`crates/laser-api/src/http.rs`、`crates/laser-api/src/files.rs`、`crates/laser-api/src/routes/workflow.rs`、`frontend/vite.config.mjs`、`frontend/tests/csp-headers.browser.mjs`。
 
 ### 导入 SVG 的样式清洗改为严格白名单，拦截 CSS 转义与外链绕过

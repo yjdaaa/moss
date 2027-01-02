@@ -12,9 +12,22 @@ MOSS 内置语音服务（见 `docs/integration/moss-native-voice-spec.md`）借
 
 ## 随包前端字体（UI-03）
 
-Geist Mono 来自官方 [vercel/geist-font](https://github.com/vercel/geist-font)，固定提交 `10dc7658f13c38a474cde201bb09a4617267545b`。Copyright 2024 The Geist Project Authors；SIL Open Font License 1.1。未修改的 WOFF2、完整 `OFL.txt` 与来源/哈希说明位于 `frontend/public/fonts/`，随前端构建进入 Windows、Android 与 HTTP 宿主资源。字体不从外部 CDN 加载，正文与中文使用系统字体。
+Geist Mono 来自官方 [vercel/geist-font](https://github.com/vercel/geist-font)，固定提交 `10dc7658f13c38a474cde201bb09a4617267545b`。Copyright 2024 The Geist Project Authors；SIL Open Font License 1.1。未修改的 WOFF2、完整 `OFL.txt` 与来源/哈希说明位于 `frontend/public/fonts/`，随前端构建进入 Windows、Android 与 HTTP 宿主资源。字体不从外部 CDN 加载，界面正文与中文使用系统字体。
 
-画板离线拉丁字体（`Cascadia`、`ComicShanns`、`Excalifont`、`Liberation`、`Lilita`、`Nunito`、`Virgil`）直接取自既有 npm 依赖 `@excalidraw/excalidraw`（MIT，内附字体均为开源字体），在 Vite 生产构建阶段随 `/assets/excalidraw-fonts/` 自托管输出，不再从 `https://esm.sh` 外链拉取；中文字体继续使用系统字体。
+创作画板自托管字体来自既有 npm 依赖 `@excalidraw/excalidraw`（`0.18.1`，MIT）内置的 `dist/prod/fonts/`，在 Vite 生产构建阶段按原样输出到 `dist/assets/excalidraw-fonts/`（连同完整 `OFL.txt` 许可文本，不向 `https://esm.sh` 外链请求）；逐一核对 `.woff2` 内嵌 SFNT `name` 表与上游仓库许可如下：
+
+| 字体 | 版本与版权 | 许可证 | 上游来源 |
+| --- | --- | --- | --- |
+| Xiaolai（小赖字体 / `Xiaolai SC`，Excalifont 中文手写回退） | v3.11（2020-12-04），Copyright © 2020 LXGW（基于 SetoFont 补字） | SIL Open Font License 1.1 | <https://github.com/lxgw/kose-font> |
+| Excalifont（画板默认拉丁手写体） | v1.000，Copyright (c) 2024 by Excalidraw | SIL Open Font License 1.1 | <https://github.com/excalidraw/excalifont> |
+| Nunito | v3.602，Copyright 2014 The Nunito Project Authors | SIL Open Font License 1.1 | <https://github.com/googlefonts/nunito> |
+| Cascadia Code | v2005.150，Copyright © 2020 Microsoft Corporation（Saja Typeworks / Aaron Bell） | SIL Open Font License 1.1（完整 OFL 1.1 文本嵌入 `.woff2`） | <https://github.com/microsoft/cascadia-code> |
+| Lilita One | v1.002，Copyright (c) 2011 Juan Montoreano，保留字体名 "Lilita One" | SIL Open Font License 1.1 | <https://github.com/google/fonts/tree/main/ofl/lilitaone> |
+| Virgil | v001.001，Copyright (c) 2011 Your Own Font Foundry | SIL Open Font License 1.1（完整 OFL 1.1 文本嵌入 `.woff2`） | <https://github.com/excalidraw/virgil> |
+| Comic Shanns | v1.3.0，Copyright (c) 2018 Shannon Miwa、2023 Jesus Gonzalez、2023 Rodrigo Batista de Moraes、2024 Fini Jastrow、2024 Kyle Beechly | MIT License（完整 MIT 文本嵌入 `.woff2`） | <https://github.com/shannpersand/comic-shanns> |
+| Assistant（随 `@excalidraw/excalidraw/index.css` 打包） | v3.000，Copyright 2020 The Assistant Project Authors / Copyright 2010 The Source Sans Pro Authors（保留字体名 "Source"） | SIL Open Font License 1.1 | <https://github.com/hafontia/Assistant> |
+
+注：`@excalidraw/excalidraw` 内另含一份 `LiberationSans-Regular.woff2`（实查 SFNT 元数据为 2009 年 v1.05，Copyright 2007 Ascender Corporation，属 GPLv2 + Font Exception，且 Excalidraw 仅将其标为 `serverSide: true` 不供浏览器使用），构建阶段明确排除、不随主仓分发。
 
 ## 界面里的材料底图与首页插图
 
