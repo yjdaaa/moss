@@ -1012,7 +1012,9 @@ try {
         [400, "握手失败"],
         [0, "刚才的解锁不知道有没有执行，请到机器旁确认"],
       ]) {
-        rejectUnlock = { pending: Promise.withResolvers() };
+        const pending = {};
+        pending.promise = new Promise((resolve) => { pending.resolve = resolve; });
+        rejectUnlock = { pending };
         if (!status) {
           // 只接管真实请求的 25 秒超时回调，在 Run 已显示后手动触发。
           await page.evaluate(() => {

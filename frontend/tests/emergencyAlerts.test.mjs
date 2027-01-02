@@ -719,7 +719,8 @@ for (const reason of ["机器当前没有报警", "机器刚刚又报了警，�
     await withMockBrowser({}, async () => {
       const oldFetch = globalThis.fetch;
       globalThis.fetch = async () => Response.json({ success: true, result: { machines: [] } });
-      const pending = Promise.withResolvers();
+      const pending = {};
+      pending.promise = new Promise((resolve, reject) => Object.assign(pending, { resolve, reject }));
       const homeData = { unlockAlarm: () => pending.promise };
       const activeJobs = [];
       const airAlerts = [];
