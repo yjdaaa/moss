@@ -641,7 +641,8 @@ try {
     const safeActions = [];
     let failSecondJobId = "";
     let pendingAir;
-    let rejectUnlock = false;
+    let rejectUnlock;
+    const unlockReceived = Promise.withResolvers();
     let textGenSeq = 0;
     let sentWfId = "";
     const { context, page, st, open } = await openApp(env, {
@@ -698,7 +699,8 @@ try {
           if (body.action === "unlock") {
             state.live = { state: "Idle", raw: "<Idle>", target_key: "network:192.0.2.10:23" };
             if (rejectUnlock) {
-              return { httpStatus: 409, body: { success: false, result: "机器当前没有报警，未发送解锁指令", detail: { error_code: "state_changed" } } };
+              unlockReceived.resolve();
+              return rejectUnlock.promise;
             }
             return { ok: true, message: "已解锁" };
           }
@@ -939,12 +941,15 @@ try {
       );
 
       // 复查返回 Idle 后红条随重读消失，拒绝原因仍应可见，不能重弹确认框。
-      rejectUnlock = true;
+      rejectUnlock = Promise.withResolvers();
       st.live = { state: "Alarm", unlock_token: "again", raw: "<Alarm>", non_idle: true, target_key: "network:192.0.2.10:23" };
       await wake(page);
       await page.getByTestId("emergency-primary-action").click();
       await unlockDlg.locator('[data-dialog-action="confirm"]').click();
+      await unlockReceived.promise;
+      await wake(page);
       await bar.waitFor({ state: "detached" });
+      rejectUnlock.resolve({ httpStatus: 409, body: { success: false, result: "机器当前没有报警，未发送解锁指令", detail: { error_code: "state_changed" } } });
       await page.getByText("机器当前没有报警，未发送解锁指令", { exact: true }).waitFor({ timeout: 3000 });
       assert.equal(await unlockDlg.count(), 0);
       assert.equal(safeActions.filter((a) => a.action === "unlock").length, unlocksBefore + 2);

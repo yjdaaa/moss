@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, getJson } from "../api/client.js";
 import { EMERGENCY_KINDS, deriveEmergencyAlerts } from "../shared/alerts/emergencyAlerts.js";
 
@@ -42,7 +42,7 @@ export function useEmergencyAlerts({
   resolveMachineNameFromRun = null,
 } = {}) {
   const orderTrackerRef = useRef(new Map());
-  const inFlightRef = useRef(false);
+  const inFlightRef = useRef(null);
   const [machines, setMachines] = useState([]);
   const [busyId, setBusyId] = useState("");
   const [errorsById, setErrorsById] = useState({});
@@ -100,9 +100,12 @@ export function useEmergencyAlerts({
     ],
   );
 
-  // 已消失条目的失败提示自动清理
-  useEffect(() => {
+  // 同机再次报警会沿用同一个 id。原条一旦移走，迟到的结果不能再写回该 id。
+  useLayoutEffect(() => {
     const activeIds = new Set(items.map((x) => x.id));
+    const pending = inFlightRef.current;
+    if (pending && !activeIds.has(pending.id)) pending.removed = true;
+    if (unlockNotice && activeIds.has(unlockNotice.id)) setUnlockNotice(null);
     setErrorsById((prev) => {
       const keys = Object.keys(prev);
       if (keys.every((k) => activeIds.has(k))) return prev;
@@ -112,12 +115,13 @@ export function useEmergencyAlerts({
       }
       return next;
     });
-  }, [items]);
+  }, [items, unlockNotice]);
 
   const handleAction = useCallback(
     async (item) => {
       if (!item || inFlightRef.current) return;
-      inFlightRef.current = true;
+      const pending = { id: item.id, removed: false };
+      inFlightRef.current = pending;
       setBusyId(item.id);
       setUnlockNotice(null);
       setErrorsById((prev) => {
@@ -131,16 +135,17 @@ export function useEmergencyAlerts({
           ? await homeData.unlockAlarm(item)
           : await homeData.confirmEmergency(item);
         if (outcome && outcome.ok === false && !outcome.cancelled && outcome.error) {
-          setErrorsById((prev) => ({ ...prev, [item.id]: outcome.error }));
-          if (outcome.stateChanged) {
+          if (!pending.removed) {
+            setErrorsById((prev) => ({ ...prev, [item.id]: outcome.error }));
+          } else if (outcome.stateChanged) {
             setUnlockNotice({ id: item.id, title: outcome.error, detail: item.machineLabel, tone: "warn" });
           }
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err || "操作失败，请重试");
-        setErrorsById((prev) => ({ ...prev, [item.id]: msg }));
+        if (!pending.removed) setErrorsById((prev) => ({ ...prev, [item.id]: msg }));
       } finally {
-        inFlightRef.current = false;
+        inFlightRef.current = null;
         setBusyId("");
       }
     },

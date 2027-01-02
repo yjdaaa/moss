@@ -698,3 +698,51 @@ for (const kind of ["halt", "alarm"]) {
     });
   });
 }
+
+for (const order of ["先撤条", "先收到拒绝", "撤条后同机再次报警"]) {
+  test(`解除报警 409 只显示一次且不留给下一次报警：${order}`, async () => {
+    await withMockBrowser({}, async () => {
+      const oldFetch = globalThis.fetch;
+      globalThis.fetch = async () => Response.json({ success: true, result: { machines: [] } });
+      const pending = Promise.withResolvers();
+      const homeData = { unlockAlarm: () => pending.promise };
+      const activeJobs = [];
+      const airAlerts = [];
+      const host = createHookHost((connectionStatus) => useEmergencyAlerts({
+        homeData, activeJobs, airAlerts,
+        connectionStatus,
+      }));
+      const render = (state) => host.render({ connected: true, liveStatus: { state, target_key: "network:192.0.2.10:23" } });
+      try {
+        render("Alarm");
+        await flushTick();
+        const item = host.current().items[0];
+        const done = host.current().onAction(item);
+        if (order !== "先收到拒绝") render("Idle");
+        if (order === "撤条后同机再次报警") render("Alarm");
+        await flushTick();
+        const error = "机器当前没有报警，未发送解锁指令";
+        pending.resolve({ ok: false, stateChanged: true, error });
+        await done;
+        await flushTick();
+        if (order === "先收到拒绝") {
+          assert.equal(host.current().errorsById[item.id], error);
+          assert.equal(host.current().unlockNotice, null);
+          render("Idle");
+          assert.equal(host.current().unlockNotice, null, "原条显示过的原因不能再播一次");
+        } else {
+          assert.equal(host.current().errorsById[item.id], undefined);
+          if (order === "先撤条") assert.equal(host.current().unlockNotice?.title, error);
+        }
+        if (order !== "撤条后同机再次报警") render("Alarm");
+        assert.equal(host.current().errorsById[item.id], undefined);
+        assert.equal(host.current().unlockNotice, null);
+        render("Idle");
+        assert.equal(host.current().unlockNotice, null, "再次撤条也不能重新显示旧提示");
+      } finally {
+        host.unmount();
+        globalThis.fetch = oldFetch;
+      }
+    });
+  });
+}

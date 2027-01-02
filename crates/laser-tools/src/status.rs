@@ -61,7 +61,16 @@ pub(super) fn check_before_dispatch(
             "homing_disabled",
         )
     } else if action == "unlock" && guarded {
-        let report = require_alarm(device.transport.as_ref(), cancel)?;
+        let report = match require_alarm(device.transport.as_ref(), cancel) {
+            Ok(report) => report,
+            Err(reason) => {
+                // 新报警是明确的固件通知，不是失步，保留已有实时状态。
+                channel.clean = matches!(reason, AlarmFailure::NewAlarm)
+                    && device.is_channel_clean_for_reuse()
+                    && !device.transport.is_peer_closed();
+                return Err(changed(reason.message()));
+            }
+        };
         // 查询期间授权或急停纪元可能变化。allowed 也负责把纪元变化写入取消位。
         let permitted = allowed();
         if cancel.is_some_and(laser_device::CancellationToken::is_cancelled)
@@ -91,63 +100,111 @@ fn changed(reason: &str) -> ToolCallResult {
     ToolCallResult::with_detail(false, format!("{reason}，未发送解锁指令"), "state_changed")
 }
 
-/// 仅用于带凭证的解锁。排空旧状态与查询共用截止时间，持续上报或顺序信道有杂音时拒绝。
+enum AlarmFailure {
+    NewAlarm,
+    Dirty,
+    Cancelled,
+    Disconnected,
+    Timeout,
+}
+
+impl AlarmFailure {
+    fn message(&self) -> &'static str {
+        match self {
+            Self::NewAlarm => "机器刚刚又报了警，请重新核对",
+            Self::Dirty => "机器返回的状态无法核实，请重新连接",
+            Self::Cancelled => "操作已取消",
+            Self::Disconnected => "与机器的连接已中断，请重新连接",
+            Self::Timeout => "机器没有及时回应，请检查连接",
+        }
+    }
+}
+
+/// 两个阶段都可跳过普通异步说明（None）。复位、错误与新报警必须先于通用方括号匹配。
+fn classify_alarm_line(line: &str) -> Result<Option<laser_device::StatusReport>, AlarmFailure> {
+    let line = line.trim();
+    if laser_device::is_reset_banner(line)
+        || line.starts_with("[MSG:ERR:")
+        || line.starts_with("[MSG:FATAL:")
+    {
+        return Err(AlarmFailure::Dirty);
+    }
+    if line.starts_with("[MSG:INFO: ALARM:")
+        || line
+            .strip_prefix("ALARM:")
+            .is_some_and(|code| !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(AlarmFailure::NewAlarm);
+    }
+    if line.is_empty() || line.starts_with('[') {
+        return Ok(None);
+    }
+    laser_device::parse_status_report(line)
+        .map(Some)
+        .ok_or(AlarmFailure::Dirty)
+}
+
+/// 仅用于带凭证的解锁。排空与查询各限制行数，共用截止时间。
 fn require_alarm(
     transport: &dyn DeviceTransport,
     cancel: Option<&laser_device::CancellationToken>,
-) -> Result<laser_device::StatusReport, ToolCallResult> {
+) -> Result<laser_device::StatusReport, AlarmFailure> {
+    const LIMIT: usize = 16;
+    const QUIET: Duration = Duration::from_millis(3);
     let deadline = Instant::now() + Duration::from_millis(800);
-    let remaining = || deadline.saturating_duration_since(Instant::now());
-    let cancelled = || {
-        cancel.is_some_and(laser_device::CancellationToken::is_cancelled)
+    let remaining = || {
+        if cancel.is_some_and(laser_device::CancellationToken::is_cancelled)
             || transport.is_estop_latched()
+        {
+            return Err(AlarmFailure::Cancelled);
+        }
+        if transport.is_peer_closed() {
+            return Err(AlarmFailure::Disconnected);
+        }
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or(AlarmFailure::Timeout)
     };
-    let disconnected = || changed("与机器的连接已中断，请重新连接");
-    let timeout = || changed("机器没有及时回应，请检查连接");
-    let dirty = || changed("机器返回的状态无法核实，请重新连接");
-    let mut drained = 0;
-    loop {
-        if cancelled() {
-            return Err(changed("操作已取消"));
-        }
-        if drained >= 16 || remaining().is_zero() {
-            return Err(dirty());
-        }
-        match transport.read_line_timeout(remaining().min(Duration::from_millis(3))) {
-            Ok(Some(line)) if laser_device::parse_status_report(&line).is_some() => drained += 1,
-            Ok(Some(_)) => return Err(dirty()),
-            Ok(None) => return Err(disconnected()),
-            Err(_) if transport.is_peer_closed() => return Err(disconnected()),
+
+    for n in 1..=LIMIT {
+        let timeout = remaining()?.min(QUIET);
+        let start = Instant::now();
+        let result = transport.read_line_timeout(timeout);
+        let waited = start.elapsed();
+        match result {
+            Ok(Some(line)) => {
+                classify_alarm_line(&line)?;
+            }
+            Ok(None) => return Err(AlarmFailure::Disconnected),
             Err(_) => break,
         }
+        // Windows 串口可能等到下一次主动上报才返回。该行仍须分类，但无需再等一次。
+        if waited > QUIET {
+            break;
+        }
+        if n == LIMIT {
+            return Err(AlarmFailure::Dirty);
+        }
     }
-    if cancelled() {
-        return Err(changed("操作已取消"));
-    }
-    if remaining().is_zero() {
-        return Err(timeout());
-    }
+
+    remaining()?;
     transport
         .write_realtime(RealtimeCommand::StatusQuery)
-        .map_err(|_| disconnected())?;
-    while !remaining().is_zero() {
-        if cancelled() {
-            return Err(changed("操作已取消"));
-        }
-        match transport.read_line_timeout(remaining()) {
+        .map_err(|_| AlarmFailure::Disconnected)?;
+    let mut skipped = 0;
+    while skipped < LIMIT {
+        match transport.read_line_timeout(remaining()?) {
             Ok(Some(line)) => {
-                if remaining().is_zero() {
-                    return Err(timeout());
+                remaining()?;
+                if let Some(report) = classify_alarm_line(&line)? {
+                    return Ok(report);
                 }
-                if transport.is_peer_closed() {
-                    return Err(disconnected());
-                }
-                return laser_device::parse_status_report(&line).ok_or_else(dirty);
+                skipped += 1;
             }
-            Ok(None) => return Err(disconnected()),
-            Err(_) if transport.is_peer_closed() => return Err(disconnected()),
+            Ok(None) => return Err(AlarmFailure::Disconnected),
             Err(_) => std::thread::yield_now(),
         }
     }
-    Err(timeout())
+    Err(AlarmFailure::Dirty)
 }

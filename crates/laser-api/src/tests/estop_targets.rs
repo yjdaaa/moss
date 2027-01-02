@@ -1854,3 +1854,5 @@ fn confirm_permission_revoked_during_query() {
     assert_eq!(machine.wire.realtime(), b"?");
     assert_eq!(machine.unlocks(), 0);
 }
+
+mod unlock_lines;
