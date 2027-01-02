@@ -734,6 +734,9 @@ impl RuntimeDb {
                 "INSERT INTO schema_version(version,applied_at) VALUES(30,unixepoch());",
             )?;
         }
+        if current.unwrap_or(0) < 33 {
+            super::stops::migrate(&tx)?;
+        }
         tx.commit()?;
         Ok(())
     }

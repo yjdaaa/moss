@@ -5,32 +5,61 @@ use std::collections::BTreeMap;
 
 struct Scope<'a> {
     id: &'a str,
+    key: Option<&'a String>,
     job: Option<&'a UncertainJob>,
     manual_air: bool,
     air: Vec<(&'a String, &'a ManualAirOffAlert)>,
 }
 
 impl<'a> Scope<'a> {
-    fn new(
-        id: &'a str,
-        job: Option<&'a UncertainJob>,
+    fn list(
+        jobs: &'a std::collections::HashMap<String, std::sync::Arc<UncertainJob>>,
         alerts: &'a BTreeMap<String, ManualAirOffAlert>,
-    ) -> Self {
-        let air = alerts
-            .iter()
-            .filter(|(target, alert)| {
-                alert.job_id == id
-                    || job.is_some_and(|j| laser_device::targets_match_canonical(&j.target, target))
-            })
-            .collect();
-        Self {
-            id,
-            job,
-            manual_air: job.is_some_and(UncertainJob::manual_air_off_required),
-            air,
+    ) -> Vec<Self> {
+        let mut scopes = Vec::new();
+        for (key, job) in jobs {
+            let air = alerts
+                .iter()
+                .filter(|(_, a)| laser_device::targets_match_canonical(&job.target, &a.target))
+                .collect();
+            scopes.push(Self {
+                key: Some(key),
+                id: &job.workflow_id,
+                job: Some(job),
+                manual_air: job.manual_air_off_required(),
+                air,
+            });
         }
+        for (key, a) in alerts {
+            if !scopes.iter().any(|s| s.pairs(a)) {
+                scopes.push(Self {
+                    key: None,
+                    id: &a.job_id,
+                    job: None,
+                    manual_air: false,
+                    air: vec![(key, a)],
+                });
+            }
+        }
+        scopes
     }
-
+    fn pairs(&self, a: &ManualAirOffAlert) -> bool {
+        self.id == a.job_id
+            && self.air.iter().any(|(_, item)| std::ptr::eq(*item, a))
+            && self.job.is_none_or(|j| match (&j.run, &a.run) {
+                (Some(x), Some(y)) => std::sync::Arc::ptr_eq(x, y),
+                _ => true,
+            })
+    }
+    fn recovered(&self) -> bool {
+        self.job
+            .and_then(|j| j.run.as_ref()?.recovered_at())
+            .is_some()
+            || self
+                .air
+                .iter()
+                .any(|(_, a)| a.run.as_ref().and_then(|r| r.recovered_at()).is_some())
+    }
     fn clears_air(&self) -> bool {
         self.manual_air || !self.air.is_empty()
     }
@@ -90,13 +119,21 @@ impl ApiService {
             return http_json(500, failure("手动关气泵提醒表不可用", None));
         };
         let mut targets = std::collections::BTreeMap::<String, serde_json::Value>::new();
-        for (id, job) in uncertain.iter() {
-            let scope = Scope::new(id, Some(job), &air_alerts);
+        let scopes = Scope::list(&uncertain, &air_alerts);
+        for scope in &scopes {
+            let (Some(job), Some(key)) = (scope.job, scope.key) else {
+                continue;
+            };
+            let id = scope.id;
             let mut entry = serde_json::json!({"job_id": id, "target": job.target, "state": "unknown",
                 "confirm_token": scope.token(&self.launch_generation, &lock_estop_epochs(&self.target_estop_epochs)),
                 "clears_stop":true,"clears_air":scope.clears_air(),
             });
             if let Some(map) = entry.as_object_mut() {
+                if let Some(at) = job.run.as_ref().and_then(|r| r.recovered_at()) {
+                    map.insert("recovered".into(), true.into());
+                    map.insert("started_at".into(), at.into());
+                }
                 if job.uses_air_assist {
                     map.insert("air_assist_used".into(), serde_json::json!(true));
                 }
@@ -111,22 +148,28 @@ impl ApiService {
                     );
                 }
             }
-            targets.insert(id.clone(), entry);
+            targets.insert(format!("pending:{key}"), entry);
         }
         let manual_air_off_alerts: Vec<serde_json::Value> = air_alerts
             .values()
             .map(|alert| {
-                let scope=Scope::new(&alert.job_id,uncertain.get(&alert.job_id).map(AsRef::as_ref),&air_alerts);
-                serde_json::json!({
+                let scope=scopes.iter().find(|s|s.pairs(alert)).expect("气泵确认范围");
+                let mut value=serde_json::json!({
                     "job_id": alert.job_id,
                     "target": alert.target,
                     "manual_air_off_hint": alert.hint,
                     "created_at": alert.created_at,
                     "confirm_token":scope.token(&self.launch_generation,&lock_estop_epochs(&self.target_estop_epochs)),
                     "clears_stop":scope.job.is_some(), "clears_air":true,
-                })
+                });
+                if let Some(at)=alert.run.as_ref().and_then(|r|r.recovered_at()){
+                    value["recovered"]=true.into();
+                    value["started_at"]=at.into();
+                }
+                value
             })
             .collect();
+        drop(scopes);
         drop(air_alerts);
         drop(uncertain);
         for (id, job) in running.iter() {
@@ -186,6 +229,7 @@ impl ApiService {
             );
         };
         // 顺序与列表一致。先比对再按同一份清单移除，锁外释放设备句柄。
+        let mut changed = Vec::new();
         let (dropped_job, air_off_acknowledged) = {
             let Ok(mut uncertain) = self.uncertain_jobs.lock() else {
                 return http_json(500, failure("待确认停止任务表不可用", None));
@@ -193,13 +237,26 @@ impl ApiService {
             let Ok(mut air) = self.manual_air_off_alerts.lock() else {
                 return http_json(500, failure("手动关气泵提醒表不可用", None));
             };
-            let scope = Scope::new(id, uncertain.get(id).map(AsRef::as_ref), &air);
             let expected = object.get("confirm_token");
-            let epochs = expected.map(|_| lock_estop_epochs(&self.target_estop_epochs));
-            if let (Some(token), Some(epochs)) = (expected, epochs.as_ref())
-                && (scope.job.is_none() && scope.air.is_empty()
-                    || *token != scope.token(&self.launch_generation, epochs))
-            {
+            let epochs = lock_estop_epochs(&self.target_estop_epochs);
+            let mut candidates = Scope::list(&uncertain, &air)
+                .into_iter()
+                .filter(|s| s.id == id);
+            let selected = if let Some(token) = expected {
+                candidates.find(|s| *token == s.token(&self.launch_generation, &epochs))
+            } else {
+                let first = candidates.next();
+                if first.is_none() {
+                    return http_json(
+                        200,
+                        success(
+                            serde_json::json!({"acknowledged":false,"air_off_acknowledged":false}),
+                        ),
+                    );
+                }
+                first.filter(|s| !s.recovered() && candidates.next().is_none())
+            };
+            let Some(scope) = selected else {
                 return http_json(
                     409,
                     failure(
@@ -207,13 +264,29 @@ impl ApiService {
                         Some(serde_json::json!({"error_code":"state_changed"})),
                     ),
                 );
-            }
+            };
+            let key = scope.key.cloned();
             let keys: Vec<_> = scope.air.into_iter().map(|(k, _)| k.clone()).collect();
-            for key in &keys {
-                air.remove(key);
+            drop(candidates);
+            for k in &keys {
+                if let Some(run) = air.remove(k).and_then(|a| a.run) {
+                    run.clear_air();
+                    changed.push(run);
+                }
             }
-            (uncertain.remove(id), !keys.is_empty())
+            let removed = key.and_then(|k| uncertain.remove(&k));
+            if let Some(run) = removed.as_ref().and_then(|j| j.run.clone()) {
+                run.clear_stop();
+                changed.push(run);
+            }
+            for run in &changed {
+                run.close_if_clear();
+            }
+            (removed, !keys.is_empty())
         };
+        for run in changed {
+            run.sync();
+        }
         if let Some(job) = &dropped_job {
             self.bench_runs.acknowledged(job);
         }

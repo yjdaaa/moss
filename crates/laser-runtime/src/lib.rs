@@ -72,9 +72,10 @@ mod tests {
                 .query_row("SELECT COUNT(*) FROM schema_version", [], |row| row
                     .get::<_, i64>(0))
                 .unwrap(),
-            // v4（2026-10-06，技术书 §7）新增 approvals 表后为 4 行
-            SCHEMA_VERSION
+            // 1..=30 各一行，再加 v33。31 与 32 留给并行迁移，不占行。
+            SCHEMA_VERSION - 2
         );
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
     }
 
     #[test]

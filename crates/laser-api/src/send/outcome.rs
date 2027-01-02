@@ -229,6 +229,9 @@ pub(super) fn finish_active_send_job(
     fallback_estop_failed: bool,
 ) {
     if status == "completed" {
+        if let Some(run) = &params.run {
+            run.complete();
+        }
         let recyclable = params.recyclable_raw_transport.take();
         if let Ok(mut jobs) = params.active_jobs.lock() {
             jobs.remove(&params.workflow_id);
@@ -253,52 +256,19 @@ pub(super) fn finish_active_send_job(
         // 底层连接先于任务句柄放开：急停等任务句柄放开后就会重开串口
         drop(params.recyclable_raw_transport.take());
         // cancelled/failed 都不能证明激光已物理停止；在同锁对内原子完成 active -> uncertain 迁移。
-        let uncertain_entry = UncertainJob::from_active_with_outcome(
+        let uncertain_entry = UncertainJob::for_run(
             &params.job,
             Some(params.spec),
             result_unknown,
             fallback_estop_failed,
+            params.run,
         );
-        let manual_air_off = uncertain_entry.manual_air_off_required();
-        let replaced_uncertain = {
-            let mut jobs = params
-                .active_jobs
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let mut uncertain = params
-                .uncertain_jobs
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            jobs.remove(&params.workflow_id);
-            let mut old_entries = Vec::new();
-            uncertain.retain(|_, old| {
-                if laser_device::targets_match_canonical(&old.target, &uncertain_entry.target) {
-                    old_entries.push(old.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            uncertain.insert(params.workflow_id.clone(), uncertain_entry);
-            old_entries
-        };
-        if manual_air_off {
-            let mut air_alerts = params
-                .manual_air_off_alerts
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            air_alerts.insert(
-                params.target.clone(),
-                crate::jobs::ManualAirOffAlert {
-                    generation: Default::default(),
-                    job_id: params.workflow_id.clone(),
-                    target: params.target.clone(),
-                    hint: crate::jobs::MANUAL_AIR_OFF_HINT.into(),
-                    created_at: unix_seconds(),
-                },
-            );
-        }
-        drop(replaced_uncertain);
+        handoff(
+            &params.active_jobs,
+            &params.uncertain_jobs,
+            &params.manual_air_off_alerts,
+            uncertain_entry,
+        );
         drop(params.job);
     }
 }

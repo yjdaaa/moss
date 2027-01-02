@@ -45,8 +45,9 @@ impl Default for AlertGeneration {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ManualAirOffAlert {
+    pub(crate) run: Run,
     pub(crate) generation: AlertGeneration,
     pub job_id: String,
     pub target: String,
@@ -54,7 +55,7 @@ pub struct ManualAirOffAlert {
     pub created_at: u64,
 }
 
-/// 跨后续走边框 / 非气泵任务保留的“请手动关闭气泵”提醒（按 `target` 键控，直到操作者显式确认清除）。
+/// 跨后续走边框 / 非气泵任务保留的“请手动关闭气泵”提醒（按执行编号键控，直到操作者显式确认清除）。
 pub type ManualAirOffAlerts =
     std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, ManualAirOffAlert>>>;
 

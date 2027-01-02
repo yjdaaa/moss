@@ -1,6 +1,7 @@
 //! 不指明机器的急停停哪几台，以及怎样向一台设备写出 `0x18`（2026-12-26 用户拍板，技术书 r146 / r147）。
 
 use super::*;
+mod by_job;
 
 /// 等各台回音的总时限：够一次建连（3 秒）加写出和等复位横幅；到点仍没回音的如实报告，不拖住其他台的结果。
 const ESTOP_REPLY_BUDGET: std::time::Duration = std::time::Duration::from_secs(4);
@@ -266,47 +267,7 @@ impl ApiService {
             }
         }
 
-        let io = self.estop_io();
-        let give_up = laser_device::CancellationToken::default();
-        let budget = if dialing {
-            ESTOP_DIAL_WINDOW + ESTOP_REPLY_BUDGET
-        } else {
-            ESTOP_REPLY_BUDGET
-        };
-        let deadline = std::time::Instant::now() + budget;
-        let targets: Vec<String> = machines.iter().map(|m| m.target.clone()).collect();
-        // `machines` 整个交出去：这里再留一份，在刻任务的旧串口句柄就一直放不开
-        let works = machines
-            .into_iter()
-            .map(|machine| {
-                let (io, args, give_up) = (io.clone(), args.clone(), give_up.clone());
-                move || io.stop_machine(&args, machine, dialing, &give_up)
-            })
-            .collect();
-        let results = run_on_each(works, deadline, |work| {
-            std::thread::Builder::new()
-                .name("moss-estop".into())
-                .spawn(work)
-                .map(drop)
-        });
-        // 按启动地址去连只限这一次请求：到点还没连上的，之后连上也不再写
-        if dialing {
-            give_up.cancel();
-        }
-        EstopReply::from_machines(
-            targets
-                .into_iter()
-                .zip(results)
-                .map(|(target, result)| {
-                    let result = result.unwrap_or_else(|| {
-                        laser_contracts::ToolCallResult::err(
-                            "设备没有回音，不能确认急停 0x18 已写出，请立刻按实体急停",
-                        )
-                    });
-                    (target, result)
-                })
-                .collect(),
-        )
+        self.stop_machines(args, machines, dialing)
     }
 
     pub(crate) fn estop_io(&self) -> EstopIo {

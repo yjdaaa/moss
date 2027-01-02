@@ -4195,6 +4195,7 @@ fn r81_connection_check_preserves_connected_on_active_busy_uncertain_and_clears_
     }
     // 5. Uncertain（待确认停机任务）检查同一目标：保持 true 不清零
     let uncertain_job = std::sync::Arc::new(crate::jobs::UncertainJob {
+        run: None,
         generation: Default::default(),
         workflow_id: "wf-uncertain-1".into(),
         mode: "network",
@@ -5064,6 +5065,7 @@ fn connection_disconnect_presence_and_single_channel_probe_guards() {
     service.uncertain_jobs.lock().unwrap().insert(
         "wf-busy".into(),
         Arc::new(crate::jobs::UncertainJob {
+            run: None,
             generation: Default::default(),
             workflow_id: "wf-busy".into(),
             mode: "network",
@@ -5089,7 +5091,6 @@ fn connection_disconnect_presence_and_single_channel_probe_guards() {
     assert_eq!(st_busy_disc, 409, "{busy_disc}");
     assert_eq!(busy_disc["detail"]["error_code"], "device_busy");
     assert!(service.is_laser_connected(), "忙碌拒绝断开后仍须保持已连接");
-
     let (_, pres_busy) = service.dispatch_json(
         "POST",
         "/api/connection/presence",
@@ -5845,7 +5846,6 @@ fn presence_retry_unknown_busy_lost_and_unbound_launch_busy_semantics() {
         port: live_port,
     };
     service.set_laser_connected_spec(&net_spec);
-
     // A2：单次失败（fail_budget=1）后重试一次通过，保持 connected=true
     fail_budget.store(1, std::sync::atomic::Ordering::Release);
     let pres_single_blip =
@@ -5863,6 +5863,7 @@ fn presence_retry_unknown_busy_lost_and_unbound_launch_busy_semantics() {
     // A3：重新置为已连接，待确认任务 connection_lost=false 时返回 connected=null；connection_lost=true 时直接落为掉线
     service.set_laser_connected_spec(&net_spec);
     let uncertain_job = Arc::new(crate::jobs::UncertainJob {
+        run: None,
         generation: Default::default(),
         workflow_id: "wf-uncertain-a3".into(),
         mode: "network",
@@ -7779,7 +7780,6 @@ fn active_laser_serial_port_covers_deferred_handshake_inflight_jobs_and_explicit
         "存在在途串口作业时必须保护该串口"
     );
     service.active_jobs.lock().unwrap().clear();
-
     let uncertain_spec = laser_device::ConnectionSpec::Serial {
         port: "/dev/cu.usbserial-UNCERTAIN".into(),
         baud_rate: 115200,

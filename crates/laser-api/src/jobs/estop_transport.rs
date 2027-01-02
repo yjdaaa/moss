@@ -241,7 +241,11 @@ impl ApiService {
             bump_untargeted_estop_epoch(&self.target_estop_epochs);
             (
                 jobs_guard.values().cloned().collect::<Vec<_>>(),
-                uncertain_guard.values().cloned().collect::<Vec<_>>(),
+                uncertain_guard
+                    .values()
+                    .filter(|j| j.run.as_ref().and_then(|r| r.recovered_at()).is_none())
+                    .cloned()
+                    .collect::<Vec<_>>(),
             )
         };
         // 两轮停机：

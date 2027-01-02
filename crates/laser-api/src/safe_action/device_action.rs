@@ -92,6 +92,8 @@ impl ApiService {
         );
         let dispatched = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut cleanup = SafeActionJobCleanup {
+            db: self.runtime_db.clone(),
+            alerts: self.manual_air_off_alerts.clone(),
             active_jobs: self.active_jobs.clone(),
             uncertain_jobs: self.uncertain_jobs.clone(),
             registered: registered_job,
@@ -492,6 +494,8 @@ impl ApiService {
 }
 
 struct SafeActionJobCleanup {
+    db: Option<std::sync::Arc<std::sync::Mutex<laser_runtime::RuntimeDb>>>,
+    alerts: ManualAirOffAlerts,
     active_jobs: ActiveJobs,
     uncertain_jobs: UncertainJobs,
     registered: ActionSlot<RegisteredJob>,
@@ -534,20 +538,9 @@ impl Drop for SafeActionJobCleanup {
             {
                 // 底层连接先于任务句柄放开：急停等任务句柄放开后就会重开串口
                 drop(recyclable);
-                let uncertain_entry = UncertainJob::from_active(&job, Some(spec));
-                let mut jobs = self
-                    .active_jobs
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let mut uncertain = self
-                    .uncertain_jobs
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                jobs.remove(&job.workflow_id);
-                uncertain.retain(|_, old| {
-                    !laser_device::targets_match_canonical(&old.target, &uncertain_entry.target)
-                });
-                uncertain.insert(job.workflow_id.clone(), uncertain_entry);
+                let run = new_run(self.db.as_ref(), &job, &spec, false);
+                let entry = UncertainJob::for_run(&job, Some(spec), false, false, run);
+                handoff(&self.active_jobs, &self.uncertain_jobs, &self.alerts, entry);
                 return;
             }
             let mut jobs = self

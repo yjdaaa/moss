@@ -41,52 +41,6 @@ struct SendLaunchPlan {
     start_from_line: usize,
 }
 
-struct SendPreflightGuard {
-    active_jobs: ActiveJobs,
-    uncertain_jobs: UncertainJobs,
-    job: std::sync::Arc<ActiveJob>,
-    spec: laser_device::ConnectionSpec,
-    armed: bool,
-}
-
-impl Drop for SendPreflightGuard {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        if self.job.cancel.is_cancelled() {
-            if let Ok(laser_device::PostResetBannerOutcome::Eof) =
-                crate::jobs::send_emergency_stop_and_await_reset(self.job.transport.as_ref())
-            {
-                self.job
-                    .progress
-                    .connection_lost
-                    .store(true, std::sync::atomic::Ordering::Release);
-            }
-            let uncertain_entry = UncertainJob::from_active(&self.job, Some(self.spec.clone()));
-            let mut jobs = self
-                .active_jobs
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let mut uncertain = self
-                .uncertain_jobs
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            jobs.remove(&self.job.workflow_id);
-            uncertain.retain(|_, old| {
-                !laser_device::targets_match_canonical(&old.target, &uncertain_entry.target)
-            });
-            uncertain.insert(self.job.workflow_id.clone(), uncertain_entry);
-        } else {
-            let mut jobs = self
-                .active_jobs
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            jobs.remove(&self.job.workflow_id);
-        }
-    }
-}
-
 /// 出光前已存好的“开始刻”记录：`before` 供线程没启动时还原，`payload` 即返回给调用方的记录。
 pub(crate) struct SavedSendingRecord {
     before: laser_runtime::StoredRecord,
@@ -104,6 +58,7 @@ struct SendPreflightOutcome {
 }
 
 struct SendWorkerParams {
+    run: Run,
     kind: laser_runtime::RecordKind,
     workflow_id: String,
     launch_id: Option<String>,
@@ -186,6 +141,7 @@ mod tests {
             spec: None,
         });
         SendWorkerParams {
+            run: None,
             kind: laser_runtime::RecordKind::Workflow,
             workflow_id: "wf-dry-cal".into(),
             launch_id: None,

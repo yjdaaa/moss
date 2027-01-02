@@ -8,6 +8,7 @@ import { createHookHost, flushTick, withMockBrowser } from "./_hookHost.mjs";
 const {
   deriveEmergencyAlerts,
   emergencyAnnouncementKey,
+  recoveredStopNote,
   formatEmergencyMachineLabel,
   resolveEmergencyConfirmSpec,
   sanitizeAirOffHint,
@@ -99,6 +100,26 @@ test("清单 #6/#15：不可确认态与报警禁用条件准确透出，无假�
   assert.match(html, /还有 2 条/);
   assert.doesNotMatch(html, /aria-label="关闭"/, "红条绝不提供跳过关闭叉号");
   assert.doesNotMatch(html, /已确认停稳<\/span><\/button>/, "不可确认时不渲染假按钮");
+});
+
+test("同一编号的两台机器各自保留，恢复记录在原说明后写上次关闭前未确认", () => {
+  const started = new Date(2027, 0, 2, 8, 5, 0);
+  const startedAt = Math.floor(started.getTime() / 1000);
+  const items = deriveEmergencyAlerts({
+    activeJobs: [
+      { jobId: "same", stateUnknown: true, target: "192.0.2.1:23", confirmToken: "tok-a", recovered: true, startedAt, canAcknowledgeStop: true },
+      { jobId: "same", stateUnknown: true, target: "192.0.2.2:23", confirmToken: "tok-b", canAcknowledgeStop: true },
+    ],
+    airAlerts: [
+      { jobId: "same", target: "192.0.2.1:23", confirmToken: "tok-a", hint: "请手动关闭气泵", canAcknowledge: true },
+      { jobId: "same", target: "192.0.2.2:23", confirmToken: "tok-b", hint: "请手动关闭气泵", canAcknowledge: true },
+    ],
+  });
+  assert.deepEqual(items.map((item) => item.id), ["halt:tok-a", "halt:tok-b"]);
+  assert.match(items[0].detail, /上次关闭前未确认，开始于 2027-01-02 08:05。/);
+  assert.equal(recoveredStopNote(0), "上次关闭前未确认。");
+  const html = renderToStaticMarkup(React.createElement(EmergencyAlertBar, { items: [items[0]] }));
+  assert.match(html, /上次关闭前未确认，开始于 2027-01-02 08:05。/);
 });
 
 test("同 jobId 停机未确认 + 气泵未关合为一条（第 1 档），确认框带目标机器清单且默认焦点在取消", () => {

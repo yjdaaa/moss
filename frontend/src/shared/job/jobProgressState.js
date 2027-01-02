@@ -156,7 +156,8 @@ export function manualAirOffAlertsView(payload) {
     const hint = typeof raw.manual_air_off_hint === "string" && raw.manual_air_off_hint.trim()
       ? raw.manual_air_off_hint.trim()
       : DEFAULT_MANUAL_AIR_OFF_HINT;
-    const dedupKey = target ? `target:${target}` : `job:${jobId}`;
+    const token = typeof raw.confirm_token === "string" ? raw.confirm_token : "";
+    const dedupKey = token ? `token:${token}` : target ? `target:${target}` : `job:${jobId}`;
     byKey.set(dedupKey, {
       jobId,
       target,
@@ -209,12 +210,18 @@ export function framingControlNote(action, res) {
 }
 
 function confirmationFields(raw) {
-  if (typeof raw.confirm_token !== "string" || !raw.confirm_token) return {};
-  return {
-    confirmToken: raw.confirm_token,
-    clearsStop: raw.clears_stop === true,
-    clearsAir: raw.clears_air === true,
-  };
+  const fields = {};
+  if (typeof raw?.confirm_token === "string" && raw.confirm_token) {
+    fields.confirmToken = raw.confirm_token;
+    fields.clearsStop = raw.clears_stop === true;
+    fields.clearsAir = raw.clears_air === true;
+  }
+  if (raw?.recovered === true) {
+    fields.recovered = true;
+    const started = Number(raw.started_at);
+    if (Number.isFinite(started) && started > 0) fields.startedAt = started;
+  }
+  return fields;
 }
 
 /** 未知态人工现场核对停稳后移除卡片：走 `/api/jobs/acknowledge-stop`，必须显式 confirmed。 */

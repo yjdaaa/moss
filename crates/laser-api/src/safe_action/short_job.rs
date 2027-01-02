@@ -8,51 +8,6 @@ pub(super) fn failed<T>(status: u16, message: String, code: &str) -> Result<T, V
     ))
 }
 
-struct ActivePreflightCleanup {
-    active_jobs: ActiveJobs,
-    uncertain_jobs: UncertainJobs,
-    job: std::sync::Arc<ActiveJob>,
-    spec: laser_device::ConnectionSpec,
-    armed: bool,
-}
-impl Drop for ActivePreflightCleanup {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        if self.job.cancel.is_cancelled() {
-            if let Ok(laser_device::PostResetBannerOutcome::Eof) =
-                crate::jobs::send_emergency_stop_and_await_reset(self.job.transport.as_ref())
-            {
-                self.job
-                    .progress
-                    .connection_lost
-                    .store(true, Ordering::Release);
-            }
-            let uncertain_entry = UncertainJob::from_active(&self.job, Some(self.spec.clone()));
-            let mut jobs = self
-                .active_jobs
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let mut uncertain = self
-                .uncertain_jobs
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            jobs.remove(&self.job.workflow_id);
-            uncertain.retain(|_, old| {
-                !laser_device::targets_match_canonical(&old.target, &uncertain_entry.target)
-            });
-            uncertain.insert(self.job.workflow_id.clone(), uncertain_entry);
-        } else {
-            let mut jobs = self
-                .active_jobs
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            jobs.remove(&self.job.workflow_id);
-        }
-    }
-}
-
 impl ApiService {
     pub(crate) fn check_short_job_forbids_air_assist(
         lines: &[String],
@@ -192,13 +147,10 @@ impl ApiService {
                 crate::workflow::DRY_RUN_REQUIRED_BLOCKED_CODE,
             );
         }
-        let mut preflight_cleanup = ActivePreflightCleanup {
-            active_jobs: self.active_jobs.clone(),
-            uncertain_jobs: self.uncertain_jobs.clone(),
-            job: job.clone(),
-            spec: spec.clone(),
-            armed: true,
-        };
+        let mut preflight_cleanup = StopGuard::register(self, &job, &spec);
+        preflight_cleanup
+            .begin(self, &lines)
+            .map_err(|(status, body)| http_json(status, body))?;
         let (device, device_scale) = self.preflight_short_job(
             job_spec,
             &spec,
@@ -212,6 +164,7 @@ impl ApiService {
         let cleared_uncertain =
             self.publish_short_job_start(short_job_watch, &target, &job_id, &progress, label)?;
         preflight_cleanup.armed = false;
+        clear_idle(&cleared_uncertain);
         drop(cleared_uncertain);
         if mark_connected {
             self.remember_short_job_connection(&spec, &device);
@@ -244,6 +197,9 @@ impl ApiService {
             Ok(_) if !cancel.is_cancelled() => {
                 if let Ok(mut jobs) = self.active_jobs.lock() {
                     jobs.remove(&job_id);
+                }
+                if let Some(run) = &preflight_cleanup.run {
+                    run.complete();
                 }
                 drop(job);
                 drop(transport);
@@ -280,33 +236,19 @@ impl ApiService {
                 } else {
                     Ok(())
                 };
-                let uncertain_entry = UncertainJob::from_active(&job, Some(spec));
-                let replaced_uncertain = {
-                    let mut jobs = self
-                        .active_jobs
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let mut uncertain = self
-                        .uncertain_jobs
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    jobs.remove(&job_id);
-                    let mut old_entries = Vec::new();
-                    uncertain.retain(|_, old| {
-                        if laser_device::targets_match_canonical(
-                            &old.target,
-                            &uncertain_entry.target,
-                        ) {
-                            old_entries.push(old.clone());
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                    uncertain.insert(job_id.clone(), uncertain_entry);
-                    old_entries
-                };
-                drop(replaced_uncertain);
+                let entry = UncertainJob::for_run(
+                    &job,
+                    Some(spec),
+                    false,
+                    false,
+                    preflight_cleanup.run.clone(),
+                );
+                handoff(
+                    &self.active_jobs,
+                    &self.uncertain_jobs,
+                    &self.manual_air_off_alerts,
+                    entry,
+                );
                 drop(job);
                 drop(transport);
                 match result {

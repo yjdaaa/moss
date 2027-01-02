@@ -73,6 +73,7 @@ impl DeadLinks {
 /// 已退出活动发送但尚未确认物理停稳的任务记录：允许为重连/探测先行释放底层串口句柄，
 /// 同时持续保留 `job_id`、`target` 与 `spec`，直到新作业通过 Idle 预检启动或操作者显式确认停稳。
 pub struct UncertainJob {
+    pub(crate) run: Run,
     pub(crate) generation: AlertGeneration,
     pub workflow_id: String,
     pub mode: &'static str,
@@ -192,6 +193,15 @@ impl UncertainJob {
         result_unknown: bool,
         fallback_estop_failed: bool,
     ) -> std::sync::Arc<Self> {
+        Self::for_run(job, spec, result_unknown, fallback_estop_failed, None)
+    }
+    pub(crate) fn for_run(
+        job: &ActiveJob,
+        spec: Option<laser_device::ConnectionSpec>,
+        result_unknown: bool,
+        fallback_estop_failed: bool,
+        run: Run,
+    ) -> std::sync::Arc<Self> {
         use std::sync::atomic::Ordering;
         let connection_lost = job.progress.connection_lost.load(Ordering::Acquire);
         let discarded = DeadLinks::default();
@@ -199,6 +209,7 @@ impl UncertainJob {
             discarded.add(TransportRef::capture(&job.transport));
         }
         std::sync::Arc::new(Self {
+            run,
             generation: Default::default(),
             workflow_id: job.workflow_id.clone(),
             mode: job.mode,
@@ -242,24 +253,10 @@ impl UncertainJob {
                 .store(true, std::sync::atomic::Ordering::Release);
             if self.manual_air_off_required()
                 && let Some(alerts) = manual_air_off_alerts
+                && self.add_air(&mut alerts.lock().unwrap_or_else(|p| p.into_inner()))
+                && let Some(run) = &self.run
             {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                let mut guard = alerts
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                guard.insert(
-                    self.target.clone(),
-                    ManualAirOffAlert {
-                        generation: Default::default(),
-                        job_id: self.workflow_id.clone(),
-                        target: self.target.clone(),
-                        hint: MANUAL_AIR_OFF_HINT.into(),
-                        created_at: now,
-                    },
-                );
+                run.defer_sync();
             }
         }
     }

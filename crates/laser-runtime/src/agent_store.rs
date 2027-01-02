@@ -280,7 +280,7 @@ mod tests {
         }
         let upgraded = RuntimeDb::open(&path).unwrap();
         upgraded.migrate().unwrap();
-        assert_eq!(upgraded.schema_version().unwrap(), 30);
+        assert_eq!(upgraded.schema_version().unwrap(), crate::SCHEMA_VERSION);
         let old = upgraded.find_agent_run("run-old").unwrap().unwrap();
         assert_eq!(old.permission_mode, AgentPermissionMode::Ask);
         upgraded

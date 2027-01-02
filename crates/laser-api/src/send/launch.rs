@@ -215,7 +215,7 @@ impl ApiService {
             .open_and_register_send_job(
                 workflow_id,
                 &plan,
-                initial_verified.lines.len(),
+                &initial_verified.lines,
                 &cancel,
                 estop_epoch,
             )?;
@@ -334,6 +334,7 @@ impl ApiService {
             );
         }
         let worker_params = SendWorkerParams {
+            run: preflight_guard.run.clone(),
             kind,
             workflow_id: workflow_id.to_owned(),
             launch_id: launch_id.map(str::to_owned),
@@ -422,6 +423,9 @@ impl ApiService {
                 .spawn(move || run_send_worker(device, worker_params))
         };
         if let Err(e) = spawn_worker() {
+            if let Some(run) = &preflight_guard.run {
+                run.complete();
+            }
             if let Ok(mut jobs) = self.active_jobs.lock() {
                 jobs.remove(workflow_id);
             }

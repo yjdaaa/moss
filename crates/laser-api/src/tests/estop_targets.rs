@@ -1299,6 +1299,7 @@ fn air(s: &ApiService, id: &str, target: &str) {
     s.manual_air_off_alerts.lock().unwrap().insert(
         target.into(),
         crate::jobs::ManualAirOffAlert {
+            run: None,
             generation: Default::default(),
             job_id: id.into(),
             target: target.into(),
@@ -1856,3 +1857,15 @@ fn confirm_permission_revoked_during_query() {
 }
 
 mod unlock_lines;
+
+#[test]
+fn same_id_ack_keeps_other_machine_air() {
+    let (s, _) = shop();
+    pending(&s);
+    air(&s, "a", A);
+    air(&s, "a", B);
+    assert_eq!(ack(&s, "a", &alerts(&s)["jobs"][0]["confirm_token"]), 200);
+    assert_eq!(alerts(&s)["manual_air_off_alerts"][0]["target"], B);
+}
+
+mod restart;

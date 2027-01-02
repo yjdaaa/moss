@@ -1361,6 +1361,7 @@ impl ApiService {
             .ok()
             .and_then(|guard| guard.open_readonly().ok().flatten())
             .map(|ro| std::sync::Arc::new(std::sync::Mutex::new(ro)));
+        self.restore_stops(&runtime_db);
         self.runtime_db = Some(runtime_db.clone());
         self.read_db = read_db.clone();
         if self.approvals.is_none() {
@@ -1369,11 +1370,10 @@ impl ApiService {
             ));
         }
         self.bind_approval_wake_hook();
-        let split_store =
-            std::sync::Arc::new(laser_runtime::SplitSqliteStore::new(runtime_db, read_db));
-        self.with_store(split_store)
+        self.with_store(std::sync::Arc::new(laser_runtime::SplitSqliteStore::new(
+            runtime_db, read_db,
+        )))
     }
-
     pub fn with_generated_root(mut self, generated_root: std::path::PathBuf) -> Self {
         self.generated_root = Some(generated_root);
         self

@@ -248,6 +248,13 @@ impl ApiService {
                 "state_changed",
             );
         }
+        if action == "emergency_stop"
+            && explicit_spec.is_none()
+            && let Some(id) = job_id
+            && let Some(result) = self.stop_duplicate_job(id, args)
+        {
+            return result;
+        }
         let matched_target = match self.select_action_target(
             alters_alarm,
             is_override,
@@ -492,21 +499,37 @@ impl ApiService {
                 }
                 Some(StopTarget::Running(selected))
             } else if let Some(id) = job_id {
-                if let Some(job) = jobs.values().find(|j| j.workflow_id == id).cloned() {
-                    if explicit_spec.is_some_and(|spec| !spec.matches_target(&job.target)) {
-                        return Err(laser_contracts::ToolCallResult::err(
-                            "任务编号与指定设备不一致，停止未发送，请检查目标或使用实体急停",
-                        ));
-                    }
+                let matches = |wf: &str, target: &str| {
+                    wf == id && explicit_spec.is_none_or(|s| s.matches_target(target))
+                };
+                let mut pending = uncertain
+                    .values()
+                    .filter(|j| matches(&j.workflow_id, &j.target));
+                let first = pending.next();
+                let active = jobs
+                    .values()
+                    .find(|j| matches(&j.workflow_id, &j.target))
+                    .cloned();
+                if explicit_spec.is_none()
+                    && first.is_some()
+                    && (active.is_some() || pending.next().is_some())
+                {
+                    return Err(laser_contracts::ToolCallResult::err(
+                        "同一任务涉及多台设备，请指定机器或使用全局急停",
+                    ));
+                }
+                if let Some(job) = active {
                     Some(StopTarget::Running(job))
-                } else if let Some(u) = uncertain.values().find(|j| j.workflow_id == id).cloned() {
-                    if explicit_spec.is_some_and(|spec| !spec.matches_target(&u.target)) {
-                        return Err(laser_contracts::ToolCallResult::err(
-                            "任务编号与指定设备不一致，停止未发送，请检查目标或使用实体急停",
-                        ));
-                    }
+                } else if let Some(u) = first.cloned() {
                     Some(StopTarget::Uncertain(u))
                 } else {
+                    if jobs.values().any(|j| j.workflow_id == id)
+                        || uncertain.values().any(|j| j.workflow_id == id)
+                    {
+                        return Err(laser_contracts::ToolCallResult::err(
+                            "任务编号与指定设备不一致，停止未发送，请检查目标或使用实体急停",
+                        ));
+                    }
                     return Err(laser_contracts::ToolCallResult::err(
                         "找不到此任务的设备连接；没有向其他设备发送停止，请使用实体急停",
                     ));

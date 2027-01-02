@@ -21,6 +21,8 @@ mod maintenance;
 mod materials;
 mod migrate;
 mod secrets;
+mod stops;
+pub use stops::UnresolvedStop;
 mod voice;
 
 pub use materials::{
@@ -56,7 +58,8 @@ pub use voice::DeleteVoiceDeviceOutcome;
 /// v28（2026-12-21）：`ai_slots` 精确替换 `{"mode":"legacy_standalone"}` → `{"mode":"unbound"}` 并删除 `ai_import_receipts` 表。
 /// v29（2026-12-25）：`workflows` 新增 `is_draft` 整数列并回填，建立仅覆盖草稿的部分索引 `workflows_draft_updated`。
 /// v30：本机 Agent 任务保存执行时的权限模式，历史记录默认为逐次批准。
-pub const SCHEMA_VERSION: i64 = 30;
+/// v33 停机和关气泵提醒。31、32 留给并行分支的迁移。
+pub const SCHEMA_VERSION: i64 = 33;
 
 const AUDIT_LOG_MAX_ROWS: i64 = 2000;
 /// 单次分页查询对话记录的条数上限（只限一页大小，不限保存总量）。

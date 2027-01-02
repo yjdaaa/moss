@@ -81,7 +81,7 @@ impl ApiService {
         &self,
         workflow_id: &str,
         plan: &SendLaunchPlan,
-        initial_line_count: usize,
+        lines: &[String],
         cancel: &laser_device::CancellationToken,
         estop_epoch: u64,
     ) -> Result<
@@ -90,7 +90,7 @@ impl ApiService {
             Option<std::sync::Arc<dyn laser_device::DeviceTransport>>,
             std::sync::Arc<laser_device::JobProgress>,
             std::sync::Arc<ActiveJob>,
-            SendPreflightGuard,
+            StopGuard,
         ),
         (u16, serde_json::Value),
     > {
@@ -184,9 +184,7 @@ impl ApiService {
             std::sync::Arc::from(opened);
         // 开连接后立刻登记 ActiveJob，覆盖握手 / $CD / $X / 二次哈希复核全预检窗口，使急停与退出可实时中止
         let progress = std::sync::Arc::new(laser_device::JobProgress::default());
-        progress
-            .total_lines
-            .store(initial_line_count, Ordering::Relaxed);
+        progress.total_lines.store(lines.len(), Ordering::Relaxed);
         progress
             .lines_sent
             .store(plan.start_from_line, Ordering::Relaxed);
@@ -251,13 +249,8 @@ impl ApiService {
             jobs.insert(workflow_id.to_owned(), job.clone());
         }
         drop(_open_guard);
-        let preflight_guard = SendPreflightGuard {
-            active_jobs: self.active_jobs.clone(),
-            uncertain_jobs: self.uncertain_jobs.clone(),
-            job: job.clone(),
-            spec: plan.spec.clone(),
-            armed: true,
-        };
+        let mut preflight_guard = StopGuard::register(self, &job, &plan.spec);
+        preflight_guard.begin(self, lines)?;
         if cancel.is_cancelled()
             || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &plan.target)
                 != estop_epoch
@@ -306,6 +299,8 @@ impl ApiService {
                 true
             }
         });
+        drop(uncertain);
+        clear_idle(&dropped);
         Ok(dropped)
     }
 }

@@ -6,7 +6,9 @@ mod launch;
 mod launch_status;
 mod progress;
 mod registry;
+mod stops;
 mod uncertain;
+pub(crate) use stops::*;
 
 pub(crate) use estop_transport::*;
 pub(crate) use launch::*;

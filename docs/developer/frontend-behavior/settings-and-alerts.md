@@ -50,7 +50,7 @@
   - 纯逻辑 `alertsState.js`（检测函数 `(记忆, 快照, 时间) → 事件`、提示栈归约、通知计划、「桌面通知」偏好；单元测试 `tests/alertsState.test.mjs`）；数据汇集 hook `useAlerts.js`；展示 `app/AlertStack.jsx`（挂在 `AppShell` 顶栏之后，样式 `features/run/notices.css`）；系统通知发送方 `alertNotifier.js`（Tauri / 浏览器 `Notification` / 无操作三选一）；
   - 前端才知道的信号（用户点了停止、后台准备由谁发起）`alertSignals.js`，由 `voiceApi.js` 在调用前后记下。
 - **展示**：
-  - 提示条位于顶栏与主内容区之间、水平居中，流式占位不遮挡页面标题与横幅，并让开急停区域。停机结果未确认、手动关气泵与机器报警三类紧急提醒已统一由全站唯一顶部红条（`EmergencyAlertBar`）展示与确认，`AlertStack` 不再叠放 `manual-air-off` 或在途 `stateUnknown` 红卡（亦不再需要 `homeHaltSuppressKeys` 抑制逻辑），但仍保留 `job-abnormal` 系统通知触发与去重，以及已离开列表的历史失败/取消红卡。手机操作按钮至少 44 × 44 像素，长列表可滚动。
+  - 提示条位于顶栏与主内容区之间、水平居中，流式占位不遮挡页面标题与横幅，并让开急停区域。停机结果未确认、手动关气泵与机器报警三类紧急提醒已统一由全站唯一顶部红条（`EmergencyAlertBar`）展示与确认（恢复出来的记录在原句后加「上次关闭前未确认」），`AlertStack` 不再叠放 `manual-air-off` 或在途 `stateUnknown` 红卡（亦不再需要 `homeHaltSuppressKeys` 抑制逻辑），但仍保留 `job-abnormal` 系统通知触发与去重，以及已离开列表的历史失败/取消红卡。手机操作按钮至少 44 × 44 像素，长列表可滚动。
   - 红 = 安全（`role="alert"`）、黄 = 需要处理、绿 = 完成（`role="status"`，底部带 8 秒 `scaleX` 进度条 `[data-testid=alert-progress]`，由 `alertProgressTiming` 按 `expiresAt` 剩余时间或暂停态 `fadeMs` 计算 `animationDuration` 与负 `animationDelay`，并随窗口可见性同步 `animationPlayState: running / paused`，与真实消失时刻一致）。
   - 黄红提示不自动消失，直到条件解除或用户点关闭（或在卡内按 Esc）；绿色约 8 秒后淡出。
   - 同一件事用稳定键去重：已显示只更新文字，用户关掉的需处理提示在条件解除前不再弹，出现新的一次才重新弹出（如新增的待批准请求）；完成类每个键只弹一次，且只在窗口可见时计时（隐藏时暂停，回到前台后走完剩余 / 完整的 8 秒）。同时最多展开 4 条，其余折叠为“另有 N 条提示”。

@@ -6,6 +6,19 @@ export const EMERGENCY_KINDS = Object.freeze({
 
 const DEFAULT_AIR_OFF_DETAIL = "连接中断，软件不能确认气泵已关。请到机器旁检查并手动关闭。";
 
+/** 恢复出来的未确认记录，接在原红条说明后面。startedAt 为 Unix 秒。 */
+export function recoveredStopNote(startedAt) {
+  const n = Number(startedAt);
+  if (!Number.isFinite(n) || n <= 0) return "上次关闭前未确认。";
+  const d = new Date(n * 1000);
+  const p = (v) => String(v).padStart(2, "0");
+  return `上次关闭前未确认，开始于 ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}。`;
+}
+
+function withRecovered(detail, source) {
+  return source?.recovered === true ? `${detail}${recoveredStopNote(source.startedAt)}` : detail;
+}
+
 /** 去掉后端 target_key 的 network:/serial: 前缀，得到面向用户的地址文本。 */
 export function formatTargetAddress(rawTarget) {
   const text = typeof rawTarget === "string" ? rawTarget.trim() : "";
@@ -78,21 +91,38 @@ export function deriveEmergencyAlerts({
   const items = [];
   const unknownJobs = Array.isArray(activeJobs) ? activeJobs.filter((j) => j?.stateUnknown && j?.jobId) : [];
   const airList = Array.isArray(airAlerts) ? airAlerts.filter((a) => a && a.jobId) : [];
-  const airByJobId = new Map();
-  for (const alert of airList) airByJobId.set(alert.jobId, alert);
-  const mergedAirJobIds = new Set();
+  const haltCount = new Map();
+  for (const job of unknownJobs) haltCount.set(job.jobId, (haltCount.get(job.jobId) || 0) + 1);
+  const airCount = new Map();
+  for (const alert of airList) airCount.set(alert.jobId, (airCount.get(alert.jobId) || 0) + 1);
+  const haltId = (job) => (haltCount.get(job.jobId) > 1 ? `halt:${job.confirmToken || job.target || job.jobId}` : `halt:${job.jobId}`);
+  const airId = (alert) => (airCount.get(alert.jobId) > 1 ? `air-off:${alert.confirmToken || alert.target || alert.jobId}` : `air-off:${alert.jobId}`);
+  const usedAir = new Set();
 
   // 1. 停机结果未确认 / 按过急停等确认停稳（后端不区分取消是否可续雕，凡 stateUnknown 一律要求确认；同 jobId 气泵合一）
   for (const job of unknownJobs) {
     const isEstop = estopCount > 0;
-    const pairedAir = airByJobId.get(job.jobId) || null;
-    if (pairedAir) mergedAirJobIds.add(pairedAir.jobId);
+    const candidates = [];
+    airList.forEach((alert, index) => {
+      if (!usedAir.has(index) && alert.jobId === job.jobId) candidates.push({ alert, index });
+    });
+    let paired = null;
+    if ((haltCount.get(job.jobId) || 0) > 1 && job.confirmToken) {
+      paired = candidates.find((item) => item.alert.confirmToken === job.confirmToken) || null;
+    } else if (candidates.length) {
+      paired = candidates[candidates.length - 1];
+    }
+    const pairedAir = paired?.alert || null;
+    if (paired) {
+      if ((haltCount.get(job.jobId) || 0) > 1) usedAir.add(paired.index);
+      else candidates.forEach((item) => usedAir.add(item.index));
+    }
     const rawTarget = job.target || pairedAir?.target || "";
     const target = formatTargetAddress(rawTarget);
     const machineName = resolveMachineName?.(rawTarget || target) || "";
     if (pairedAir) {
       items.push({
-        id: `halt:${job.jobId}`,
+        id: haltId(job),
         kind: EMERGENCY_KINDS.HALT,
         priority: 1,
         jobId: job.jobId,
@@ -100,7 +130,7 @@ export function deriveEmergencyAlerts({
         machineName,
         machineLabel: formatEmergencyMachineLabel(machineName, target),
         title: isEstop ? "已经按了急停，且请手动关闭气泵" : "停机结果未确认，且请手动关闭气泵",
-        detail: "连接可能中断，机器可能仍在运行，且软件不能确认气泵已关。请到机器旁检查确认：激光已熄灭、激光头已停稳、气泵已手动关闭（必要时按实体急停），再点「已确认停稳并关气泵」。",
+        detail: withRecovered("连接可能中断，机器可能仍在运行，且软件不能确认气泵已关。请到机器旁检查确认：激光已熄灭、激光头已停稳、气泵已手动关闭（必要时按实体急停），再点「已确认停稳并关气泵」。", job),
         canConfirm: job.canAcknowledgeStop !== false && pairedAir.canAcknowledge !== false,
         actionLabel: "已确认停稳并关气泵",
         readonlyHint: "请在电脑端确认",
@@ -111,7 +141,7 @@ export function deriveEmergencyAlerts({
       });
     } else {
       items.push({
-        id: `halt:${job.jobId}`,
+        id: haltId(job),
         kind: EMERGENCY_KINDS.HALT,
         priority: 1,
         jobId: job.jobId,
@@ -119,7 +149,7 @@ export function deriveEmergencyAlerts({
         machineName,
         machineLabel: formatEmergencyMachineLabel(machineName, target),
         title: isEstop ? "已经按了急停" : "停机结果未确认",
-        detail: "连接可能中断，机器可能仍在运行。请到机器旁确认激光已熄灭、激光头已停稳（必要时按实体急停），再点「已确认停稳」。",
+        detail: withRecovered("连接可能中断，机器可能仍在运行。请到机器旁确认激光已熄灭、激光头已停稳（必要时按实体急停），再点「已确认停稳」。", job),
         canConfirm: job.canAcknowledgeStop !== false,
         actionLabel: "已确认停稳",
         readonlyHint: "请在电脑端确认",
@@ -131,12 +161,12 @@ export function deriveEmergencyAlerts({
   }
 
   // 2. 请手动关闭气泵（未与同 jobId 停机未确认合一的其余条目，全部保留，不截断多台机器）
-  for (const alert of airList) {
-    if (mergedAirJobIds.has(alert.jobId)) continue;
+  airList.forEach((alert, index) => {
+    if (usedAir.has(index)) return;
     const target = formatTargetAddress(alert.target);
     const machineName = resolveMachineName?.(alert.target || target) || "";
     items.push({
-      id: `air-off:${alert.jobId}`,
+      id: airId(alert),
       kind: EMERGENCY_KINDS.AIR_OFF,
       clearsStop: alert.clearsStop,
       priority: 2,
@@ -145,13 +175,13 @@ export function deriveEmergencyAlerts({
       machineName,
       machineLabel: formatEmergencyMachineLabel(machineName, target),
       title: "请手动关闭气泵",
-      detail: sanitizeAirOffHint(alert.hint),
+      detail: withRecovered(sanitizeAirOffHint(alert.hint), alert),
       canConfirm: alert.canAcknowledge !== false,
       actionLabel: "我已关闭气泵",
       readonlyHint: "请在电脑端确认",
       alert,
     });
-  }
+  });
 
   // 3. 机器报警（拿不到原因只说“雕刻机报警了”，不编造）
   if (connectionStatus?.connected === true && connectionStatus?.liveStatus?.state === "Alarm") {
