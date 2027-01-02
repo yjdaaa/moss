@@ -2999,9 +2999,9 @@ fn test_material_lab_calibrations_list_filters_sorts_limits_and_allows_paired_la
         laser_runtime::RuntimeDb::open(runtime_dir.join("runtime.db")).unwrap(),
     ));
     let auth = std::sync::Arc::new(crate::AuthManager::new());
-    let challenge = auth.issue_code(1_734_000_000).unwrap();
+    let challenge = auth.issue_code(crate::unix_seconds()).unwrap();
     let (lan_token, _) = auth
-        .pair("192.168.1.99", &challenge.code, 1_734_000_001)
+        .pair("192.168.1.99", &challenge.code, crate::unix_seconds())
         .unwrap();
 
     let mut settings = test_loopback_settings();

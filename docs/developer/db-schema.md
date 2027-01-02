@@ -206,7 +206,7 @@ Python 版把内置 `DEFAULT_MATERIAL_PARAMS`（椴木 3mm、亚克力 3mm、皮
 
 ### 3.10 已移除的 `auth_pairings` 表（局域网配对实际存 `settings.json`）
 
-原规格预建表无任何写入方，已在 schema v18 移除；`laser_api::AuthManager` 实际将自定义 6 位配对码与已配对 Bearer Token 的 SHA-256 哈希保存在运行目录 `settings.json`（`lan_static_pin_hash` / `lan_paired_tokens`），临时配对码仅在内存保留 5 分钟。
+原规格预建表无任何写入方，已在 schema v18 移除；`laser_api::AuthManager` 实际将自定义 6 位配对码与已配对 Bearer Token 的 SHA-256 哈希保存在运行目录 `settings.json`（`lan_static_pin_hash` / `lan_paired_tokens`），固定码到期时间为 `lan_static_pin_expires_at`，令牌哈希对应值为 `{id,last_used_at}`（Unix 秒）。旧固定码与仅存编号的令牌首次加载时原子补齐 90 天有效期起点。临时配对码仅在内存保留 5 分钟。
 
 ### 3.11 `audit_log`（新增，对应规格 §8 安全操作记录）
 

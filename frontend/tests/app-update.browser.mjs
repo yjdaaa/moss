@@ -33,7 +33,12 @@ async function checkSettingsDrafts(page) {
   for (const { name, field, value, original = "", reset = "", save, saved } of drafts) {
     const entry = page.getByTestId(field === pin ? "settings-entry-phone" : "settings-entry-advanced");
     await entry.click();
-    if (field === pin) await page.getByRole("button", { name: /手机连接/ }).click();
+    if (field === pin) {
+      await page.getByRole("button", { name: /手机连接/ }).click();
+      await page.getByText(/输错次数过多，固定码暂停至/).waitFor();
+      const expiry = await page.evaluate(() => new Date(2208988800000).toLocaleDateString());
+      await page.getByText(expiry + " 到期", { exact: true }).waitFor();
+    }
     await field.fill(value);
     await back.click();
     await discard.or(settings).waitFor();
@@ -241,7 +246,7 @@ try {
         });
       }
       if (url.pathname === "/api/system/lan-info") {
-        return route.fulfill({ json: { success: true, result: { lan_access_active: true, lan_access_saved: true, port: 9666 } } });
+        return route.fulfill({ json: { success: true, result: { lan_access_active: true, lan_access_saved: true, port: 9666, static_pin_set: true, static_pin_expires_at: 2208988800, static_pin_paused_until: 2100000000 } } });
       }
       if (url.pathname === "/api/safe-action") {
         stops.push(req.postDataJSON());

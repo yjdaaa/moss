@@ -81,7 +81,9 @@
 - 失败统一为 `{code, message, status}`，常见 `code`：`voice_settings_invalid` / `voice_mode_invalid` / `model_input_invalid`（400）、`voice_mode_switch_failed`（已回滚）、`voice_desktop_only`（移动端）。返回内容中带令牌的地址均已脱敏，不含任何模型密钥。
 
 - 配对语义（`AuthManager`）：配对码按来源 IP 限流，连续错误 5 次锁定 15 分钟，锁定时返回 429 `配对请求过于频繁，请稍后重试` 并带 `Retry-After`；配对码无效、已使用或已过期统一返回 400 `配对码无效或已过期`，不通过文案区分原因。
-- token 为 32 字节 CSPRNG 随机值的 Base64，服务端只保存其 SHA-256 哈希与 `pairing_id`。
+- 默认未设固定码。固定码从设置起 90 天到期，跨 IP 从首次失败起计 1 小时，累计 20 次即暂停到本窗口结束，正确固定码也返回 429 和 `Retry-After`（秒）。签发临时码、成功配对均不清零，桌面重设或清除可重置。临时码独立计错 20 次即作废，重新签发即可，固定码暂停时仍可用。
+- 令牌连续 90 天未使用失效，每次鉴权刷新内存中的最后使用时间，每个令牌至少间隔 24 小时持久化一次，重启按上次落盘时间计算。第 65 台淘汰最久未使用的一台。旧固定码和旧令牌从首次加载时起算并保存时间。
+- token 为 32 字节 CSPRNG 随机值的 Base64，服务端只保存其 SHA-256 哈希、`pairing_id` 与最后使用时间。
 - 已配对 token 哈希（`lan_paired_tokens`）与固定配对码哈希（`lan_static_pin_hash`）在 `AuthManager` 锁内同步持久化于运行目录 `settings.json`（重启后仍保持配对，支持通过 `/api/settings` 全部撤销，写盘失败中止变更；已删除的 `auth_pairings` 表不再写入），仅 5 分钟临时配对码与限流计数存在进程内存中。
 - 非回环部署默认仅限受信任局域网明文 HTTP，禁止公网直连；跨网必须由前置代理终结 TLS。移动端复用同一套路由，不新增独立的危险操作接口。
 

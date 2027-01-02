@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Smartphone, KeyRound, RefreshCw, Unlink } from "lucide-react";
 import { FoldHeader } from "../../ui/FoldHeader.jsx";
 import { Button, Check, Pill, Warn } from "../../ui/index.js";
@@ -56,14 +56,25 @@ function ComputerHostPanel({ onDraftChange = null }) {
     return () => onDraftChange?.(false);
   }, [staticPinInput, onDraftChange]);
 
-  const load = async () => {
+  const revision = useRef(0);
+  const load = useCallback(async () => {
+    const request = ++revision.current;
     const res = await getJson("/api/system/lan-info");
-    setInfo(res.ok && res.data?.success ? res.data.result : false);
-  };
+    if (request === revision.current && res.ok && res.data?.success) setInfo(res.data.result);
+  }, []);
 
   useEffect(() => {
     void load();
-  }, []);
+    return () => { revision.current += 1; };
+  }, [load]);
+
+  useEffect(() => {
+    if (!info?.static_pin_set) return undefined;
+    const timer = setInterval(() => {
+      if (!document.hidden) void load();
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [info?.static_pin_set, load]);
 
   if (!info) return null;
 
@@ -118,7 +129,7 @@ function ComputerHostPanel({ onDraftChange = null }) {
       }
       setStaticPinInput("");
       await load();
-      setPinStatus("✓ 固定配对码已保存（长期有效）");
+      setPinStatus("✓ 固定配对码已保存");
       setTimeout(() => setPinStatus(""), 4500);
     } catch (error) {
       await showAlert(String(error?.message ?? error), { title: "保存固定配对码失败", tone: "error" });
@@ -186,7 +197,7 @@ function ComputerHostPanel({ onDraftChange = null }) {
       <FoldHeader variant="section" id="settings-phone-link" icon={Smartphone} title="手机连接" summary={hostSummary} defaultOpen={false} />
       <div className="m-settings-body">
         <p className="m-settings-desc">
-          开启后，同一 Wi-Fi 下的手机 App 可连接这台电脑操作雕刻机（连接、预览、发送、急停）。配对成功后长期记住，重启无需重配。
+          开启后，同一 Wi-Fi 下的手机 App 可连接这台电脑操作雕刻机（连接、预览、发送、急停）。手机连续 90 天未使用需重新配对。
         </p>
 
         <Check
@@ -210,9 +221,16 @@ function ComputerHostPanel({ onDraftChange = null }) {
 
             <div className="m-settings-block">
               <div className="m-settings-block-head">
-                <span>固定配对码（6 位数字，长期有效）</span>
-                {info.static_pin_set && <Pill tone="ok">已设置生效</Pill>}
+                <span>固定配对码（6 位数字，90 天有效）</span>
+                {info.static_pin_expires_at && (
+                  <Pill tone={info.static_pin_set && !info.static_pin_paused_until ? "ok" : "warn"}>
+                    {new Date(info.static_pin_expires_at * 1000).toLocaleDateString()} {info.static_pin_set ? "到期" : "已过期"}
+                  </Pill>
+                )}
               </div>
+              {info.static_pin_paused_until && (
+                <Warn tone="warn" role="status">输错次数过多，固定码暂停至 {new Date(info.static_pin_paused_until * 1000).toLocaleTimeString()}。可用临时码。</Warn>
+              )}
               <div className="m-settings-row">
                 <input
                   type="password"
@@ -241,7 +259,7 @@ function ComputerHostPanel({ onDraftChange = null }) {
                 >
                   保存固定码
                 </Button>
-                {info.static_pin_set && (
+                {(info.static_pin_set || info.static_pin_expires_at) && (
                   <Button
                     size="sm"
                     variant="sec"
