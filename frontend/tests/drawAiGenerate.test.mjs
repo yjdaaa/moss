@@ -504,7 +504,6 @@ test("AI 生图首屏风格说明与底部模型摘要：只报告当前预设�
 
   const allReady = formatFooterModelSummary(ready, "line_art");
   assert.match(allReady.fullLine, /用OpenRouter（vendor\/img）生图/);
-  assert.equal(allReady.otherIssuesText, "");
   assert.match(allReady.fullLine, /描述会发送给绑定的模型，可能产生费用/);
 
   const editBroken = formatFooterModelSummary({

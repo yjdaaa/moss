@@ -57,7 +57,6 @@ export function formatFooterModelSummary(status, presetId) {
   if (!status) {
     return {
       primaryText: "正在读取模型状态…",
-      otherIssuesText: "",
       costNote,
       fullLine: `正在读取模型状态… · ${costNote}`,
     };
@@ -82,7 +81,6 @@ export function formatFooterModelSummary(status, presetId) {
 
   return {
     primaryText,
-    otherIssuesText: "",
     costNote,
     fullLine: `${primaryText} · ${costNote}`,
   };

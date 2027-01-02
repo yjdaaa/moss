@@ -104,7 +104,7 @@ try {
     await waitFrames();
     assert.equal(await mainTop(), savedMatTop, "前进恢复材料页滚位");
 
-    // 材料两栏（左栏常驻，右栏详情 / 让它刻得更准刷新驻留与切换）
+    // 材料详情刷新仍停在椴木；「让它刻得更准」属于雕刻机页，刷新后仍在本页并带着椴木，再从页内返回入口回到详情
     await page.locator('[data-testid="material-item"][data-material-name="椴木"]').click();
     await page.locator('[data-testid="material-detail-page"]').waitFor();
     await page.reload({ waitUntil: "domcontentloaded" });
@@ -112,8 +112,17 @@ try {
     await page.locator('[data-testid="materials-fine-cal-btn"]').click();
     await page.locator('[data-testid="fine-cal-page"]').waitFor();
     await page.reload({ waitUntil: "domcontentloaded" });
-    await page.locator('[data-testid="fine-cal-page"]').waitFor();
-    await page.locator('[data-testid="material-item"][data-material-name="椴木"]').click();
+    const fixPage = page.locator('[data-testid="fine-cal-page"][data-cal-material="椴木"]');
+    await fixPage.waitFor();
+    const fixUrl = new URL(page.url());
+    assert.equal(fixUrl.pathname, "/device/laser/fix", "刷新后仍停在让它刻得更准");
+    assert.equal(fixUrl.searchParams.get("mat"), "椴木", "刷新后地址仍带着椴木");
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="fine-cal-page"][data-cal-material="椴木"]');
+      return Boolean(el && el.innerText.includes("椴木"));
+    });
+    assert.match(await fixPage.innerText(), /椴木/);
+    await page.locator('[data-testid="fine-cal-back"]').click();
     await page.locator('[data-testid="material-detail-page"][data-material-name="椴木"]').waitFor();
 
     // 4. 旧地址重定向（/voice、/camera、/ai、/twin）与多级路由层级返回、刷新驻留

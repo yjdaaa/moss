@@ -110,6 +110,21 @@ try {
       const record = state.workflows.find((item) => item.workflow_id === body.workflow_id);
       return json(route, record || { workflow_id: body.workflow_id, status: "sending" });
     }
+    if (target.pathname.endsWith("/material-lab/bootstrap")) {
+      const raster = (power, feed) => ({
+        engrave: { raster: { laser_min_power: 0, laser_max_power: power, feed_rate: feed, travel_rate: 3000, threshold: 128, passes: 1, pixel_size_mm: 0.1 } },
+      });
+      return json(route, {
+        source_path: "materials.json",
+        materials: {
+          power_scale: 1000,
+          materials: {
+            椴木: { aliases: ["木板"], thicknesses: { 3: raster(500, 1800), 5: raster(620, 1500) } },
+            亚克力: { aliases: [], thicknesses: { 3: raster(600, 1200) } },
+          },
+        },
+      });
+    }
     if (target.pathname === "/preview") return route.fulfill({ status: 200, contentType: "image/png", body: PNG });
     if (target.pathname === "/api/device/framing") return json(route, { laser_on: false });
     return json(route, { mcp: {}, approvals: [], jobs: [] });
@@ -205,6 +220,7 @@ try {
 
   // 3. 严格模式开启：提示只能在界面同意；“取消这个任务”走 workflow cancel；用户正在输入框打字时自动弹窗不抢焦（F4）
   await page.locator("nav.m-ftabs button", { hasText: "材料" }).click();
+  await page.getByTestId("materials-search-input").waitFor();
   await page.getByTestId("materials-search-input").focus();
   state.strict = true;
   state.workflows = [aiRecord("wf-ai-2", { origin: "voice", created_at: now + 1 }), ...state.workflows];
@@ -223,6 +239,7 @@ try {
   assert.deepEqual(posts.filter((item) => item.body.action === "cancel").map((item) => item.body), [{ action: "cancel", workflow_id: "wf-ai-2" }]);
 
   // 4. 严格模式下 AI 口头确认生成了审批：交给审批卡，本窗口不重复弹出；审批卡弹出同样不抢模态外输入框焦点（F4）
+  await page.getByTestId("materials-search-input").waitFor();
   await page.getByTestId("materials-search-input").focus();
   state.workflows = [aiRecord("wf-ai-3", { origin: "gateway", created_at: now + 2 }), ...state.workflows];
   state.approvals = [{ approval_id: "ap-1", status: "pending", created_at: now, kind: "workflow_confirm_send", target_record: "wf-ai-3", source: "gateway", digest: "d".repeat(64), summary: "开始加工", expires_at: now + 120, target: {} }];

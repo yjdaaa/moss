@@ -704,9 +704,17 @@ try {
   // 8b-3. n213：对话记录永久保存、保留时长、统计行、单条删除可撤销、缩短保留前确认并可先导出、导出 JSON / Markdown、清空二次确认
   const chatLogOldRow = (id, at_ms, text) => ({ id, at_ms, date: "2026-11-10", has_audio: false, device_id: "aa:bb:cc:11:22:33", session_id: `s-old-${id}`, turn: 1, at: Math.floor(at_ms / 1000), raw_asr: text, corrected_asr: text, tools: [], reply: "旧回复。", spoken: "旧回复。", outcome: "done" });
   state.builtin.debug_traces.push(chatLogOldRow(11, 1_789_000_000_000, "很久以前的一句"), chatLogOldRow(12, 1_788_000_000_000, "更早的一句"));
-  await page.locator("#voice-debug-trace-switch:enabled:checked").waitFor({ state: "attached" });
-  await page.locator("#voice-debug-trace-switch").uncheck();
-  await page.locator("#voice-debug-trace-switch").check();
+  // Switch 是 role=switch 按钮，CSS :checked 匹配不到；关、开都要等保存落定后再动下一次。
+  const traceSwitch = page.locator("#voice-debug-trace-switch");
+  await page.locator('#voice-debug-trace-switch:enabled[aria-checked="true"]').waitFor({ state: "attached" });
+  const traceSavesBefore = calls.filter((c) => c.command === "voice_local_save").length;
+  const traceSaves = () => calls.slice(traceSavesBefore).filter((c) => c.command === "voice_local_save");
+  await traceSwitch.uncheck();
+  await waitUntil(() => traceSaves().some((c) => c.args?.settings?.chat_log_enabled === false));
+  await page.locator('#voice-debug-trace-switch:enabled[aria-checked="false"]').waitFor({ state: "attached" });
+  await traceSwitch.check();
+  await waitUntil(() => traceSaves().some((c) => c.args?.settings?.chat_log_enabled === true));
+  await page.locator('#voice-debug-trace-switch:enabled[aria-checked="true"]').waitFor({ state: "attached" });
   await page.clock.fastForward(30_100);
   await page.locator("#voice-chat-log-stats").getByText(/共 3 条 · 占 .+ · 最早 20\d\d-\d\d-\d\d/).waitFor();
   assert.equal(await page.locator("#voice-chat-log-retention").inputValue(), "0", "保留时长默认永久");
