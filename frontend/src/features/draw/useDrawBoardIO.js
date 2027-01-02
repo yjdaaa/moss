@@ -28,6 +28,7 @@ import {
   SVG_CANVAS_PX_PER_MM,
   SVG_IMPORT_LIMITS,
   extractSvgVectors,
+  sanitizeSceneFiles,
   svgDataUrl,
   svgImportNotice,
   takeDrawVector,
@@ -266,33 +267,42 @@ export function useDrawBoardIO({
     return () => window.removeEventListener(DRAW_VECTOR_EVENT, consume);
   }, [excalidrawAPI, placeImportedVector]);
 
+  const importVectorFile = useCallback(
+    async (file) => {
+      const api = excalidrawApiRef.current || excalidrawAPI;
+      if (!file || !api) return;
+      try {
+        const isDxf = /\.dxf$/i.test(file.name);
+        const kind = isDxf ? "DXF" : "SVG";
+        if (file.size > SVG_IMPORT_LIMITS.maxBytes) {
+          throw new Error(`${kind} 文件太大（上限 ${Math.round(SVG_IMPORT_LIMITS.maxBytes / 1024 / 1024)} MB），请先简化`);
+        }
+        const text = await file.text();
+        const parsed = isDxf ? extractDxfVectors(text) : extractSvgVectors(text);
+        placeImportedVector({
+          name: file.name,
+          kind,
+          data: parsed.data,
+          sizeMm: parsed.sizeMm,
+          ignored: parsed.ignored,
+          report: parsed.report || null,
+          svg: parsed.svg,
+          units: parsed.units || null,
+          api,
+        });
+      } catch (error) {
+        const msg = error?.message || String(error);
+        setStatus(`导入矢量图失败：${msg}`);
+        void showAlert(msg, { title: "无法导入矢量图", tone: "warning" });
+      }
+    },
+    [excalidrawAPI, excalidrawApiRef, placeImportedVector, setStatus],
+  );
+
   const handleImportSvgFile = async (event) => {
     const file = event.target.files?.[0];
     event.target.value = "";
-    if (!file || !excalidrawAPI) return;
-    try {
-      const isDxf = /\.dxf$/i.test(file.name);
-      const kind = isDxf ? "DXF" : "SVG";
-      if (file.size > SVG_IMPORT_LIMITS.maxBytes) {
-        throw new Error(`${kind} 文件太大（上限 ${Math.round(SVG_IMPORT_LIMITS.maxBytes / 1024 / 1024)} MB），请先简化`);
-      }
-      const text = await file.text();
-      const parsed = isDxf ? extractDxfVectors(text) : extractSvgVectors(text);
-      placeImportedVector({
-        name: file.name,
-        kind,
-        data: parsed.data,
-        sizeMm: parsed.sizeMm,
-        ignored: parsed.ignored,
-        report: parsed.report || null,
-        svg: parsed.svg,
-        units: parsed.units || null,
-      });
-    } catch (error) {
-      const msg = error?.message || String(error);
-      setStatus(`导入矢量图失败：${msg}`);
-      void showAlert(msg, { title: "无法导入矢量图", tone: "warning" });
-    }
+    await importVectorFile(file);
   };
 
   const exportScene = async ({
@@ -310,7 +320,7 @@ export function useDrawBoardIO({
       throw new Error("画板是空的");
     }
     const appState = excalidrawAPI.getAppState();
-    const files = excalidrawAPI.getFiles();
+    const files = sanitizeSceneFiles(excalidrawAPI.getFiles());
     const laserElements = forLaser
       ? (Array.isArray(exportElementsOverride) && exportElementsOverride.length > 0
         ? exportElementsOverride.filter((element) => !isDrawReferenceElement(element))
@@ -427,6 +437,7 @@ export function useDrawBoardIO({
   return {
     handleImportSceneFile,
     handleImportSvgFile,
+    importVectorFile,
     buildImportedVectorElement,
     clearReferenceElements,
     exportScene,

@@ -194,6 +194,108 @@ try {
   assert.ok(bomb.report.useDroppedLimit >= 1, "超限炸弹应截停并计数");
   assert.match(bomb.summary, /超限/);
 
+  // 8. 样式清洗绕过防护：真实浏览器导入各种 CSS 转义/外链/@规则/var()/presentation 属性变体时外部请求严格为 0
+  const externalRequests = [];
+  await page.route("**/*", async (route) => {
+    const reqUrl = route.request().url();
+    if (reqUrl.startsWith(local) || reqUrl.startsWith("data:") || reqUrl.startsWith("blob:")) {
+      await route.continue();
+      return;
+    }
+    externalRequests.push(reqUrl);
+    await route.abort();
+  });
+
+  const bypassSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20">' +
+      "<style>" +
+        '@\\69mport "https://x.test/import-esc";' +
+        '@/*c*/import "https://x.test/import-cmt";' +
+        '@IMPORT url("HTTPS://X.TEST/import-upper");' +
+        '@font-face{font-family:evil;src:url("https://x.test/font.woff2");}' +
+        ":root{--evil:url(https://x.test/var);}" +
+        '.bad1{fill:\\75rl(https://x.test/fill-esc);background:image-set("https://x.test/imgset" 1x);}' +
+        '.bad2{fill:/*c*/url(/*d*/https://x.test/cmt);stroke:src("https://x.test/src");}' +
+        ".bad3{fill:cross-fade(url(https://x.test/cf), #000);stroke:var(--evil);}" +
+        ".good{fill:url(#渐变);stroke:#112233;stroke-width:1.5;fill-rule:evenodd;opacity:0.8;}" +
+        ".hidden{display:none;}" +
+      "</style>" +
+      '<rect class="bad1" x="0" y="0" width="8" height="8" style="fill:\\75rl(https://x.test/inline-esc);background:image-set(\'https://x.test/inline-imgset\' 1x)"/>' +
+      '<rect class="bad2" x="10" y="0" width="8" height="8" fill="url(https://x.test/attr-url)" stroke="\\75rl(https://x.test/attr-esc)"/>' +
+      '<rect class="bad3" x="20" y="0" width="8" height="8" fill="URL(HTTPS://X.TEST/attr-upper)" stroke="url(https://x.test/ext#frag)"/>' +
+      '<path class="good" d="M30 0H38V8H30Z M32 2H36V6H32Z"/>' +
+      '<rect class="hidden" x="0" y="10" width="8" height="8" fill="#000"/>' +
+    "</svg>";
+  const bypassRes = await run(bypassSvg);
+  assert.ok(bypassRes.ok, bypassRes.message);
+  const bypassSvgNoNs = bypassRes.svg.replaceAll('xmlns="http://www.w3.org/2000/svg"', "");
+  assert.doesNotMatch(bypassSvgNoNs, /x\.test|https?:|@import|@font-face|image-set|cross-fade|\bsrc\s*\(|\bvar\s*\(/i, `清洗后不得含外部地址或危险函数: ${bypassRes.svg}`);
+  assert.equal(bypassRes.paths.length, 4, "4 个可见图形保留，display:none 的隐藏图形跳过");
+  assert.ok(bypassRes.paths[3].fill && bypassRes.paths[3].stroke && bypassRes.paths[3].rings === 2, "url(#渐变) 与 fill-rule:evenodd 正常生效");
+
+  // 把清洗后的 SVG 转成图片、经场景存盘再打开也必须只含清洗结果且外部请求为 0
+  const sceneCheck = await page.evaluate(async ({ cleanedSvg, rawDirtySvg }) => {
+    const mod = await import("/src/shared/engrave/svgImport.js");
+    const { parseImportedSceneJson } = await import("/src/shared/engrave/drawConnection.js");
+    const { parseDrawScene, serializeDrawScene } = await import("/src/features/draw/drawScenePersist.js");
+    const img = new Image();
+    img.src = mod.svgDataUrl(cleanedSvg);
+    await img.decode();
+
+    const dirtyUrl = mod.svgDataUrl(rawDirtySvg);
+    const imported = parseImportedSceneJson(JSON.stringify({
+      type: "excalidraw",
+      elements: [{ id: "e1", type: "image", fileId: "f1" }],
+      files: {
+        f1: { id: "f1", mimeType: "image/svg+xml", dataURL: dirtyUrl },
+        f2: { id: "f2", mimeType: "image/png", dataURL: "https://x.test/external.png" },
+      },
+    }));
+    const savedRaw = serializeDrawScene(
+      [{ id: "e1", type: "image", fileId: "f1", isDeleted: false }],
+      {},
+      { f1: { id: "f1", mimeType: "image/svg+xml", dataURL: dirtyUrl } },
+    );
+    const restored = parseDrawScene(savedRaw);
+    const decodeB64 = (u) => new TextDecoder().decode(Uint8Array.from(atob(u.split(",")[1]), (c) => c.charCodeAt(0)));
+    return {
+      importedHasExt: Boolean(imported.files?.f2),
+      importedSvg: decodeB64(imported.files.f1.dataURL),
+      restoredSvg: decodeB64(restored.files.f1.dataURL),
+    };
+  }, { cleanedSvg: bypassRes.svg, rawDirtySvg: bypassSvg });
+  assert.equal(sceneCheck.importedHasExt, false, "导入场景丢弃外部图片 URL");
+  assert.doesNotMatch(sceneCheck.importedSvg.replaceAll('xmlns="http://www.w3.org/2000/svg"', ""), /x\.test|https?:|@import|@font-face|image-set|cross-fade|\bsrc\s*\(|\bvar\s*\(/i);
+  assert.doesNotMatch(sceneCheck.restoredSvg.replaceAll('xmlns="http://www.w3.org/2000/svg"', ""), /x\.test|https?:|@import|@font-face|image-set|cross-fade|\bsrc\s*\(|\bvar\s*\(/i);
+  await new Promise((r) => setTimeout(r, 150));
+  assert.deepEqual(externalRequests, [], `导入恶意 SVG 期间外部请求必须为 0，实际: ${externalRequests.join(", ")}`);
+
+  // 9. Illustrator / Inkscape / Figma 常见 class + <style> + 渐变 + 行内样式兼容验证
+  const designSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="20mm" viewBox="0 0 60 20">' +
+      '<style type="text/css">' +
+        ".st0{fill:none;stroke:#231815;stroke-width:1.2;stroke-miterlimit:10;stroke-linejoin:round;}" +
+        ".st1{fill:url(#SVGID_1_);stroke:none;}" +
+        ".moved{fill:#000;transform:translate(20px, 0px);}" +
+        ".off-vis{visibility:hidden;} .off-op{opacity:0;}" +
+      "</style>" +
+      '<rect class="st0" x="0" y="0" width="10" height="10"/>' +
+      '<rect class="st1" x="15" y="0" width="10" height="10"/>' +
+      '<path style="fill:#0000ff;fill-opacity:1;fill-rule:evenodd;stroke:#000000;stroke-width:0.5px;stroke-opacity:1" d="M30 0H40V10H30Z M33 3H37V7H33Z"/>' +
+      '<g style="color:#222"><rect x="45" y="0" width="10" height="10" fill="currentColor" stroke="none"/></g>' +
+      '<rect class="moved" x="0" y="10" width="5" height="5"/>' +
+      '<rect class="off-vis" x="0" y="0" width="5" height="5" fill="#000"/>' +
+      '<rect class="off-op" x="0" y="0" width="5" height="5" fill="#000"/>' +
+    "</svg>";
+  const designRes = await run(designSvg);
+  assert.ok(designRes.ok, designRes.message);
+  assert.equal(designRes.paths.length, 5, "5 个可见图形保留，visibility:hidden 与 opacity:0 跳过");
+  assert.ok(!designRes.paths[0].fill && designRes.paths[0].stroke, "Illustrator .st0 只描边");
+  assert.ok(designRes.paths[1].fill && !designRes.paths[1].stroke, "Illustrator url(#SVGID_1_) 按有填充处理");
+  assert.ok(designRes.paths[2].fill && designRes.paths[2].stroke && designRes.paths[2].rings === 2, "Inkscape 行内样式与 evenodd 孔洞保留");
+  assert.ok(designRes.paths[3].fill && !designRes.paths[3].stroke, "Figma currentColor 填充保留");
+  assert.ok(designRes.paths[4].fill, "CSS transform 图形保留");
+
   assert.deepEqual(errors, []);
   console.log("svg-import browser: OK");
 } finally {

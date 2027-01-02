@@ -1,6 +1,7 @@
 import { computeSceneRevision } from "../../shared/engrave/drawConnection.js";
 import { normalizeDrawLayersState, serializeDrawLayersState } from "./drawLayers.js";
 import { isTemporaryDrawReferenceElement } from "../../shared/engrave/drawReference.js";
+import { sanitizeSceneFiles } from "../../shared/engrave/svgImport.js";
 
 // 创作画板的画布与上次预览本机保存（2026-11-17 用户决定，技术书 r49：“我希望我做的这些设置以及画板文字这些东西
 // 都要保持上一次”）。切页面时画板常驻（main.jsx），这里负责关掉 MOSS 再打开也能接着画：
@@ -25,11 +26,12 @@ export function serializeDrawScene(elements, appState = {}, files = {}, layers =
   );
   if (!live.length) return "";
   const usedFileIds = new Set(live.map((el) => el.fileId).filter(Boolean));
+  const safeFiles = sanitizeSceneFiles(files);
   const keptFiles = {};
   let chars = 0;
   let filesDropped = false;
   for (const id of usedFileIds) {
-    const file = files?.[id];
+    const file = safeFiles?.[id];
     if (!file || typeof file.dataURL !== "string") continue;
     if (chars + file.dataURL.length > MAX_FILES_CHARS) {
       filesDropped = true;
@@ -65,7 +67,7 @@ export function parseDrawScene(raw) {
     const out = {
       elements: data.elements,
       appState,
-      files: data.files && typeof data.files === "object" ? data.files : {},
+      files: data.files && typeof data.files === "object" ? sanitizeSceneFiles(data.files) : {},
       filesDropped: Boolean(data.filesDropped),
     };
     if (data.layers && typeof data.layers === "object") {

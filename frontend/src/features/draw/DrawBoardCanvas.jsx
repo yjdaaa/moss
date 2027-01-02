@@ -1,5 +1,6 @@
 import React, { useEffect } from "react";
 import { Excalidraw } from "@excalidraw/excalidraw";
+import { isSvgFile } from "../../shared/engrave/svgImport.js";
 
 // 导入、保存、清空由 MOSS 管理，避免绕过分层、临时底图与撤销清空。
 const UI_OPTIONS = {
@@ -14,7 +15,7 @@ const UI_OPTIONS = {
 const MULTI_TOUCH_DOUBLE_TAP_GUARD_MS = 350;
 
 // 只让材料底图透出来。始终同一个浅色实例，激光导出在 useDrawBoardIO 独立强制白底。
-export function DrawBoardCanvas({ stageRef = null, setExcalidrawAPI, initialScene, onChange }) {
+export function DrawBoardCanvas({ stageRef = null, setExcalidrawAPI, initialScene, onChange, onImportSvgFile = null }) {
   useEffect(() => {
     const stageEl = stageRef?.current;
     if (!stageEl) return undefined;
@@ -35,13 +36,35 @@ export function DrawBoardCanvas({ stageRef = null, setExcalidrawAPI, initialScen
         lastMultiTouchAt = performance.now();
       }
     };
+    const interceptSvgFiles = (fileList, event) => {
+      if (!onImportSvgFile || !fileList?.length) return;
+      const svgFiles = Array.from(fileList).filter((f) => isSvgFile(f));
+      if (svgFiles.length === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      for (const file of svgFiles) {
+        void onImportSvgFile(file);
+      }
+    };
+    const onDropCapture = (event) => {
+      if (!event.target?.closest?.(".excalidraw")) return;
+      interceptSvgFiles(event.dataTransfer?.files, event);
+    };
+    const onPasteCapture = (event) => {
+      if (!event.target?.closest?.(".excalidraw")) return;
+      interceptSvgFiles(event.clipboardData?.files, event);
+    };
     stageEl.addEventListener("touchstart", onTouchStartCapture, { capture: true, passive: true });
     stageEl.addEventListener("touchmove", onTouchMoveCapture, { capture: true, passive: true });
+    stageEl.addEventListener("drop", onDropCapture, { capture: true });
+    stageEl.addEventListener("paste", onPasteCapture, { capture: true });
     return () => {
       stageEl.removeEventListener("touchstart", onTouchStartCapture, { capture: true });
       stageEl.removeEventListener("touchmove", onTouchMoveCapture, { capture: true });
+      stageEl.removeEventListener("drop", onDropCapture, { capture: true });
+      stageEl.removeEventListener("paste", onPasteCapture, { capture: true });
     };
-  }, [stageRef]);
+  }, [stageRef, onImportSvgFile]);
 
   return (
     <Excalidraw

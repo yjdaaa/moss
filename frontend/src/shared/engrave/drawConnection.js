@@ -9,7 +9,7 @@ import { normalizeEngraveRoute } from "./engraveRoute.js";
 import { isTemporaryDrawReferenceElement } from "./drawReference.js";
 import { intervalScaleValue } from "../materials/qualityPresets.js";
 import { imageParamsPayload, normalizeImageMode } from "./workbenchParams.js";
-import { isVectorImageElement } from "./svgImport.js";
+import { isVectorImageElement, sanitizeSceneFiles } from "./svgImport.js";
 import { isDrawReferenceElement } from "./drawReference.js";
 
 /**
@@ -475,8 +475,8 @@ export function drawFeedbackInputs(workflow) {
   };
 }
 
-/** 校验并提取导入的 `.excalidraw` / `.json` 场景数据。 */
-export function parseImportedSceneJson(rawText) {
+/** 校验并提取导入的 `.excalidraw` / `.json` 场景数据（同步清洗其中的 SVG 文件条目）。 */
+export function parseImportedSceneJson(rawText, sanitizeOptions = undefined) {
   let parsed;
   try {
     parsed = JSON.parse(String(rawText ?? ""));
@@ -487,7 +487,9 @@ export function parseImportedSceneJson(rawText) {
     return { error: "场景文件缺少 elements 画布元素列表，无法导入" };
   }
   const appState = parsed.appState && typeof parsed.appState === "object" ? parsed.appState : {};
-  const files = parsed.files && typeof parsed.files === "object" ? parsed.files : null;
+  const files = parsed.files && typeof parsed.files === "object"
+    ? sanitizeSceneFiles(parsed.files, sanitizeOptions)
+    : null;
   const layers = parsed.moss_layers && typeof parsed.moss_layers === "object"
     ? parsed.moss_layers
     : (parsed.layers && typeof parsed.layers === "object" ? parsed.layers : null);

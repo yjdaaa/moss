@@ -22,6 +22,7 @@ import {
   parseSvgLengthMm,
   parseUseReference,
   parseViewBox,
+  sanitizeSceneFiles,
   sanitizeStyleText,
   sanitizeSvgText,
   shapeFromSubpaths,
@@ -272,8 +273,8 @@ test("白色填充与描边单独标记，透明与彩色不标", () => {
 });
 
 test("样式清洗去掉外链与 @import；r80 统一导入提示区分展开、丢弃原因与跳过文字", () => {
-  assert.equal(sanitizeStyleText("@import url(http://x/a.css); .a{fill:url(#g)}"), " .a{fill:#000000}");
-  assert.equal(sanitizeStyleText("background:url( 'http://x' )"), "background:#000000");
+  assert.equal(sanitizeStyleText("@import url(http://x/a.css); .a{fill:url(#g)}"), ".a{fill:#000000}");
+  assert.equal(sanitizeStyleText("background:url( 'http://x' )"), "");
 
   // 兼容旧入参
   const legacy = ignoredSummary({ text: 2, image: 1, use: 0 });
@@ -344,17 +345,17 @@ test("r80 内存展开 <use>/<symbol>（viewBox 缩放、嵌套、transform 叠�
           '<use xlink:href="#sym" x="20" y="0" width="10" height="10"/>' +
         '</g>' +
       '</defs>' +
-      '<use href="#pair" transform="rotate(90)" x="5" y="10" fill="url(http://example.invalid/x)" onclick="evil()"/>' +
+      '<use href="#pair" transform="rotate(90)" x="5" y="10" fill="url(#g)" stroke="url(http://example.invalid/x)" onclick="evil()"/>' +
     '</svg>';
 
   const { svg, report } = miniSanitize(raw);
   assert.equal(report.useExpanded, 3, "外层 pair + 内层 2 个 sym 均已展开");
   assert.equal(report.preserveAspectRatioFallback, 2);
   assert.equal(report.useDroppedExternal, 0);
-  assert.doesNotMatch(svg, /<use|<symbol|onclick|onload|href|example\.invalid/i);
+  assert.doesNotMatch(svg, /<use|<symbol|onclick|onload|href|example\.invalid|stroke=/i);
   assert.match(svg, /transform="rotate\(90\) translate\(5 10\)"/, "叠加 transform 与 x/y 平移");
   assert.match(svg, /transform="scale\(0\.1\)"/, "symbol viewBox 100→10 缩放到 0.1");
-  assert.match(svg, /fill="#000000"/, "展开后属性仍走样式白名单清洗");
+  assert.match(svg, /fill="#000000"/, "展开后本地 url(#g) 仍按有填充清洗，外链 stroke 已丢弃");
   assert.equal((svg.match(/<rect\b/g) || []).length, 2, "展开得到 2 个矩形");
 });
 
@@ -584,4 +585,76 @@ test("摄像头参考底图：默认可选中半透明垫底、按镜像 / 旋�
   offerDrawReference({ dataUrl: "data:image/jpeg;base64,AA" });
   assert.equal(takeDrawReference()?.dataUrl, "data:image/jpeg;base64,AA");
   assert.equal(takeDrawReference(), null, "取一次即清空");
+});
+
+test("SVG 样式白名单：拦截转义、@规则、image-set、src、cross-fade、var()、注释拆分与外链 presentation 属性", () => {
+  const bypassCases = [
+    ["CSS 十六进制转义 url", "a{fill:\\75rl(https://x.test/a)}"],
+    ["CSS 十六进制转义 @import", '@\\69mport "https://x.test/a";'],
+    ["background image-set", 'a{background:image-set("https://x.test/a" 1x)}'],
+    ["注释拆分 @import", '@/*c*/import "https://x.test/a";'],
+    ["注释拆分 url", "a{fill:/*c*/url(/*d*/https://x.test/a)}"],
+    ["大写 @IMPORT 与 URL", '@IMPORT url("HTTPS://X.TEST/A"); A{FILL:URL(HTTPS://X.TEST/B)}'],
+    ["src() 函数", 'a{fill:src("https://x.test/a")}'],
+    ["cross-fade() 函数", 'a{fill:cross-fade(url(https://x.test/a), #000)}'],
+    ["@font-face 外链字体", '@font-face{font-family:x;src:url("https://x.test/font.woff2")}'],
+    ["自定义属性加 var()", ":root{--u:url(https://x.test/a)} a{fill:var(--u)}"],
+    ["带片段的外链 url", 'a{fill:url("https://x.test/a#grad")}'],
+    ["行内 style 转义与 image-set", 'fill:\\75rl(https://x.test/a); background:image-set("https://x.test/b" 1x)'],
+  ];
+  for (const [label, css] of bypassCases) {
+    const cleaned = sanitizeStyleText(css);
+    assert.doesNotMatch(cleaned, /x\.test|https?:|@import|@font-face|image-set|cross-fade|\bsrc\s*\(|\bvar\s*\(/i, `${label} 清洗后不得残留外链或危险语法: ${cleaned}`);
+  }
+
+  // 设计软件常规 class + <style> 与 url(#渐变) 语义必须保留
+  const designCss =
+    '.st0, .cls-1{fill:url(#渐变);stroke:#231815;stroke-width:1.5mm;stroke-opacity:0.8;fill-rule:evenodd;opacity:0.9;stroke-linejoin:round;stroke-miterlimit:4;stroke-linecap:butt;transform:translate(10px, 20px) rotate(45deg);background:image-set("https://x.test/bg" 1x)}';
+  const cleanedDesign = sanitizeStyleText(designCss);
+  assert.doesNotMatch(cleanedDesign, /x\.test|background|image-set/i);
+  assert.match(cleanedDesign, /fill:\s*#000000/i, "url(#渐变) 保留按有填充处理");
+  assert.match(cleanedDesign, /stroke:\s*(?:#231815|rgb\(35,\s*24,\s*21\))/i);
+  assert.match(cleanedDesign, /stroke-width:\s*1\.5mm/i);
+  assert.match(cleanedDesign, /fill-rule:\s*evenodd/i);
+  assert.match(cleanedDesign, /transform:\s*translate\(10px,\s*20px\)\s*rotate\(45deg\)/i);
+
+  // presentation 属性（fill / stroke 等）也检查外链与转义，仅保留本地 url(#渐变)
+  const attrSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">' +
+      '<style>@\\69mport "https://x.test/s.css"; .a{fill:\\75rl(https://x.test/f);background:image-set("https://x.test/bg" 1x)}</style>' +
+      '<rect class="a" x="0" y="0" width="10" height="10" fill="url(https://x.test/attr)" stroke="\\75rl(https://x.test/stroke)"/>' +
+      '<rect x="10" y="0" width="10" height="10" fill="url(#渐变)" stroke="url(https://x.test/ext#g)"/>' +
+    "</svg>";
+  const attrRes = miniSanitize(attrSvg);
+  const attrSvgWithoutNs = attrRes.svg.replaceAll('xmlns="http://www.w3.org/2000/svg"', "");
+  assert.doesNotMatch(attrSvgWithoutNs, /x\.test|https?:|image-set|@\\?69mport|\\75rl/i);
+  assert.match(attrRes.svg, /fill="#000000"/, "本地 url(#渐变) 仍映射为 #000000");
+
+  // 存盘 / 导入场景 files 中的 SVG data URL 必须重新清洗，外部 URL 条目丢弃，非 SVG 位图保持不变
+  const dirtySvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+      '<style>@\\69mport "https://x.test/s"; .x{fill:\\75rl(https://x.test/f);stroke:#000}</style>' +
+      '<script>evil()</script><rect class="x" width="10" height="10" fill="url(#渐变)"/>' +
+    "</svg>";
+  const dirtyB64 = `data:image/svg+xml;base64,${Buffer.from(dirtySvg, "utf8").toString("base64")}`;
+  const dirtyPct = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(dirtySvg)}`;
+  const cleanedFiles = sanitizeSceneFiles(
+    {
+      b64: { id: "b64", mimeType: "image/svg+xml", dataURL: dirtyB64 },
+      pct: { id: "pct", mimeType: "image/png", dataURL: dirtyPct },
+      ext: { id: "ext", mimeType: "image/png", dataURL: "https://x.test/leak.png" },
+      png: { id: "png", mimeType: "image/png", dataURL: "data:image/png;base64,AAAA" },
+    },
+    { DOMParserImpl: MiniDOMParser, XMLSerializerImpl: MiniXMLSerializer },
+  );
+  assert.equal(cleanedFiles.ext, undefined, "场景 files 不得保留外部 HTTP URL");
+  assert.equal(cleanedFiles.png?.dataURL, "data:image/png;base64,AAAA", "普通位图保持不变");
+  for (const key of ["b64", "pct"]) {
+    assert.equal(cleanedFiles[key]?.mimeType, "image/svg+xml");
+    const decoded = Buffer.from(cleanedFiles[key].dataURL.split(",")[1], "base64").toString("utf8");
+    const withoutNs = decoded.replaceAll('xmlns="http://www.w3.org/2000/svg"', "");
+    assert.doesNotMatch(withoutNs, /x\.test|https?:|<script|\\69mport|\\75rl/i);
+    assert.match(decoded, /fill="#000000"/);
+    assert.match(decoded, /stroke:#000/);
+  }
 });

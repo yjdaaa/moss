@@ -235,9 +235,7 @@ export function DrawPage({
   });
 
   const {
-    handleImportSceneFile,
-    handleImportSvgFile,
-    buildImportedVectorElement,
+    handleImportSceneFile, handleImportSvgFile, importVectorFile, buildImportedVectorElement,
     clearReferenceElements,
     exportScene,
     downloadPng,
@@ -624,7 +622,7 @@ export function DrawPage({
 
       <section className="m-draw-stage" ref={boardStageRef} data-testid="draw-stage">
         <DrawMaterialBoard api={excalidrawAPI} material={form.material} boardState={board} onOpenMaterial={() => setPanel("material")} />
-        <DrawBoardCanvas stageRef={boardStageRef} setExcalidrawAPI={setExcalidrawAPI} initialScene={initialScene} onChange={handleExcalidrawChange} />
+        <DrawBoardCanvas stageRef={boardStageRef} setExcalidrawAPI={setExcalidrawAPI} initialScene={initialScene} onChange={handleExcalidrawChange} onImportSvgFile={importVectorFile} />
         <DrawTools api={excalidrawAPI} stage={boardStageRef} open={setPanel} empty={empty && !hasReferenceBackdrop}
           onAi={() => setAiGenerateOpen(true)} warning={panel ? "" : drawSyncWarning} undoClear={canUndoClear ? undoClearCanvas : null}
           status={status} statusSticky={statusSticky} onDismissStatus={() => setStatus("")}
