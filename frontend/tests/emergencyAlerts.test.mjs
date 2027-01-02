@@ -11,8 +11,6 @@ const {
   formatEmergencyMachineLabel,
   resolveEmergencyConfirmSpec,
   sanitizeAirOffHint,
-  targetsMatchCanonical,
-  validateEmergencyConfirmStillValid,
 } = await ssrLoadModule("/src/shared/alerts/emergencyAlerts.js");
 const { EmergencyAlertBar } = await ssrLoadModule("/src/app/EmergencyAlertBar.jsx");
 const {
@@ -21,11 +19,14 @@ const {
   resolveDialog,
   showConfirm,
   showEstopResult,
+  showPrompt,
   subscribe,
 } = await ssrLoadModule("/src/ui/appDialog.js");
 const { computeCapsuleDockLayout } = await ssrLoadModule("/src/ui/capsuleMorph.js");
 const { useActiveJobs } = await ssrLoadModule("/src/jobs/useActiveJobs.js");
 const { useHomeData } = await ssrLoadModule("/src/features/home/useHomeData.js");
+const { useEmergencyAlerts } = await ssrLoadModule("/src/app/useEmergencyAlerts.js");
+const { JOB_WAKEUP_EVENT } = await ssrLoadModule("/src/api/client.js");
 
 test("排序与去重：停机未确认(1) > 手动关气泵(2) > 机器报警(3)，同类按先来后到稳定不跳动", () => {
   const order = new Map();
@@ -102,7 +103,7 @@ test("清单 #6/#15：不可确认态与报警禁用条件准确透出，无假�
 
 test("同 jobId 停机未确认 + 气泵未关合为一条（第 1 档），确认框带目标机器清单且默认焦点在取消", () => {
   const activeJobs = [
-    { jobId: "job-same", stateUnknown: true, target: "192.0.2.10:23", canAcknowledgeStop: true },
+    { jobId: "job-same", clearsAir: true, stateUnknown: true, target: "192.0.2.10:23", canAcknowledgeStop: true },
   ];
   const airAlerts = [
     { jobId: "job-same", target: "NETWORK:192.0.2.10:23", hint: "连接中断，请手动关闭气泵", canAcknowledge: true },
@@ -134,18 +135,9 @@ test("同 jobId 停机未确认 + 气泵未关合为一条（第 1 档），确�
   assert.deepEqual(noNameSpec.items, [{ label: "目标机器", value: "192.0.2.10:23" }]);
 });
 
-test("异 jobId 同机器规范匹配与异机隔离：停稳写明含气泵，只确认气泵不涉及停稳", () => {
-  assert.equal(targetsMatchCanonical("network:192.0.2.10:23", "192.0.2.10:23"), true);
-  assert.equal(targetsMatchCanonical("NETWORK:192.0.2.10", "tcp://192.0.2.10:23/"), true);
-  assert.equal(targetsMatchCanonical("network:MyHost.Local:23", "myhost.local"), true);
-  assert.equal(targetsMatchCanonical("network:[FE80::1]:23", "[fe80::1]"), true);
-  assert.equal(targetsMatchCanonical("serial:com3:115200", "COM3@115200"), true);
-  assert.equal(targetsMatchCanonical("serial://\\\\.\\com3@115200", "serial:COM3:115200"), true);
-  assert.equal(targetsMatchCanonical("serial:com3", "\\\\.\\COM3"), true);
-  assert.equal(targetsMatchCanonical("192.0.2.10:23", "192.0.2.11:23"), false);
-
+test("清除范围按后端字段显示，同机提醒单独确认气泵", () => {
   const activeJobs = [
-    { jobId: "halt-1", stateUnknown: true, target: "NETWORK:192.0.2.10", canAcknowledgeStop: true },
+    { jobId: "halt-1", clearsAir: true, stateUnknown: true, target: "NETWORK:192.0.2.10", canAcknowledgeStop: true },
   ];
   const airAlerts = [
     { jobId: "air-2", target: "192.0.2.10:23", hint: "请手动关闭气泵", canAcknowledge: true },
@@ -174,46 +166,6 @@ test("异 jobId 同机器规范匹配与异机隔离：停稳写明含气泵，�
     },
   );
   assert.doesNotMatch(otherSpec.message, /气泵/);
-});
-
-test("审查 #1：确认框打开期间状态变化（新增同任务/同机气泵、任务恢复、不可确认、换目标）必须拦截提交", () => {
-  const initialJobs = [{ jobId: "halt-1", stateUnknown: true, target: "192.0.2.10:23", canAcknowledgeStop: true }];
-  const [haltItem] = deriveEmergencyAlerts({ activeJobs: initialJobs, airAlerts: [] });
-  const initialSpec = resolveEmergencyConfirmSpec(haltItem, { activeJobs: initialJobs, airAlerts: [] });
-
-  // 1. 状态未变 → 允许提交
-  assert.equal(
-    validateEmergencyConfirmStillValid(haltItem, initialSpec, { activeJobs: initialJobs, airAlerts: [] }).valid,
-    true,
-  );
-  // 2. 弹窗期间同一任务新增气泵未关 → 规格改变，拦截
-  const withSameJobAir = validateEmergencyConfirmStillValid(haltItem, initialSpec, {
-    activeJobs: initialJobs,
-    airAlerts: [{ jobId: "halt-1", target: "192.0.2.10:23", hint: "请关气泵", canAcknowledge: true }],
-  });
-  assert.equal(withSameJobAir.valid, false);
-  assert.match(withSameJobAir.error, /状态刚变了/);
-
-  // 3. 弹窗期间同一台机器新增异编号气泵未关 → 确认范围改变，拦截
-  const withSameMachineAir = validateEmergencyConfirmStillValid(haltItem, initialSpec, {
-    activeJobs: initialJobs,
-    airAlerts: [{ jobId: "air-2", target: "NETWORK:192.0.2.10", hint: "请关气泵", canAcknowledge: true }],
-  });
-  assert.equal(withSameMachineAir.valid, false);
-
-  // 4. 弹窗期间任务已不在未知态（例如恢复运行） → 拦截
-  const resumed = validateEmergencyConfirmStillValid(haltItem, initialSpec, {
-    activeJobs: [{ jobId: "halt-1", stateUnknown: false, target: "192.0.2.10:23", canAcknowledgeStop: false }],
-    airAlerts: [],
-  });
-  assert.equal(resumed.valid, false);
-
-  // 5. 弹窗期间变为不可确认 → 拦截
-  const becameReadOnly = validateEmergencyConfirmStillValid(haltItem, initialSpec, {
-    activeJobs: [{ jobId: "halt-1", stateUnknown: true, target: "192.0.2.10:23", canAcknowledgeStop: false }],
-    airAlerts: [],
-  });
-  assert.equal(becameReadOnly.valid, false);
 });
 
 test("审查 #3：紧急确认插队到普通弹窗之前、急停结果之后，处理完后原弹窗回到队首", async () => {
@@ -256,7 +208,7 @@ test("审查 #3：紧急确认插队到普通弹窗之前、急停结果之后�
 
 test("审查 #2 & #4：useActiveJobs 严格以 acknowledged===true 与重读后端为准，不误删运行任务，真实不返回请求按超时中断", async () => {
   await withMockBrowser({}, async () => {
-    let serverJobs = [{ job_id: "job-1", state: "unknown", target: "192.0.2.10:23" }];
+    let serverJobs = [{ job_id: "job-1", state: "unknown", confirm_token: "token", target: "192.0.2.10:23" }];
     let serverAir = [];
     let getFail = false;
     let getCalls = 0;
@@ -319,7 +271,7 @@ test("审查 #2 & #4：useActiveJobs 严格以 acknowledged===true 与重读后�
       assert.equal(host.current().jobs[0].canCancel, true);
 
       // (2b) 后端返回 acknowledged:false 不算成功，并重读后端
-      serverJobs = [{ job_id: "job-2", state: "unknown", target: "192.0.2.10:23" }];
+      serverJobs = [{ job_id: "job-2", state: "unknown", confirm_token: "token", target: "192.0.2.10:23" }];
       await host.current().refreshNow();
       ackMode = "ack-false";
       const getsBeforeFalse = getCalls;
@@ -431,7 +383,7 @@ test("审查 #8：useHomeData.unlockAlarm 允许解除时确认后恰好发一�
       // 1. 允许解除：确认框展示目标机器、默认焦点取消，确认后恰好发出 1 次 unlock 请求
       host.render({ jobs: currentJobs });
       assert.equal(host.current().unlockDisabled, false);
-      const unlockPromise = host.current().unlockAlarm({
+      const unlockPromise = host.current().unlockAlarm({ unlockToken: "alarm",
         machineLabel: "客厅雕刻机（192.0.2.10:23）",
       });
       await flushTick(10);
@@ -450,12 +402,13 @@ test("审查 #8：useHomeData.unlockAlarm 允许解除时确认后恰好发一�
       assert.equal(safePosts.length, 1, "允许解除时必须恰好发一次 unlock 请求");
       assert.equal(safePosts[0].action, "unlock");
       assert.equal(safePosts[0].confirmed, true);
+      assert.equal(safePosts[0].unlock_token, "alarm");
 
       // 2. 有运行任务在跑：按钮禁用且发出 0 次请求
       currentJobs = [{ jobId: "run-1", workflowId: "wf-1", stateUnknown: false, target: "192.0.2.10:23" }];
       host.render({ jobs: currentJobs });
       assert.equal(host.current().unlockDisabled, true);
-      const blockedRes = await host.current().unlockAlarm({ machineLabel: "客厅雕刻机（192.0.2.10:23）" });
+      const blockedRes = await host.current().unlockAlarm({ unlockToken: "alarm", machineLabel: "客厅雕刻机（192.0.2.10:23）" });
       assert.equal(blockedRes.ok, false);
       assert.equal(safePosts.length, 1, "有任务在跑时不得发出 unlock 请求");
     } finally {
@@ -488,3 +441,260 @@ test("清单 #5/#11/#16：失败原因就地显示、忙碌锁按钮、含读屏
   assert.match(html, /客厅机（192\.0\.2\.10:23）/);
   assert.match(html, /disabled=""/);
 });
+
+test("第 2 轮 #4 & #5：确认不占用任务控制 busy；refreshNow 被新轮询接替时等待最新结果不误报失败", async () => {
+  await withMockBrowser({}, async ({ win }) => {
+    let serverJobs = [{ job_id: "job-r2-5", state: "unknown", confirm_token: "token", target: "192.0.2.10:23" }];
+    let getSeq = 0;
+    let holdSecondGet = null;
+    let releaseAck = null;
+
+    const host = createHookHost(() =>
+      useActiveJobs({
+        activeJobCount: 0,
+        pollMs: 60_000,
+        getJsonFn: async (_url, options = {}) => {
+          const seq = ++getSeq;
+          if (seq === 2) {
+            return new Promise((resolve) => {
+              holdSecondGet = () => resolve({ ok: true, data: { success: true, result: { can_acknowledge_stop: true, jobs: serverJobs, manual_air_off_alerts: [] } } });
+              options.signal?.addEventListener("abort", () => {
+                resolve({ ok: false, status: 0, data: { success: false, result: "aborted" } });
+              }, { once: true });
+            });
+          }
+          return {
+            ok: true,
+            data: {
+              success: true,
+              result: {
+                can_acknowledge_stop: true,
+                jobs: serverJobs,
+                manual_air_off_alerts: [],
+              },
+            },
+          };
+        },
+        postJsonFn: async () => {
+          await new Promise((resolve) => { releaseAck = resolve; });
+          serverJobs = [];
+          return { ok: true, data: { success: true, result: { acknowledged: true, air_off_acknowledged: false } } };
+        },
+      }),
+    );
+
+    try {
+      host.render({});
+      await flushTick(20);
+      assert.equal(host.current().jobs.length, 1);
+
+      // (#4) 确认请求与重读挂起期间，任务控制 busy 必须保持 false，独立 ackBusy 为 true
+      const ackPromise = host.current().acknowledgeStop(host.current().jobs[0]);
+      await flushTick(10);
+      assert.equal(host.current().busy, false, "红条确认不得占用任务控制的 busy");
+      assert.equal(host.current().ackBusy, true, "红条确认应使用独立的 ackBusy");
+
+      // 放行 POST，进入重读 GET #2（挂起），期间触发一次 JOB_WAKEUP_EVENT 启动 GET #3 接替 GET #2
+      releaseAck();
+      await flushTick(10);
+      assert.equal(typeof holdSecondGet, "function", "应进入重读 GET #2");
+      assert.equal(host.current().busy, false, "重读期间任务控制 busy 仍须保持 false");
+
+      win.dispatchEvent(new Event(JOB_WAKEUP_EVENT));
+      const ackRes = await ackPromise;
+      assert.equal(ackRes.ok, true, `重读被新轮询接替时必须等待最新结果并判成功，实际：${JSON.stringify(ackRes)}`);
+      assert.equal(host.current().jobs.length, 0);
+      assert.equal(host.current().ackBusy, false);
+
+      assert.equal(await host.current().refreshNow(), true);
+    } finally {
+      host.unmount();
+    }
+  });
+});
+
+test("第 2 轮顺手：单机急停确认框排在红条确认前；输入框被插队后保留草稿值", async () => {
+  resetDialogs();
+  const unsub = subscribe(() => {});
+  try {
+    // 1. 单机急停确认框（confirmsEstop:true）打开时，红条确认入队后急停确认仍在队首
+    const pEstopConfirm = showConfirm("急停会立刻发 0x18", {
+      title: "急停？",
+      danger: true,
+      confirmsEstop: true,
+      confirmText: "急停",
+    });
+    const estopConfirmId = getCurrentDialog().id;
+
+    const pEmergency = showConfirm("请确认停稳", {
+      title: "确认设备已停稳？",
+      priority: "emergency",
+      defaultFocus: "cancel",
+    });
+    assert.equal(
+      getCurrentDialog().id,
+      estopConfirmId,
+      "单机急停确认框打开时点红条，急停确认必须仍在最前",
+    );
+    resolveDialog(estopConfirmId, false);
+    assert.equal(await pEstopConfirm, false);
+    const emgDlg = getCurrentDialog();
+    assert.equal(emgDlg.title, "确认设备已停稳？");
+    resolveDialog(emgDlg.id, false);
+    assert.equal(await pEmergency, false);
+
+    // 2. 反过来：红条确认开着时，单机急停确认也能插到红条确认之前
+    const pEmg2 = showConfirm("请确认停稳", { title: "红条确认", priority: "emergency" });
+    const pEstop2 = showConfirm("急停？", { title: "单机急停", confirmsEstop: true, danger: true });
+    assert.equal(getCurrentDialog().title, "单机急停", "单机急停确认优先级必须高于红条确认");
+    resolveDialog(getCurrentDialog().id, false);
+    await pEstop2;
+    resolveDialog(getCurrentDialog().id, false);
+    await pEmg2;
+
+    // 3. 输入框弹窗记录草稿后被红条确认插队，结束后回到原输入框且已输入内容保留
+    const pPrompt = showPrompt("输入串口号", { title: "手动输入串口号", defaultValue: "COM3" });
+    const promptDlg = getCurrentDialog();
+    const { setDialogDraftValue } = await ssrLoadModule("/src/ui/appDialog.js");
+    assert.equal(typeof setDialogDraftValue, "function");
+    setDialogDraftValue(promptDlg.id, "COM9");
+    const pEmg3 = showConfirm("请确认关气泵", { title: "确认已关闭气泵？", priority: "emergency" });
+    assert.equal(getCurrentDialog().title, "确认已关闭气泵？");
+    resolveDialog(getCurrentDialog().id, false);
+    await pEmg3;
+    const restored = getCurrentDialog();
+    assert.equal(restored.id, promptDlg.id);
+    assert.equal(restored.draftValue, "COM9", "输入框被红条确认插队后，已输入内容必须保留");
+    resolveDialog(restored.id, restored.draftValue);
+    assert.equal(await pPrompt, "COM9");
+  } finally {
+    resetDialogs();
+    unsub();
+  }
+});
+
+const { announceEstopPressed, onEstopPressed } = await ssrLoadModule("/src/shared/job/estopBus.js");
+const { abandonDialogs } = await ssrLoadModule("/src/ui/appDialog.js");
+const { refreshDesktopSession, clearDesktopSession } = await ssrLoadModule("/src/shared/api/authSession.js");
+
+for (const kind of ["halt", "alarm"]) {
+  test(`红条 ${kind} 直交原凭证，急停作废、会话刷新超时不补发，409 就地重读`, { timeout: 10000 }, async () => {
+    await withMockBrowser({}, async ({ win }) => {
+      const calls = [];
+      const reads = [];
+      const oldFetch = globalThis.fetch;
+      const unsub = subscribe(() => {});
+      const off = onEstopPressed(abandonDialogs);
+      const target = "192.0.2.10:23";
+      let token = "first";
+      let rejected = false;
+      let hung = false;
+      let release;
+      const session = "a".repeat(64);
+      win.__TAURI__ = { core: { invoke: async () => session } };
+      globalThis.fetch = async (path, init) => {
+        if (path === "/api/jobs/stop-targets") {
+          reads.push(token);
+          const jobs = kind === "halt" ? [{ job_id: "one", target, state: "unknown", confirm_token: token, clears_stop: true, clears_air: token === "changed" }] : [];
+          return Response.json({ success: true, result: { jobs, manual_air_off_alerts: [], can_acknowledge_stop: true } });
+        }
+        if (path === "/api/machines") return Response.json({ success: true, result: { machines: [] } });
+        calls.push({ body: JSON.parse(init.body), reads: reads.length });
+        if (hung) return new Promise(() => {});
+        return Response.json({ success: false, detail: { error_code: rejected ? "desktop_session_invalid" : "state_changed" } }, { status: rejected ? 403 : 409 });
+      };
+      const connectionStatus = {
+        connected: true, checkedAt: 1, targetKey: "network:" + target,
+        liveStatus: { state: "Alarm", target_key: "network:" + target, unlock_token: "alarm" },
+      };
+      const host = createHookHost(() => {
+        const jobs = useActiveJobs({ activeJobCount: 0, pollMs: 60000, ackTimeoutMs: 180 });
+        const homeData = useHomeData({
+          connectionStatus, connectionForm: { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23" },
+          activeJobsState: jobs, enabled: false, unlockTimeoutMs: 180,
+        });
+        const alerts = useEmergencyAlerts({ activeJobs: jobs.jobs, airAlerts: jobs.airAlerts, connectionStatus, homeData });
+        return { jobs, alerts, homeData };
+      });
+      const open = () => {
+        const { alerts } = host.current();
+        const entry = alerts.items.find((item) => item.kind === kind);
+        assert.ok(entry);
+        return alerts.onAction(entry);
+      };
+      try {
+        host.render({});
+        await flushTick(20);
+        const first = open();
+        assert.equal(getCurrentDialog().defaultFocus, "cancel");
+        announceEstopPressed();
+        await first;
+        assert.equal(getCurrentDialog(), null);
+        const second = open();
+        resolveDialog(getCurrentDialog().id, true);
+        announceEstopPressed();
+        await second;
+        assert.equal(calls.length, 0);
+
+        const third = open();
+        token = "changed";
+        const before = reads.length;
+        resolveDialog(getCurrentDialog().id, true);
+        await third;
+        await flushTick();
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].reads, before, "提交前不得预读");
+        assert.equal(kind === "halt" ? calls[0].body.confirm_token : calls[0].body.unlock_token, kind === "halt" ? "first" : "alarm");
+        assert.ok(reads.length > before);
+        assert.ok(Object.values(host.current().alerts.errorsById).includes("状态刚变了，请重新核对"));
+        assert.equal(getCurrentDialog(), null);
+
+        rejected = true;
+        await refreshDesktopSession();
+        win.__TAURI__.core.invoke = () => new Promise((resolve) => { release = () => resolve(session); });
+        const fourth = open();
+        if (kind === "halt") assert.match(getCurrentDialog().message, /气泵已手动关闭/);
+        resolveDialog(getCurrentDialog().id, true);
+        await flushTick(20);
+        assert.equal(typeof release, "function");
+        announceEstopPressed();
+        release();
+        await fourth;
+        assert.equal(calls.length, 2, "急停后不可补发被拒绝的请求");
+
+        const fifth = open();
+        resolveDialog(getCurrentDialog().id, true);
+        await fifth;
+        await flushTick();
+        assert.equal(host.current().jobs.ackBusy, false);
+        assert.equal(host.current().alerts.busyId, "");
+        assert.equal(host.current().homeData.busyAction, "");
+        assert.match(Object.values(host.current().alerts.errorsById).join(), /不知道有没有处理成功/);
+        release();
+        await flushTick(20);
+        assert.equal(calls.length, 3, "超时后会话恢复不可再发");
+
+        hung = true;
+        const beforeHang = reads.length;
+        const sixth = open();
+        resolveDialog(getCurrentDialog().id, true);
+        await sixth;
+        await flushTick();
+        assert.equal(calls.length, 4, "请求一直无响应也只发一次");
+        assert.ok(reads.length > beforeHang);
+        assert.equal(host.current().jobs.ackBusy, false);
+        assert.equal(host.current().alerts.busyId, "");
+        assert.equal(host.current().homeData.busyAction, "");
+        assert.match(Object.values(host.current().alerts.errorsById).join(), /不知道有没有处理成功/);
+      } finally {
+        release?.();
+        off();
+        unsub();
+        resetDialogs();
+        clearDesktopSession();
+        host.unmount();
+        globalThis.fetch = oldFetch;
+      }
+    });
+  });
+}

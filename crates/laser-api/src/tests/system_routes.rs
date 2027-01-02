@@ -4193,9 +4193,9 @@ fn r81_connection_check_preserves_connected_on_active_busy_uncertain_and_clears_
         assert_eq!(st_busy, 200, "{body_busy}");
         assert!(service.is_laser_connected(), "Busy 时不得清掉已连接标记");
     }
-
     // 5. Uncertain（待确认停机任务）检查同一目标：保持 true 不清零
     let uncertain_job = std::sync::Arc::new(crate::jobs::UncertainJob {
+        generation: Default::default(),
         workflow_id: "wf-uncertain-1".into(),
         mode: "network",
         target: target1.clone(),
@@ -5064,6 +5064,7 @@ fn connection_disconnect_presence_and_single_channel_probe_guards() {
     service.uncertain_jobs.lock().unwrap().insert(
         "wf-busy".into(),
         Arc::new(crate::jobs::UncertainJob {
+            generation: Default::default(),
             workflow_id: "wf-busy".into(),
             mode: "network",
             target: net_spec.canonical_target_key(),
@@ -5852,7 +5853,6 @@ fn presence_retry_unknown_busy_lost_and_unbound_launch_busy_semantics() {
     assert_eq!(pres_single_blip["connected"], true, "{pres_single_blip}");
     assert_eq!(pres_single_blip["lost"], false, "{pres_single_blip}");
     assert!(service.is_laser_connected());
-
     // A2：连续两次失败（fail_budget=2）才判定掉线并清零 laser_connected
     fail_budget.store(2, std::sync::atomic::Ordering::Release);
     let pres_double_fail =
@@ -5860,10 +5860,10 @@ fn presence_retry_unknown_busy_lost_and_unbound_launch_busy_semantics() {
     assert_eq!(pres_double_fail["connected"], false, "{pres_double_fail}");
     assert_eq!(pres_double_fail["lost"], true, "{pres_double_fail}");
     assert!(!service.is_laser_connected());
-
     // A3：重新置为已连接，待确认任务 connection_lost=false 时返回 connected=null；connection_lost=true 时直接落为掉线
     service.set_laser_connected_spec(&net_spec);
     let uncertain_job = Arc::new(crate::jobs::UncertainJob {
+        generation: Default::default(),
         workflow_id: "wf-uncertain-a3".into(),
         mode: "network",
         target: net_spec.canonical_target_key(),

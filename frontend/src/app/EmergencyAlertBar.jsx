@@ -278,13 +278,6 @@ export function EmergencyAlertBar({
           data-testid="emergency-alert-bar"
           data-emergency-kind={primary.kind}
           data-emergency-count={list.length}
-          onKeyDown={(e) => {
-            if (e.key === "Escape" && expanded) {
-              e.preventDefault();
-              e.stopPropagation();
-              setExpanded(false);
-            }
-          }}
         >
           <div ref={headRef} id="emergency-alert-bar-head" className="m-emg-bar">
             <div className="m-emg-main">

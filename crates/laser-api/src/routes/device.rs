@@ -110,6 +110,12 @@ impl ApiService {
                 Ok(a) => a,
                 Err(e) => return http_json(400, failure(format!("参数解析失败: {e}"), None)),
             };
+        if args.action.trim().eq_ignore_ascii_case("unlock")
+            && object.contains_key("unlock_token")
+            && args.unlock_token.is_none()
+        {
+            return http_json(400, failure("解除报警凭证不能为空", None));
+        }
         if self.is_shutdown_requested()
             && !laser_contracts::is_safe_action_stop_or_halt(&args.action)
         {
@@ -280,6 +286,14 @@ impl ApiService {
             let (status, body) = rejection.into_http_error();
             self.finish_r3_authority(&authority, &Err((status, body.clone())), None);
             return http_json(status, body);
+        }
+        if !res.success && res.detail.as_deref() == Some("state_changed") {
+            let body = failure(
+                res.result,
+                Some(serde_json::json!({"error_code":"state_changed"})),
+            );
+            self.finish_r3_authority(&authority, &Err((409, body.clone())), None);
+            return http_json(409, body);
         }
         let outcome: Result<serde_json::Value, (u16, serde_json::Value)> = if res.success {
             Ok(serde_json::Value::Null)

@@ -73,7 +73,7 @@ test("useActiveJobs：取消先确认、走边框暂停/停止免确认而继续
     let confirmAnswer = false;
     let resolveConfirm = null;
 
-    let serverAir = [{ job_id: "wf-air", target: "COM3", hint: "请关气泵", can_acknowledge: true }];
+    let serverAir = [{ confirm_token: "air", job_id: "wf-air", target: "COM3", hint: "请关气泵", can_acknowledge: true }];
     const host = createHookHost(() =>
       useActiveJobs({
         activeJobCount: 0,
@@ -161,7 +161,7 @@ test("useActiveJobs：取消先确认、走边框暂停/停止免确认而继续
       await host.current().acknowledgeAirOff(airAlert);
       await flushTick(10);
       assert.equal(posts.at(-1).url, "/api/jobs/acknowledge-stop");
-      assert.deepEqual(posts.at(-1).body, { job_id: "wf-air", confirmed: true });
+      assert.deepEqual(posts.at(-1).body, { job_id: "wf-air", confirmed: true, confirm_token: "air" });
       assert.equal(host.current().airAlerts.length, 0);
     } finally {
       host.unmount();

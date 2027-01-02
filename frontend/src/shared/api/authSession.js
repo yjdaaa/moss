@@ -237,7 +237,9 @@ export async function fetchWithDesktopSession(fetchImpl, input, init = {}, stora
   if (!desktopSession || !(await isDesktopSessionRejected(response))) {
     return response;
   }
+  if (init.signal?.aborted) return response;
   await refreshDesktopSession();
+  if (init.signal?.aborted) return response;
   if (estopPressCount() !== pressCount && !canRetryAfterEstop(input, init)) return response;
   return fetchWithAuth(fetchImpl, input, init, storage);
 }

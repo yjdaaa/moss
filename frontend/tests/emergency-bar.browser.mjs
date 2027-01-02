@@ -77,11 +77,11 @@ try {
       viewport: { width: 1440, height: 900 },
       theme: "light",
       jobs: [
-        { job_id: "halt-a", state: "unknown", target: "192.0.2.10:23" },
-        { job_id: "halt-b", state: "unknown", target: "192.0.2.11:23" },
+        { job_id: "halt-a", state: "unknown", confirm_token: "stop", target: "192.0.2.10:23" },
+        { job_id: "halt-b", state: "unknown", confirm_token: "stop", target: "192.0.2.11:23" },
       ],
       airOff: [
-        { job_id: "air-c", target: "192.0.2.12:23", manual_air_off_hint: "连接中断，请手动关闭气泵" },
+        { job_id: "air-c", target: "192.0.2.12:23", confirm_token: "air", manual_air_off_hint: "连接中断，请手动关闭气泵" },
       ],
       handler(reqPath, body, state) {
         if (reqPath === "/api/machines") return { machines: MACHINES };
@@ -174,7 +174,7 @@ try {
       // 清单 #16：读屏播报只在最急条变化时更新，计数变化（新增次急的报警）不改播报文字
       const liveTextBefore = await page.getByTestId("emergency-alert-live").textContent();
       assert.match(liveTextBefore || "", /停机结果未确认|已经按了急停/);
-      st.live = { state: "Alarm", raw: "<Alarm|Pn:E>", pins: "E", non_idle: true, target_key: "network:192.0.2.10:23" };
+      st.live = { state: "Alarm", unlock_token: "alarm", raw: "<Alarm|Pn:E>", pins: "E", non_idle: true, target_key: "network:192.0.2.10:23" };
       await wake(page);
       await page.getByTestId("emergency-more-toggle").filter({ hasText: "还有 3 条" }).waitFor({ timeout: 5_000 });
       assert.equal(await page.getByTestId("emergency-alert-live").textContent(), liveTextBefore, "仅计数增加时不得反复改写读屏播报");
@@ -204,13 +204,15 @@ try {
       await page.getByTestId("emergency-primary-action").click();
       const dlgOk = page.getByTestId("app-dialog");
       await dlgOk.waitFor();
+      const callsInFlight = ackCalls.length;
+      const started = page.waitForRequest((req) => req.url().endsWith("/api/jobs/acknowledge-stop"));
       await dlgOk.locator('[data-dialog-action="confirm"]').click();
+      await started;
       await dlgOk.waitFor({ state: "detached" });
       // 请求在途中按钮禁用，再次点击不得重发
-      const callsInFlight = ackCalls.length;
       assert.equal(await page.getByTestId("emergency-primary-action").isDisabled(), true, "确认进行中按钮必须禁用");
       await page.getByTestId("emergency-primary-action").click({ force: true });
-      assert.equal(ackCalls.length, callsInFlight, "忙碌期间不得重复提交");
+      assert.equal(ackCalls.length, callsInFlight + 1, "忙碌期间不得重复提交");
       releaseAck();
       holdAck = null;
 
@@ -292,7 +294,7 @@ try {
       const confirmBtnBefore = await confirmDlg.locator('[data-dialog-action="confirm"]').boundingBox();
 
       // 确认框开着时突发紧急提醒（气泵未关）：
-      st.airOff = [{ job_id: "air-modal-1", target: "192.0.2.10:23", manual_air_off_hint: "连接中断，请手动关闭气泵" }];
+      st.airOff = [{ job_id: "air-modal-1", target: "192.0.2.10:23", confirm_token: "air", manual_air_off_hint: "连接中断，请手动关闭气泵" }];
       await wake(page);
       const bar = page.locator("#emergency-alert-bar");
       await bar.waitFor({ state: "visible", timeout: 10_000 });
@@ -370,7 +372,7 @@ try {
       await apCard.waitFor({ state: "visible", timeout: 10_000 });
       const approveBefore = await page.locator("#approval-approve").boundingBox();
       // 审批卡开着时突发紧急提醒（气泵未关）：红条可达、审批卡不关、同意按钮纵向位移 ≤ 1px
-      st.airOff = [{ job_id: "air-ap-1", target: "192.0.2.10:23", manual_air_off_hint: "请手动关闭气泵" }];
+      st.airOff = [{ job_id: "air-ap-1", target: "192.0.2.10:23", confirm_token: "air", manual_air_off_hint: "请手动关闭气泵" }];
       await wake(page);
       await bar.waitFor({ state: "visible", timeout: 5_000 });
       await page.waitForTimeout(150);
@@ -401,7 +403,7 @@ try {
         lines_sent: 10,
         total_lines: 100,
       }];
-      st.live = { state: "Alarm", raw: "<Alarm>", non_idle: true, target_key: "network:192.0.2.10:23" };
+      st.live = { state: "Alarm", unlock_token: "alarm", raw: "<Alarm>", non_idle: true, target_key: "network:192.0.2.10:23" };
       await wake(page);
       await bar.filter({ hasText: "雕刻机报警了" }).waitFor({ timeout: 5_000 });
       const unlockBtn = page.getByTestId("emergency-primary-action");
@@ -429,8 +431,8 @@ try {
       theme: cfg.theme,
       touch: cfg.touch,
       airOff: [
-        { job_id: "air-vp-1", target: "192.0.2.10:23", manual_air_off_hint: "连接中断，请手动关闭气泵" },
-        { job_id: "air-vp-2", target: "192.0.2.11:23", manual_air_off_hint: "连接中断，请手动关闭气泵" },
+        { job_id: "air-vp-1", target: "192.0.2.10:23", confirm_token: "air", manual_air_off_hint: "连接中断，请手动关闭气泵" },
+        { job_id: "air-vp-2", target: "192.0.2.11:23", confirm_token: "air", manual_air_off_hint: "连接中断，请手动关闭气泵" },
       ],
       handler(reqPath, body, state) {
         if (reqPath === "/api/machines") return { machines: MACHINES };
@@ -499,11 +501,11 @@ try {
       viewport: { width: 1440, height: 900 },
       theme: "light",
       jobs: [
-        { job_id: "job-both", state: "unknown", target: "192.0.2.10:23" },
+        { job_id: "job-both", clears_air: true, state: "unknown", confirm_token: "stop", target: "192.0.2.10:23" },
       ],
       airOff: [
-        { job_id: "job-both", target: "NETWORK:192.0.2.10", manual_air_off_hint: "连接中断，请手动关闭气泵" },
-        { job_id: "air-other", target: "192.0.2.11:23", manual_air_off_hint: "书房机请手动关闭气泵" },
+        { job_id: "job-both", target: "NETWORK:192.0.2.10", confirm_token: "air", manual_air_off_hint: "连接中断，请手动关闭气泵" },
+        { job_id: "air-other", target: "192.0.2.11:23", confirm_token: "air", manual_air_off_hint: "书房机请手动关闭气泵" },
       ],
       handler(reqPath, body, state) {
         if (reqPath === "/api/machines") return { machines: MACHINES };
@@ -552,17 +554,17 @@ try {
       await dlg1.locator('[data-dialog-action="confirm"]').click();
       await dlg1.waitFor({ state: "detached" });
 
-      assert.deepEqual(ackCalls.at(-1), { job_id: "job-both", confirmed: true });
+      assert.deepEqual(ackCalls.at(-1), { job_id: "job-both", confirmed: true, confirm_token: "stop" });
       // 只清了 job-both，书房机 air-other 仍留在红条里
       await bar.filter({ hasText: "书房雕刻机（192.0.2.11:23）" }).waitFor({ timeout: 5_000 });
       assert.equal(await bar.getAttribute("data-emergency-count"), "1");
 
       // (2) 不同 jobId、同一台机器（含前缀/大小写差异）+ 另一台机器 air-other：
       st.recent = [];
-      st.jobs = [{ job_id: "halt-same-m", state: "unknown", target: "NETWORK:192.0.2.10" }];
+      st.jobs = [{ job_id: "halt-same-m", clears_air: true, state: "unknown", confirm_token: "stop", target: "NETWORK:192.0.2.10" }];
       st.airOff = [
-        { job_id: "air-same-m", target: "192.0.2.10:23", manual_air_off_hint: "客厅机请关气泵" },
-        { job_id: "air-other", target: "192.0.2.11:23", manual_air_off_hint: "书房机请关气泵" },
+        { job_id: "air-same-m", target: "192.0.2.10:23", confirm_token: "air", manual_air_off_hint: "客厅机请关气泵" },
+        { job_id: "air-other", target: "192.0.2.11:23", confirm_token: "air", manual_air_off_hint: "书房机请关气泵" },
       ];
       await wake(page);
       await bar.waitFor({ state: "visible", timeout: 5_000 });
@@ -581,7 +583,7 @@ try {
       assert.doesNotMatch(dlg3aText, /激光已熄灭/, "异 jobId 只确认气泵时不得宣称清除停稳");
       await dlg3a.locator('[data-dialog-action="confirm"]').click();
       await dlg3a.waitFor({ state: "detached" });
-      assert.deepEqual(ackCalls.at(-1), { job_id: "air-same-m", confirmed: true });
+      assert.deepEqual(ackCalls.at(-1), { job_id: "air-same-m", confirmed: true, confirm_token: "air" });
       await page.waitForFunction(
         () => document.getElementById("emergency-alert-bar")?.getAttribute("data-emergency-count") === "2",
         null,
@@ -591,8 +593,8 @@ try {
 
       // (2b) 恢复同机异编号气泵 air-same-m-2，现在点 halt-same-m 的「已确认停稳」：确认框写明含气泵，确认后同机两条都清、书房机 air-other 仍留着
       st.airOff = [
-        { job_id: "air-same-m-2", target: "192.0.2.10:23", manual_air_off_hint: "客厅机请关气泵" },
-        { job_id: "air-other", target: "192.0.2.11:23", manual_air_off_hint: "书房机请关气泵" },
+        { job_id: "air-same-m-2", target: "192.0.2.10:23", confirm_token: "air", manual_air_off_hint: "客厅机请关气泵" },
+        { job_id: "air-other", target: "192.0.2.11:23", confirm_token: "air", manual_air_off_hint: "书房机请关气泵" },
       ];
       await wake(page);
       await page.waitForFunction(
@@ -614,7 +616,7 @@ try {
       assert.match(dlg3bText, /气泵已手动关闭/);
       await dlg3b.locator('[data-dialog-action="confirm"]').click();
       await dlg3b.waitFor({ state: "detached" });
-      assert.deepEqual(ackCalls.at(-1), { job_id: "halt-same-m", confirmed: true });
+      assert.deepEqual(ackCalls.at(-1), { job_id: "halt-same-m", confirmed: true, confirm_token: "stop" });
       await bar.filter({ hasText: "书房雕刻机（192.0.2.11:23）" }).waitFor({ timeout: 5_000 });
       assert.equal(await bar.getAttribute("data-emergency-count"), "1", "确认客厅机停稳只清客厅机停稳与气泵，书房机不受影响");
       assert.deepEqual(st.errors, []);
@@ -638,13 +640,14 @@ try {
     const ackCalls = [];
     const safeActions = [];
     let failSecondJobId = "";
+    let pendingAir;
     let textGenSeq = 0;
     let sentWfId = "";
     const { context, page, st, open } = await openApp(env, {
       kind: "desktop",
       viewport: { width: 1440, height: 900 },
       theme: "light",
-      jobs: [{ job_id: "halt-stale", state: "unknown", target: "192.0.2.10:23" }],
+      jobs: [{ job_id: "halt-stale", state: "unknown", confirm_token: "stop", target: "192.0.2.10:23" }],
       airOff: [],
       handler(reqPath, body, state) {
         if (reqPath === "/api/machines") return { machines: MACHINES };
@@ -657,12 +660,24 @@ try {
         }
         if (reqPath === "/api/jobs/acknowledge-stop") {
           ackCalls.push(body);
+          if (body.job_id === "air-dock-1") {
+            return pendingAir.then(() => {
+              state.airOff = [];
+              return { acknowledged: true, air_off_acknowledged: true };
+            });
+          }
+          if (body.job_id === "halt-stale" && body.confirm_token !== state.jobs[0].confirm_token) {
+            return { httpStatus: 409, body: { success: false, detail: { error_code: "state_changed" } } };
+          }
           if (failSecondJobId && body.job_id === failSecondJobId) {
             return { httpStatus: 500, body: { success: false, result: "书房机通信失败" } };
           }
           state.jobs = state.jobs.filter((j) => j.job_id !== body.job_id);
           state.airOff = state.airOff.filter((a) => a.job_id !== body.job_id);
           return { acknowledged: true, air_off_acknowledged: true };
+        }
+        if (reqPath === "/api/workflow" && body.action === "cancel" && body.workflow_id === "wf-r2") {
+          return { httpStatus: 503, body: { success: false, result: "书房机断线" } };
         }
         if (reqPath === "/api/workflow" && body.action === "confirm_send") {
           sentWfId = body.workflow_id;
@@ -697,7 +712,8 @@ try {
 
       // (#7) 同任务新增气泵危险 → 读屏播报更新且按钮进入 650ms 防连点保护
       const liveBeforeUpgrade = await page.getByTestId("emergency-alert-live").textContent();
-      st.airOff = [{ job_id: "halt-stale", target: "192.0.2.10:23", manual_air_off_hint: "请手动关闭气泵" }];
+      Object.assign(st.jobs[0], { confirm_token: "both", clears_air: true });
+      st.airOff = [{ job_id: "halt-stale", target: "192.0.2.10:23", confirm_token: "air", manual_air_off_hint: "请手动关闭气泵" }];
       await wake(page);
       await bar.filter({ hasText: "已确认停稳并关气泵" }).waitFor({ timeout: 5_000 });
       const liveAfterUpgrade = await page.getByTestId("emergency-alert-live").textContent();
@@ -714,22 +730,25 @@ try {
         { timeout: 3_000 },
       );
 
-      // (#1) 确认框打开期间状态变化（撤掉气泵只留停稳）→ 点确认后拦截提交并就地提示“状态刚变了，请重新核对”
+      // (#1) 确认框打开期间状态变化（撤掉气泵只留停稳）→ 提交原凭证后由后端拒绝并就地提示“状态刚变了，请重新核对”
       const acksBeforeStale = ackCalls.length;
       await page.getByTestId("emergency-primary-action").click();
       const staleDlg = page.getByTestId("app-dialog");
       await staleDlg.waitFor();
       st.airOff = [];
-      await wake(page);
-      await page.waitForTimeout(150);
+      Object.assign(st.jobs[0], { confirm_token: "new-stop", clears_air: false });
       await staleDlg.locator('[data-dialog-action="confirm"]').click();
       await staleDlg.waitFor({ state: "detached" });
-      assert.equal(ackCalls.length, acksBeforeStale, "确认期间状态已变必须拦截提交");
       await page.getByTestId("emergency-alert-error").filter({ hasText: "状态刚变了，请重新核对" }).waitFor({ timeout: 5_000 });
 
+      assert.equal(ackCalls.length, acksBeforeStale + 1);
+      assert.equal(ackCalls.at(-1).confirm_token, "both", "只提交打开弹窗时的凭证");
+      await bar.filter({ hasText: "已确认停稳" }).waitFor();
+      assert.equal(await staleDlg.count(), 0);
+
       // (#4) 次条失败时自动重新展开并可见
-      st.jobs = [{ job_id: "halt-stale", state: "unknown", target: "192.0.2.10:23" }];
-      st.airOff = [{ job_id: "air-fail-2", target: "192.0.2.11:23", manual_air_off_hint: "书房机气泵未关" }];
+      st.jobs = [{ job_id: "halt-stale", state: "unknown", confirm_token: "stop", target: "192.0.2.10:23" }];
+      st.airOff = [{ job_id: "air-fail-2", target: "192.0.2.11:23", confirm_token: "air", manual_air_off_hint: "书房机气泵未关" }];
       failSecondJobId = "air-fail-2";
       await wake(page);
       await page.getByTestId("emergency-more-toggle").click();
@@ -747,7 +766,7 @@ try {
       await page.getByTestId("emergency-more-toggle").click();
       // 清掉客厅机未停稳任务（保留书房机气泵红条），使客厅机允许开刻并触发真实重复发送 requireCheck 勾选框
       st.jobs = [];
-      st.airOff = [{ job_id: "air-fail-2", target: "192.0.2.11:23", manual_air_off_hint: "书房机气泵未关" }];
+      st.airOff = [{ job_id: "air-fail-2", target: "192.0.2.11:23", confirm_token: "air", manual_air_off_hint: "书房机气泵未关" }];
       await wake(page);
       await bar.filter({ hasText: "书房雕刻机（192.0.2.11:23）" }).waitFor({ timeout: 5_000 });
       await page.waitForFunction(
@@ -798,8 +817,8 @@ try {
       await page.getByTestId("make-sheet").waitFor({ state: "detached" });
 
       // 恢复双条状态供后续 #5 Picker 与展开列表 Esc 测试
-      st.jobs = [{ job_id: "halt-stale", state: "unknown", target: "192.0.2.10:23" }];
-      st.airOff = [{ job_id: "air-fail-2", target: "192.0.2.11:23", manual_air_off_hint: "书房机气泵未关" }];
+      st.jobs = [{ job_id: "halt-stale", state: "unknown", confirm_token: "stop", target: "192.0.2.10:23" }];
+      st.airOff = [{ job_id: "air-fail-2", target: "192.0.2.11:23", confirm_token: "air", manual_air_off_hint: "书房机气泵未关" }];
       await wake(page);
       await page.waitForFunction(
         () => document.getElementById("emergency-alert-bar")?.getAttribute("data-emergency-count") === "2",
@@ -816,8 +835,8 @@ try {
       // 鼠标/键盘触发红条立即收起下拉，确认框按钮 elementFromPoint 直达；焦点在展开红条列表按 Esc 只收列表不关弹窗
       st.jobs = [];
       st.airOff = [
-        { job_id: "air-p1", target: "192.0.2.10:23", manual_air_off_hint: "客厅机气泵未关" },
-        { job_id: "air-p2", target: "192.0.2.11:23", manual_air_off_hint: "书房机气泵未关" },
+        { job_id: "air-p1", target: "192.0.2.10:23", confirm_token: "air", manual_air_off_hint: "客厅机气泵未关" },
+        { job_id: "air-p2", target: "192.0.2.11:23", confirm_token: "air", manual_air_off_hint: "书房机气泵未关" },
       ];
       await wake(page);
       await page.waitForFunction(
@@ -892,7 +911,7 @@ try {
       // (#8) 解除报警：无运行任务时点击“解除报警”并确认 → 恰好发出一次 unlock 请求
       st.jobs = [];
       st.airOff = [];
-      st.live = { state: "Alarm", raw: "<Alarm>", non_idle: true, target_key: "network:192.0.2.10:23" };
+      st.live = { state: "Alarm", unlock_token: "alarm", raw: "<Alarm>", non_idle: true, target_key: "network:192.0.2.10:23" };
       await wake(page);
       await bar.filter({ hasText: "雕刻机报警了" }).waitFor({ timeout: 5_000 });
       await page.waitForFunction(
@@ -907,7 +926,8 @@ try {
       assert.match(await unlockDlg.innerText(), /客厅雕刻机（192\.0\.2\.10:23）/, "解除报警确认框必须标明机器");
       await unlockDlg.locator('[data-dialog-action="confirm"]').click();
       await unlockDlg.waitFor({ state: "detached" });
-      await page.waitForFunction(() => true);
+      await bar.waitFor({ state: "detached" });
+      assert.equal(safeActions.find((a) => a.action === "unlock").unlock_token, "alarm");
       assert.equal(
         safeActions.filter((a) => a.action === "unlock").length,
         unlocksBefore + 1,
@@ -916,7 +936,7 @@ try {
 
       // (#6 桌面 1440) 任务面板避让红条：两台运行任务 + 气泵红条，面板顶边不压红条，每台停止与急停 elementFromPoint 直达
       st.live = { state: "Idle", raw: "<Idle>", target_key: "network:192.0.2.10:23" };
-      st.airOff = [{ job_id: "air-dock-1", target: "192.0.2.10:23", manual_air_off_hint: "请手动关闭气泵" }];
+      st.airOff = [{ job_id: "air-dock-1", target: "192.0.2.10:23", confirm_token: "air", manual_air_off_hint: "请手动关闭气泵" }];
       st.jobs = [
         { job_id: "run-1", workflow_id: "wf-r1", state: "running", phase: "streaming", mode: "network", target: "192.0.2.10:23", lines_sent: 20, total_lines: 100, elapsed_ms: 5_000 },
         { job_id: "run-2", workflow_id: "wf-r2", state: "running", phase: "streaming", mode: "network", target: "192.0.2.11:23", lines_sent: 40, total_lines: 100, elapsed_ms: 8_000 },
@@ -948,6 +968,31 @@ try {
         assert.equal(ok, true, `1440：任务面板内 ${id} 必须直接可点`);
       }
 
+      // A 机确认挂起时，B 机仍能操作。A 成功后保留 B 的取消失败原因。
+      let releaseAir;
+      pendingAir = new Promise((resolve) => { releaseAir = resolve; });
+      await page.getByTestId("emergency-primary-action").click();
+      const pendingStarted = page.waitForRequest((req) => req.url().endsWith("/api/jobs/acknowledge-stop"));
+      await page.locator('[data-dialog-action="confirm"]').click();
+      await pendingStarted;
+      assert.ok(await page.locator("#job-progress-estop-1").isEnabled());
+      await page.locator("#job-progress-cancel-1").click();
+      await page.locator('[data-dialog-action="confirm"]').click();
+      const failure = page.locator("#job-progress-note").filter({ hasText: "取消失败：书房机断线" });
+      await failure.waitFor();
+      st.jobs[1] = { ...st.jobs[1], job_id: "framing-b", workflow_id: "framing-b" };
+      await wake(page);
+      // jobsView 按任务编号排序，换成走边框任务后 B 机的行号会变。
+      const frameB = page.locator('section[title="任务标识：framing-b"]');
+      await frameB.getByRole("button", { name: "暂停" }).waitFor();
+      assert.ok(await frameB.getByRole("button", { name: "暂停" }).isEnabled());
+      assert.ok(await frameB.getByRole("button", { name: "停止走边框" }).isEnabled());
+      releaseAir();
+      await bar.waitFor({ state: "detached" });
+      assert.ok(await failure.isVisible());
+      st.airOff = [{ job_id: "air-estop", target: "192.0.2.10:23", confirm_token: "air", manual_air_off_hint: "请手动关闭气泵" }];
+      await wake(page);
+      await bar.waitFor();
       // 红条在场时真实点击急停：恰好发出 1 次急停请求，红条零额外确认请求
       await page.locator("#job-progress-minimize").click();
       await page.locator("#job-progress-dock").waitFor({ state: "detached" });
@@ -978,8 +1023,8 @@ try {
       touch: true,
       jobs: [],
       airOff: [
-        { job_id: "air-m-390-1", target: "192.0.2.10:23", manual_air_off_hint: "客厅机气泵未关" },
-        { job_id: "air-m-390-2", target: "192.0.2.11:23", manual_air_off_hint: "书房机气泵未关" },
+        { job_id: "air-m-390-1", target: "192.0.2.10:23", confirm_token: "air", manual_air_off_hint: "客厅机气泵未关" },
+        { job_id: "air-m-390-2", target: "192.0.2.11:23", confirm_token: "air", manual_air_off_hint: "书房机气泵未关" },
       ],
       handler(reqPath) {
         if (reqPath === "/api/machines") return { machines: MACHINES };
@@ -1020,7 +1065,7 @@ try {
         { job_id: "run-p1", workflow_id: "wf-p1", state: "running", phase: "streaming", mode: "network", target: "192.0.2.10:23", lines_sent: 20, total_lines: 100, elapsed_ms: 5_000 },
         { job_id: "run-p2", workflow_id: "wf-p2", state: "running", phase: "streaming", mode: "network", target: "192.0.2.11:23", lines_sent: 40, total_lines: 100, elapsed_ms: 8_000 },
       ];
-      st.airOff = [{ job_id: "air-m-390", target: "192.0.2.11:23", manual_air_off_hint: "书房机气泵未关" }];
+      st.airOff = [{ job_id: "air-m-390", target: "192.0.2.11:23", confirm_token: "air", manual_air_off_hint: "书房机气泵未关" }];
       await wake(page);
       await page.locator("#job-progress-dock").waitFor({ state: "visible", timeout: 5_000 });
       await page.waitForTimeout(250);

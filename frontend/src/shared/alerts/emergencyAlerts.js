@@ -6,106 +6,6 @@ export const EMERGENCY_KINDS = Object.freeze({
 
 const DEFAULT_AIR_OFF_DETAIL = "连接中断，软件不能确认气泵已关。请到机器旁检查并手动关闭。";
 
-function isWindowsComPort(raw) {
-  return raw.length >= 4 && /^com\d+$/i.test(raw);
-}
-
-function normalizeSerialPortName(port) {
-  const trimmed = String(port ?? "").trim();
-  const stripped = trimmed.startsWith("\\\\.\\") ? trimmed.slice(4) : trimmed;
-  if (isWindowsComPort(stripped)) return `COM${stripped.slice(3)}`;
-  return trimmed;
-}
-
-function parseTcpHostPort(raw) {
-  const body = String(raw ?? "").trim().replace(/\/+$/, "");
-  if (!body || /\s/.test(body)) return null;
-  if (body.startsWith("[")) {
-    const closeIdx = body.indexOf("]");
-    if (closeIdx <= 1) return null;
-    const host = body.slice(1, closeIdx);
-    const after = body.slice(closeIdx + 1);
-    if (!after) return { host: host.toLowerCase(), port: 23 };
-    if (!after.startsWith(":")) return null;
-    const portStr = after.slice(1);
-    if (!/^\d+$/.test(portStr)) return null;
-    const port = Number(portStr);
-    if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
-    return { host: host.toLowerCase(), port };
-  }
-  const lastColon = body.lastIndexOf(":");
-  if (lastColon > 0) {
-    const host = body.slice(0, lastColon);
-    const portStr = body.slice(lastColon + 1);
-    if (!host || host.includes(":") || host.includes("/") || !/^\d+$/.test(portStr)) return null;
-    const port = Number(portStr);
-    if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
-    return { host: host.toLowerCase(), port };
-  }
-  if (body.includes("/")) return null;
-  return { host: body.toLowerCase(), port: 23 };
-}
-
-function parseBaudRate(raw) {
-  const trimmed = String(raw ?? "").trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const baud = Number(trimmed);
-  return Number.isInteger(baud) && baud >= 1200 && baud <= 4_000_000 ? baud : null;
-}
-
-/**
- * 与后端 `crates/laser-device/src/transport.rs::canonicalize_target_key` 对齐的目标规范键：
- * 统一处理 `network:` / `tcp://` / `serial:` / `serial://` 前缀、主机与 IPv6 大小写、缺省端口 23、
- * Windows `COMn`（含 `\\.\` 前缀与大小写）及串口波特率。
- */
-export function canonicalizeTargetKey(raw) {
-  const trimmed = String(raw ?? "").trim();
-  if (!trimmed) return "";
-  const lower = trimmed.toLowerCase();
-
-  if (lower.startsWith("tcp://") || lower.startsWith("network:")) {
-    const rest = lower.startsWith("tcp://") ? trimmed.slice(6) : trimmed.slice(8);
-    const parsed = parseTcpHostPort(rest);
-    if (!parsed) return lower;
-    return parsed.host.includes(":") ? `[${parsed.host}]:${parsed.port}` : `${parsed.host}:${parsed.port}`;
-  }
-  if (lower.startsWith("serial://") || lower.startsWith("serial:")) {
-    const rest = (lower.startsWith("serial://") ? trimmed.slice(9) : trimmed.slice(7)).trim();
-    if (!rest) return lower;
-    const sepIdx = rest.lastIndexOf("@") >= 0 ? rest.lastIndexOf("@") : rest.lastIndexOf(":");
-    if (sepIdx > 0) {
-      const baud = parseBaudRate(rest.slice(sepIdx + 1));
-      const port = normalizeSerialPortName(rest.slice(0, sepIdx));
-      if (baud !== null && port) return `${port}@${baud}`;
-    }
-    return normalizeSerialPortName(rest);
-  }
-  if (lower.includes("://")) return lower;
-
-  const atIdx = trimmed.lastIndexOf("@");
-  if (atIdx > 0) {
-    const baud = parseBaudRate(trimmed.slice(atIdx + 1));
-    const port = normalizeSerialPortName(trimmed.slice(0, atIdx));
-    if (baud !== null && port) return `${port}@${baud}`;
-  }
-  const strippedWin = trimmed.startsWith("\\\\.\\") ? trimmed.slice(4) : trimmed;
-  if (isWindowsComPort(strippedWin) || trimmed.startsWith("/")) {
-    return normalizeSerialPortName(trimmed);
-  }
-  const tcp = parseTcpHostPort(trimmed);
-  if (tcp) {
-    return tcp.host.includes(":") ? `[${tcp.host}]:${tcp.port}` : `${tcp.host}:${tcp.port}`;
-  }
-  return lower;
-}
-
-/** 与后端 `targets_match_canonical` 对齐：两侧均非空且规范键相等才算同一台机器。 */
-export function targetsMatchCanonical(a, b) {
-  const ka = canonicalizeTargetKey(a);
-  const kb = canonicalizeTargetKey(b);
-  return Boolean(ka && kb && ka === kb);
-}
-
 /** 去掉后端 target_key 的 network:/serial: 前缀，得到面向用户的地址文本。 */
 export function formatTargetAddress(rawTarget) {
   const text = typeof rawTarget === "string" ? rawTarget.trim() : "";
@@ -148,14 +48,14 @@ export function resolveAlarmReason(liveStatus) {
 
 /**
  * 读屏播报与换条防连点的语义去重键：
- * 包含「条目 ID + 安全类别 + 是否含气泵危险 + 规范地址」——
+ * 包含「条目 ID + 安全类别 + 是否含气泵危险 + 显示地址」——
  * - 同任务新增气泵危险（plain -> air）时变化，触发读屏重播与 650ms 防连点；
  * - 仅补齐异步机器名、计数变化或轮询重复时不变化，避免反复打扰。
  */
 export function emergencyAnnouncementKey(item) {
   if (!item?.id) return "";
   const hazard = item.includesAirOff ? "air" : "plain";
-  const addr = canonicalizeTargetKey(item.target || item.job?.target || item.alert?.target || "");
+  const addr = formatTargetAddress(item.target || item.job?.target || item.alert?.target || "");
   return `${item.id}|${item.kind || ""}|${hazard}|${addr}`;
 }
 
@@ -190,9 +90,6 @@ export function deriveEmergencyAlerts({
     const rawTarget = job.target || pairedAir?.target || "";
     const target = formatTargetAddress(rawTarget);
     const machineName = resolveMachineName?.(rawTarget || target) || "";
-    const sameMachineAir = Boolean(pairedAir)
-      || airList.some((a) => a.jobId !== job.jobId && targetsMatchCanonical(rawTarget, a.target));
-
     if (pairedAir) {
       items.push({
         id: `halt:${job.jobId}`,
@@ -208,7 +105,7 @@ export function deriveEmergencyAlerts({
         actionLabel: "已确认停稳并关气泵",
         readonlyHint: "请在电脑端确认",
         includesAirOff: true,
-        alsoClearsAirOnConfirm: true,
+        clearsAir: job.clearsAir,
         job,
         airAlert: pairedAir,
       });
@@ -227,7 +124,7 @@ export function deriveEmergencyAlerts({
         actionLabel: "已确认停稳",
         readonlyHint: "请在电脑端确认",
         includesAirOff: false,
-        alsoClearsAirOnConfirm: sameMachineAir,
+        clearsAir: job.clearsAir,
         job,
       });
     }
@@ -241,6 +138,7 @@ export function deriveEmergencyAlerts({
     items.push({
       id: `air-off:${alert.jobId}`,
       kind: EMERGENCY_KINDS.AIR_OFF,
+      clearsStop: alert.clearsStop,
       priority: 2,
       jobId: alert.jobId,
       target,
@@ -264,6 +162,7 @@ export function deriveEmergencyAlerts({
     items.push({
       id: `alarm:${target || "current"}`,
       kind: EMERGENCY_KINDS.ALARM,
+      unlockToken: connectionStatus.liveStatus.unlock_token,
       priority: 3,
       target,
       machineName,
@@ -303,25 +202,14 @@ export function deriveEmergencyAlerts({
   return items;
 }
 
-/**
- * 统一生成停机未确认 / 手动关气泵二次确认框规格（含目标机器清单与默认聚焦「取消」），
- * 严格对齐后端 `handle_jobs_acknowledge_stop` 清除语义：
- * 1. 同 jobId 停机未确认 + 气泵未关合一：逐项写全激光已熄灭、激光头已完全停稳、气泵已手动关闭；
- * 2. 不同 jobId、同一台机器（`targetsMatchCanonical`）：确认停稳会一并清掉同机气泵，确认框写明含气泵；
- *    反过来只确认气泵不会删异编号停稳，确认框只问气泵；
- * 3. 不同机器互不影响，各自只问本项。
- */
-export function resolveEmergencyConfirmSpec(item, { activeJobs: _activeJobs = [], airAlerts = [] } = {}) {
-  const airs = Array.isArray(airAlerts) ? airAlerts : [];
-  const kind = item?.kind;
-  const jobId = item?.jobId || "";
+/** 显示后端给出的本次清除范围。 */
+export function resolveEmergencyConfirmSpec(item) {
   const target = item?.target || item?.job?.target || item?.alert?.target || "";
   const machineText = item?.machineLabel || formatEmergencyMachineLabel(item?.machineName, target);
   const items = machineText ? [{ label: "目标机器", value: machineText }] : null;
 
-  if (kind === EMERGENCY_KINDS.HALT) {
-    const sameJobAir = Boolean(item?.includesAirOff) || airs.some((a) => a?.jobId === jobId);
-    if (sameJobAir) {
+  if (item.kind === EMERGENCY_KINDS.HALT || item.clearsStop) {
+    if ((item.clearsAir && item.includesAirOff) || item.kind === EMERGENCY_KINDS.AIR_OFF) {
       return {
         title: "确认已停稳并关闭气泵？",
         message: "请确认已经在机器旁逐项检查完成：激光已熄灭、激光头已完全停稳、气泵已手动关闭。本次确认将同时清除该任务的停机未确认与手动关气泵提醒。",
@@ -330,9 +218,7 @@ export function resolveEmergencyConfirmSpec(item, { activeJobs: _activeJobs = []
         items,
       };
     }
-    const sameMachineAir = Boolean(item?.alsoClearsAirOnConfirm)
-      || airs.some((a) => a?.jobId && a.jobId !== jobId && targetsMatchCanonical(target, a.target));
-    if (sameMachineAir) {
+    if (item.clearsAir) {
       return {
         title: "确认设备已停稳并关闭气泵？",
         message: "请确认已经在机器旁逐项检查完成：激光已熄灭、激光头已完全停稳，且同一台机器的气泵已手动关闭（确认停稳后会一并清除该机器的气泵提醒）。",
@@ -357,74 +243,4 @@ export function resolveEmergencyConfirmSpec(item, { activeJobs: _activeJobs = []
     defaultFocus: "cancel",
     items,
   };
-}
-
-/**
- * 确认框关闭且用户点击“确认”后，用最新轮询状态复核「本次提交会清掉的内容」是否仍与弹框时一致：
- * 必须仍存在对应的未确认条目、目标一致、仍允许确认，且重新计算出的确认规格（title/message/confirmText）完全相同。
- * 任一条件变化即拒绝提交并提示用户重新核对，绝不拿旧确认去清掉新增的危险提醒。
- */
-export function validateEmergencyConfirmStillValid(item, initialSpec, { activeJobs = [], airAlerts = [] } = {}) {
-  const STALE = { valid: false, error: "状态刚变了，请重新核对" };
-  if (!item?.jobId || !initialSpec) return STALE;
-  const jobs = Array.isArray(activeJobs) ? activeJobs : [];
-  const airs = Array.isArray(airAlerts) ? airAlerts : [];
-  const origTarget = item.target || item.job?.target || item.alert?.target || "";
-
-  if (item.kind === EMERGENCY_KINDS.HALT) {
-    const liveJob = jobs.find((j) => j?.stateUnknown && j.jobId === item.jobId);
-    if (!liveJob || liveJob.canAcknowledgeStop === false) return STALE;
-    const liveTarget = liveJob.target || "";
-    if ((origTarget || liveTarget) && !targetsMatchCanonical(origTarget, liveTarget)) return STALE;
-    const liveSameJobAir = airs.find((a) => a?.jobId === item.jobId) || null;
-    if (liveSameJobAir && liveSameJobAir.canAcknowledge === false) return STALE;
-    const latestSpec = resolveEmergencyConfirmSpec(
-      {
-        kind: EMERGENCY_KINDS.HALT,
-        jobId: liveJob.jobId,
-        target: liveTarget,
-        machineName: item.machineName,
-        machineLabel: item.machineLabel,
-        includesAirOff: Boolean(liveSameJobAir),
-      },
-      { activeJobs: jobs, airAlerts: airs },
-    );
-    if (
-      latestSpec.title !== initialSpec.title
-      || latestSpec.message !== initialSpec.message
-      || latestSpec.confirmText !== initialSpec.confirmText
-    ) {
-      return STALE;
-    }
-    return { valid: true };
-  }
-
-  if (item.kind === EMERGENCY_KINDS.AIR_OFF) {
-    const liveAir = airs.find((a) => a?.jobId === item.jobId);
-    if (!liveAir || liveAir.canAcknowledge === false) return STALE;
-    const liveTarget = liveAir.target || "";
-    if ((origTarget || liveTarget) && !targetsMatchCanonical(origTarget, liveTarget)) return STALE;
-    // 若该 jobId 此时已成为 stateUnknown，后端确认会顺带清停稳，必须重新核对
-    if (jobs.some((j) => j?.stateUnknown && j.jobId === item.jobId)) return STALE;
-    const latestSpec = resolveEmergencyConfirmSpec(
-      {
-        kind: EMERGENCY_KINDS.AIR_OFF,
-        jobId: liveAir.jobId,
-        target: liveTarget,
-        machineName: item.machineName,
-        machineLabel: item.machineLabel,
-      },
-      { activeJobs: jobs, airAlerts: airs },
-    );
-    if (
-      latestSpec.title !== initialSpec.title
-      || latestSpec.message !== initialSpec.message
-      || latestSpec.confirmText !== initialSpec.confirmText
-    ) {
-      return STALE;
-    }
-    return { valid: true };
-  }
-
-  return STALE;
 }

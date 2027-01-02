@@ -759,7 +759,7 @@ test("[UI-10] 紧急红条同任务停稳+气泵合一（真实 moss-host + Fake
 
     // 2. 等待真实后端在断线后把同一 job_id 同时写入 uncertain_jobs 与 manual_air_off_alerts
     let matchedJobId = "";
-    await waitFor(async () => false, "", 0).catch(() => {});
+    let confirmToken;
     const deadline = Date.now() + STEP_TIMEOUT_MS;
     while (Date.now() < deadline) {
       const res = await (await fetch(`${API_BASE}/api/jobs/stop-targets`)).json();
@@ -768,6 +768,11 @@ test("[UI-10] 紧急红条同任务停稳+气泵合一（真实 moss-host + Fake
       const hit = jobs.find((j) => j.state === "unknown" && airs.some((a) => a.job_id === j.job_id));
       if (hit) {
         matchedJobId = hit.job_id;
+        confirmToken = hit.confirm_token;
+        assert.ok(typeof confirmToken === "string" && confirmToken.length > 0);
+        assert.equal(hit.clears_stop, true);
+        assert.equal(hit.clears_air, true);
+        assert.equal(airs.find((a) => a.job_id === matchedJobId).confirm_token, confirmToken);
         break;
       }
       await new Promise((r) => setTimeout(r, 80));
@@ -800,7 +805,7 @@ test("[UI-10] 紧急红条同任务停稳+气泵合一（真实 moss-host + Fake
     const ackResponse = await ackResponsePromise;
     assert.equal(ackResponse.status(), 200);
     const ackReqBody = ackResponse.request().postDataJSON();
-    assert.deepEqual(ackReqBody, { job_id: matchedJobId, confirmed: true });
+    assert.deepEqual(ackReqBody, { job_id: matchedJobId, confirmed: true, confirm_token: confirmToken });
     const ackJson = await ackResponse.json();
     assert.equal(ackJson.success, true);
     assert.equal(ackJson.result?.acknowledged, true);

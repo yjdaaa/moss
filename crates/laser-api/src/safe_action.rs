@@ -234,6 +234,20 @@ impl ApiService {
         } else {
             None
         };
+        if action == "unlock"
+            && let Some(token) = &args.unlock_token
+            && !entry_target_epoch.as_ref().is_some_and(|(target, epoch)| {
+                explicit_target.is_some()
+                    && self.is_target_currently_connected(target)
+                    && self.unlock_token(target, *epoch) == *token
+            })
+        {
+            return laser_contracts::ToolCallResult::with_detail(
+                false,
+                "状态刚变了，请重新核对",
+                "state_changed",
+            );
+        }
         let matched_target = match self.select_action_target(
             alters_alarm,
             is_override,

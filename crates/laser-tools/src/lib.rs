@@ -293,23 +293,8 @@ pub fn execute_laser_safe_action(args: &LaserSafeActionArgs) -> ToolCallResult {
     execute_laser_safe_action_with(args, &default_transport_opener())
 }
 
-fn wait_status_report<T: DeviceTransport>(
-    device: &DeviceConnection<T>,
-    timeout: Duration,
-) -> Option<String> {
-    let start = Instant::now();
-    while start.elapsed() < timeout {
-        match device.transport.read_line() {
-            Ok(Some(line)) if line.starts_with('<') => return Some(line),
-            Ok(Some(_)) => continue,
-            Ok(None) => return None,
-            Err(_) => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-    }
-    None
-}
+mod status;
+use status::wait_status_report;
 
 fn send_gcode_lines_cancellable<T: DeviceTransport>(
     device: &mut DeviceConnection<T>,
@@ -792,6 +777,13 @@ pub fn execute_laser_safe_action_reporting_channel(
                     format!("固件未开启回零（$22=0），已拒绝机械回零 ({target})"),
                     "homing_disabled",
                 );
+            }
+            if action == "unlock"
+                && args.unlock_token.is_some()
+                && let Err(rejection) =
+                    status::require_alarm(device.transport.as_ref(), allowed, cancel)
+            {
+                return rejection;
             }
             if let Some(flag) = dispatched {
                 flag.store(true, std::sync::atomic::Ordering::Release);

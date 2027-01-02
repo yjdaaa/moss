@@ -31,7 +31,7 @@ function buildMachineNameMap(machines) {
  * 全站唯一紧急提醒红条的状态与确认调度 Hook：
  * - 复用 `deriveEmergencyAlerts` 单一纯函数，输出按 1(停稳) > 2(气泵) > 3(报警) 且同类稳定排序的条目；
  * - 按需拉取 `/api/machines` 为多台机器补齐机器友好名（不覆盖或吞掉任何地址）；
- * - 复用既有 `acknowledgeHalt` / `acknowledgeAirOff` / `unlockAlarm` 动作与确认框，
+ * - 复用既有 `confirmEmergency` / `unlockAlarm` 动作与确认框，
  *   加同步在途锁防重复提交，并将确认失败 / 超时原因就地留在对应条目上。
  */
 export function useEmergencyAlerts({
@@ -119,24 +119,9 @@ export function useEmergencyAlerts({
         return next;
       });
       try {
-        let outcome = null;
-        if (item.kind === EMERGENCY_KINDS.HALT) {
-          outcome = await homeData?.acknowledgeHalt?.({
-            ...item.job,
-            machineName: item.machineName,
-            machineLabel: item.machineLabel,
-            includesAirOff: Boolean(item.includesAirOff),
-            alsoClearsAirOnConfirm: Boolean(item.alsoClearsAirOnConfirm),
-          });
-        } else if (item.kind === EMERGENCY_KINDS.AIR_OFF) {
-          outcome = await homeData?.acknowledgeAirOff?.({
-            ...item.alert,
-            machineName: item.machineName,
-            machineLabel: item.machineLabel,
-          });
-        } else if (item.kind === EMERGENCY_KINDS.ALARM) {
-          outcome = await homeData?.unlockAlarm?.(item);
-        }
+        const outcome = item.kind === EMERGENCY_KINDS.ALARM
+          ? await homeData.unlockAlarm(item)
+          : await homeData.confirmEmergency(item);
         if (outcome && outcome.ok === false && !outcome.cancelled && outcome.error) {
           setErrorsById((prev) => ({ ...prev, [item.id]: outcome.error }));
         }

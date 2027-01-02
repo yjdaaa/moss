@@ -560,6 +560,7 @@ try {
     {
       job_id: "wf-layered-1",
       target: "192.0.2.10:23",
+      confirm_token: "air",
       manual_air_off_hint: manualAirHint,
       created_at: now + 5,
     },
@@ -581,7 +582,7 @@ try {
   await page.getByTestId("emergency-primary-action").click();
   await page.getByTestId("app-dialog").locator('[data-dialog-action="confirm"]').click();
   await emergencyBar.waitFor({ state: "detached", timeout: 5_000 });
-  assert.deepEqual(state.ackRequests, [{ job_id: "wf-layered-1", confirmed: true }]);
+  assert.deepEqual(state.ackRequests, [{ job_id: "wf-layered-1", confirmed: true, confirm_token: "air" }]);
 
   // =========================================================================
   // 4. 数字孪生页：加载多图层任务显示当前第几层、该层刻法与气泵状态

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, CheckCircle2, Info, ShieldAlert, X } from "lucide-react";
-import { abandonDialogs, enterKeyOutcome, getCurrentDialog, resolveDialog, subscribe, trapTabTarget } from "./appDialog.js";
+import { abandonDialogs, enterKeyOutcome, getCurrentDialog, resolveDialog, setDialogDraftValue, subscribe, trapTabTarget } from "./appDialog.js";
 import { useEstopAbandon } from "../shared/job/usePageEstop.js";
 import { useOverlayCloseGhost } from "./overlayGhost.js";
 import { Button } from "./controls/Button.jsx";
@@ -40,7 +40,7 @@ export function AppDialogHost() {
 }
 
 function AppDialogPortal({ dialog }) {
-  const [promptText, setPromptText] = useState(() => (dialog.kind === "prompt" ? String(dialog.defaultValue ?? "") : ""));
+  const [promptText, setPromptText] = useState(() => (dialog.kind === "prompt" ? String(dialog.draftValue ?? dialog.defaultValue ?? "") : ""));
   const [checked, setChecked] = useState(false);
   const promptTextRef = useRef(promptText);
   const checkedRef = useRef(false);
@@ -58,7 +58,7 @@ function AppDialogPortal({ dialog }) {
 
   useEffect(() => {
     const previousFocus = typeof document !== "undefined" ? document.activeElement : null;
-    const initialText = dialog.kind === "prompt" ? String(dialog.defaultValue ?? "") : "";
+    const initialText = dialog.kind === "prompt" ? String(dialog.draftValue ?? dialog.defaultValue ?? "") : "";
     setPromptText(initialText);
     promptTextRef.current = initialText;
     setChecked(false);
@@ -67,7 +67,7 @@ function AppDialogPortal({ dialog }) {
     const timer = window.setTimeout(() => {
       if (dialog.kind === "prompt") {
         inputRef.current?.focus();
-        inputRef.current?.select?.();
+        if (dialog.draftValue === undefined) inputRef.current?.select?.();
       } else if (dialog.defaultFocus === "cancel" && cancelRef.current) {
         cancelRef.current.focus();
       } else if (dialog.requireCheck) {
@@ -242,6 +242,7 @@ function AppDialogPortal({ dialog }) {
               onChange={(val) => {
                 setPromptText(val);
                 promptTextRef.current = val;
+                setDialogDraftValue(dialog.id, val);
               }}
               data-testid="app-dialog-input"
             />

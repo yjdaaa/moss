@@ -93,6 +93,7 @@ export function jobView(job, { canAcknowledgeStop = true, layers = null } = {}) 
     unknown,
     // 后端明确报告“状态未知”（连接异常、结果未知）；与“总行数未知所以没有百分比”不同，全局提示只认这个
     stateUnknown: job?.state === "unknown",
+    ...(job?.state === "unknown" && confirmationFields(job)),
     percent,
     percentText: percent === null ? "进度未知" : `${percent}%`,
     linesText: total > 0 ? `已发 ${sent} / ${total} 行` : "已发行数未知",
@@ -161,6 +162,7 @@ export function manualAirOffAlertsView(payload) {
       target,
       hint,
       canAcknowledge: canAck,
+      ...confirmationFields(raw),
     });
   };
   if (Array.isArray(payload.manual_air_off_alerts)) {
@@ -206,9 +208,18 @@ export function framingControlNote(action, res) {
   }[action] || "已发送";
 }
 
+function confirmationFields(raw) {
+  if (typeof raw.confirm_token !== "string" || !raw.confirm_token) return {};
+  return {
+    confirmToken: raw.confirm_token,
+    clearsStop: raw.clears_stop === true,
+    clearsAir: raw.clears_air === true,
+  };
+}
+
 /** 未知态人工现场核对停稳后移除卡片：走 `/api/jobs/acknowledge-stop`，必须显式 confirmed。 */
 export function acknowledgeStopPayload(view) {
-  return { job_id: view?.jobId || "", confirmed: true };
+  return { job_id: view?.jobId || "", confirmed: true, ...(view?.confirmToken && { confirm_token: view.confirmToken }) };
 }
 
 /** 现场核对并手动关闭气泵后确认清除提醒：复用 `/api/jobs/acknowledge-stop`，携带 `job_id` 与 `confirmed: true`。 */
@@ -218,7 +229,7 @@ export function acknowledgeAirOffPayload(alertOrJobId) {
     : typeof alertOrJobId?.jobId === "string"
       ? alertOrJobId.jobId.trim()
       : "";
-  return { job_id: jobId, confirmed: true };
+  return acknowledgeStopPayload({ jobId, confirmToken: alertOrJobId?.confirmToken });
 }
 
 /** 从 workflow 状态载荷里找 G-code 下载地址；找不到返回空字符串（界面隐藏按钮）。 */

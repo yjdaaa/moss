@@ -71,6 +71,8 @@
 
 ### 3.13 `/api/safe-action`
 
+- 红条解除报警时，原样回传 `system/info.result.laser_live_status.unlock_token` 作为可选 `unlock_token`，同时要求目标仍连接、急停纪元与宿主一致，写出前实时查询仍为 Alarm。审批保存并重验。条件不符或无法核实返回 409 `detail.error_code=state_changed`，不写 `$X`。原有权限检查优先，未带字段时不增加查询。
+
 - 请求体为 `laser_contracts::LaserSafeActionArgs`：`action` 必填，可选 `confirmed`、`dry_run`、`x`、`y`、`feed_rate`、`power` 与连接字段。
 - 可另带 `require_dry_run: true`，也可由桌面批准时的 `expected_dry_run: true` 注入。入口检查空跑开关，实时倍率还要求原任务已锁存空跑，移动、回零、解锁和设原点在握手前复核连接锁存。上述检查失败返回 HTTP 400、`detail.error_code="dry_run_required_but_disabled"`，不写设备。省略该字段时行为不变，`status`、`laser_off`、`emergency_stop`、`soft_reset`、`pause` 和 `stop_framing` 始终豁免此检查。
 - 动作集合见 [开发者安全入口](../safety.md) §2；`status` 与进给/功率倍率不需确认，其余需 `confirmed=true`。

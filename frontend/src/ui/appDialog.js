@@ -164,7 +164,7 @@ function showDialog(options = {}) {
     };
     if (dialog.estop) {
       insertEstopResult(dialog);
-    } else if (dialog.priority === "emergency") {
+    } else if (dialog.confirmsEstop || dialog.priority === "emergency") {
       insertByRank(dialog);
     } else {
       queue.push(dialog);
@@ -173,10 +173,17 @@ function showDialog(options = {}) {
   });
 }
 
-/** 队列优先级：急停失败(0) > 急停已发(1) > 急停在途(2) > 紧急红条确认(3) > 普通弹窗(4)。 */
-function dialogRank({ estop, tone, priority }) {
+/** 队列优先级：急停失败(0) > 急停已发(1) > 急停在途(2) > 单机急停确认(3) > 紧急红条确认(4) > 普通弹窗(5)。 */
+function dialogRank({ estop, tone, confirmsEstop, priority }) {
   if (estop) return estop.pending ? 2 : tone === "error" ? 0 : 1;
-  return priority === "emergency" ? 3 : 4;
+  if (confirmsEstop) return 3;
+  return priority === "emergency" ? 4 : 5;
+}
+
+/** 输入框弹窗被高优弹窗插队卸载前保存已输入内容，回来时恢复（安全勾选绝不保存）。 */
+export function setDialogDraftValue(id, value) {
+  const dialog = queue.find((d) => d.id === id && d.kind === "prompt");
+  if (dialog) dialog.draftValue = String(value ?? "");
 }
 
 function insertByRank(dialog) {
