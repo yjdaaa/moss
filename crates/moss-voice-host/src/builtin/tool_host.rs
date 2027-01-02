@@ -376,16 +376,16 @@ impl ToolHost for DesktopToolHost {
             for tool in tools {
                 let hint = match tool["name"].as_str() {
                     Some("laser_safe_action_tool") => {
-                        "调高倍率要听到用户当句明确说出调高哪项和幅度。回零、解锁、设原点、移动、继续走边框先用 confirmed=false 登记并照返回原句询问。"
+                        "调高倍率要听到用户当句明确说出调高哪项和幅度。回零、解锁、设原点、移动、继续走边框先用 confirmed=false 登记并照返回原句询问，须用户明确说“确认”或动作名（单说好/嗯不算）。"
                     }
                     Some("laser_workflow_tool") => {
-                        "预览成功即登记，问确认开始吗或确认走边框吗。续雕先用 confirmed=false 登记。只执行下一句确认的原编号和动作。走边框成功后可询问同一编号是否开始加工，等新的明确同意。"
+                        "预览成功即登记，问确认开始吗或确认走边框吗，提醒用户说“确认”或动作名（单说好/嗯不算）。续雕先用 confirmed=false 登记。只执行下一句明确确认的原编号和动作。走边框成功后可询问同一编号是否开始加工，等新的明确同意。"
                     }
                     Some("run_calibration_grid_tool") => {
-                        "预览后问确认开始标定吗，下一句同意才发同一编号。"
+                        "预览后问确认开始标定吗，下一句明确说“确认”或“开始标定”才发同一编号（单说好/嗯不算）。"
                     }
                     Some("regenerate_text_laser_task_tool") => {
-                        "采用建议先带 confirmed=false 登记并照返回原句询问。"
+                        "采用建议先带 confirmed=false 登记并照返回原句询问，须用户明确说“确认”或“采用调参建议”（单说好/嗯不算）。"
                     }
                     _ => continue,
                 };

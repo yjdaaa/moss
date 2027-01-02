@@ -76,14 +76,6 @@ pub(crate) struct Question {
     spoken: String,
     pub(crate) played: Clock,
     host: Weak<dyn ToolHost>,
-    /// 经“不是对小智说的”或低音量按旁人丢弃归还后置位且不可清除，后续只接受明确点名同意。
-    require_explicit: bool,
-}
-
-impl Question {
-    fn accepts_user(&self, user: &str) -> bool {
-        self.played.elapsed() < CONSENT_TTL && self.request.agrees(user, self.require_explicit)
-    }
 }
 
 #[derive(Debug, Default)]
@@ -100,29 +92,21 @@ pub(crate) struct Consent {
 
 impl Consent {
     pub(crate) fn set_user(&mut self, text: &str) {
-        self.user = text.trim().to_owned();
+        self.user = speech::normalize(text);
         self.confirmation_turn = self
             .previous
             .as_ref()
-            .is_some_and(|q| q.accepts_user(&self.user));
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_confirmation_turn(&self) -> bool {
-        self.confirmation_turn
+            .is_some_and(|q| q.played.elapsed() < CONSENT_TTL && q.request.agrees(&self.user));
     }
 
     pub(crate) fn begin(&mut self, previous: Option<Question>) {
         self.previous = previous;
     }
 
-    pub(crate) fn take_question(&mut self, require_explicit: bool) -> Option<Question> {
-        let mut q = self
-            .previous
+    pub(crate) fn take_question(&mut self) -> Option<Question> {
+        self.previous
             .take()
-            .filter(|q| q.played.elapsed() < CONSENT_TTL && q.request.target.current())?;
-        q.require_explicit |= require_explicit;
-        Some(q)
+            .filter(|q| q.played.elapsed() < CONSENT_TTL && q.request.target.current())
     }
 
     pub(super) fn external(&mut self) {
@@ -135,7 +119,7 @@ impl Consent {
     }
 
     pub(crate) fn repeat(&mut self, spoken: &str) -> Option<Question> {
-        let mut q = self.take_question(false)?;
+        let mut q = self.take_question()?;
         let replayed = spoken.trim();
         let expected = crate::session::heard::without_leading_filler(&q.spoken).trim();
         if (q.spoken.trim() != replayed && expected != replayed)
@@ -146,7 +130,6 @@ impl Consent {
         }
         q.spoken = replayed.into();
         q.played = Clock::now();
-        q.require_explicit = false;
         Some(q)
     }
 
@@ -154,16 +137,26 @@ impl Consent {
         if self.stopped {
             return None;
         }
-        let mut matches = self.candidates.drain(..).filter(|r| r.asked(spoken));
-        let request = matches.next()?;
-        let host = self.host.clone()?;
-        matches.next().is_none().then(|| Question {
-            request,
-            spoken: spoken.into(),
-            played: Clock::now(),
-            host,
-            require_explicit: false,
-        })
+        if !self.candidates.is_empty() {
+            let mut matches = self.candidates.drain(..).filter(|r| r.asked(spoken));
+            let request = matches.next()?;
+            let host = self.host.clone()?;
+            return matches.next().is_none().then(|| Question {
+                request,
+                spoken: spoken.into(),
+                played: Clock::now(),
+                host,
+            });
+        }
+        // 本轮未新登记候选（如含糊附和后助手未调工具直接重问同一动作）：原询问仍有效时续签。
+        let mut q = self.take_question()?;
+        if !q.request.asked(spoken) || !q.host.upgrade()?.laser_target_is_current(&q.request.target)
+        {
+            return None;
+        }
+        q.spoken = spoken.into();
+        q.played = Clock::now();
+        Some(q)
     }
 
     fn register(&mut self, host: &Arc<dyn ToolHost>, request: Request) {
@@ -178,7 +171,7 @@ impl Consent {
         if self.external
             || self.stopped
             || self.used
-            || speech::normalize(&self.user).is_empty()
+            || self.user.is_empty()
             || !request.target.current()
         {
             return false;
@@ -187,10 +180,11 @@ impl Consent {
             direct
         } else {
             confirmed
-                && self
-                    .previous
-                    .as_ref()
-                    .is_some_and(|q| q.request.matches(request) && q.accepts_user(&self.user))
+                && self.previous.as_ref().is_some_and(|q| {
+                    q.request.matches(request)
+                        && q.played.elapsed() < CONSENT_TTL
+                        && q.request.agrees(&self.user)
+                })
         };
         if allowed {
             self.used = true;
@@ -293,10 +287,10 @@ impl Turn {
 
 fn question_prompt(label: Option<String>) -> String {
     match label {
-        Some(label) => {
-            format!("请复述参数并以“确认{label}吗？”结尾，等用户下一句明确同意后再调用。")
-        }
-        None => "未执行。请让用户重新明确动作和参数，不要自动重试。".into(),
+        Some(label) => format!(
+            "请复述参数，提醒用户说“确认”或“{label}”（单说“好/嗯/行”不算），并以“确认{label}吗？”结尾后再调用。"
+        ),
+        None => "未执行。请让用户明确说出“确认”或具体动作，不要自动重试。".into(),
     }
 }
 fn required(label: Option<String>) -> ToolHostResult {
@@ -427,8 +421,9 @@ pub(crate) fn dispatch(
             && request.target.current()
     });
     let result = host.call_with_live(context, name, &args, Some(live));
-    // 同意已消耗。成功后只登记下一问，绝不自动执行下一步。
+    // 同意已消耗。成功后在锁外构建下一问候选再登记，绝不持授权锁读数据库。
     if result.success {
+        let mut next_requests = Vec::new();
         if name == "regenerate_text_laser_task_tool" {
             // /api/feedback/accept 的结果里 workflow_id 是旧任务，只登记新生成的 adopted_workflow_id。
             let body = crate::fast::body(&result);
@@ -436,7 +431,6 @@ pub(crate) fn dispatch(
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                && let Ok(mut c) = latch.consent.lock()
             {
                 for action in ["confirm_send", "frame"] {
                     if let Ok(next) = Request::new(
@@ -444,7 +438,7 @@ pub(crate) fn dispatch(
                         "laser_workflow_tool",
                         &json!({"action": action, "workflow_id": id}),
                     ) {
-                        c.register(&host, next);
+                        next_requests.push(next);
                     }
                 }
             }
@@ -461,8 +455,14 @@ pub(crate) fn dispatch(
             };
             if let Some((tool, next_args)) = next
                 && let Ok(next) = Request::new(host.as_ref(), tool, &next_args)
-                && let Ok(mut c) = latch.consent.lock()
             {
+                next_requests.push(next);
+            }
+        }
+        if !next_requests.is_empty()
+            && let Ok(mut c) = latch.consent.lock()
+        {
+            for next in next_requests {
                 c.register(&host, next);
             }
         }

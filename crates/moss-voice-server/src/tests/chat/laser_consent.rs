@@ -710,7 +710,7 @@ fn parallel_duplicate_consumes_once() {
 #[test]
 fn external_turn_can_ask_but_never_send() {
     for (answer, id, allowed) in [
-        ("行", "wf-a", true),
+        ("行，开始加工", "wf-a", true),
         ("今天天气如何", "wf-a", false),
         ("确认", "wf-b", false),
     ] {
@@ -736,21 +736,21 @@ fn external_turn_can_ask_but_never_send() {
 fn cancel_then_preview_keeps_only_new_question() {
     assert_eq!(
         chat(
-            &["取消后重新刻", "嗯"],
+            &["取消后重新刻", "确认"],
             vec![workflow("cancel", "wf-old"), preview(), ask(), send()]
         ),
         ["cancel", "preview", "confirm_send"]
     );
     assert_eq!(
         chat(
-            &["关激光", "嗯"],
+            &["关激光", "确认"],
             vec![safe("laser_off"), preview(), ask(), send()]
         ),
         ["laser_off", "preview"]
     );
     assert_eq!(
         chat(
-            &["刻个你好", "讲个笑话", "嗯"],
+            &["刻个你好", "讲个笑话", "确认"],
             vec![preview(), ask(), say(&["好呀。"]), send()]
         ),
         ["preview"]
@@ -984,37 +984,16 @@ async fn take_question_keeps_original_deadline_and_repeat_matches_without_filler
     let returned = {
         let mut state = crate::conversation::laser_consent::Consent::default();
         state.begin(Some(question));
-        state.take_question(false).unwrap()
+        state.take_question().unwrap()
     };
     assert_eq!(returned.played, original_played);
 
-    // 经 NotForMe 置位后不可通过后续普通归还清除，且 confirmation_turn 与 consume 同口径
-    let flagged = {
-        let mut state = crate::conversation::laser_consent::Consent::default();
-        state.begin(Some(returned));
-        state.take_question(true).unwrap()
-    };
-    let still_flagged = {
-        let mut state = crate::conversation::laser_consent::Consent::default();
-        state.begin(Some(flagged));
-        state.set_user("嗯");
-        assert!(!state.is_confirmation_turn());
-        state.set_user("确认");
-        assert!(state.is_confirmation_turn());
-        state.take_question(false).unwrap()
-    };
     let replayed = {
         let mut state = crate::conversation::laser_consent::Consent::default();
-        state.begin(Some(still_flagged));
+        state.begin(Some(returned));
         state.repeat("椴木三毫米，确认开始吗？").unwrap()
     };
     assert!(replayed.played > original_played);
-    {
-        let mut state = crate::conversation::laser_consent::Consent::default();
-        state.begin(Some(replayed));
-        state.set_user("嗯");
-        assert!(state.is_confirmation_turn());
-    }
 }
 
 #[tokio::test]
@@ -1104,29 +1083,38 @@ fn auto_speech_with_amp(device: &mut Device, amp: f64) {
 }
 
 #[test]
-fn not_for_me_requires_explicit_consent() {
-    // 1. 常见拒绝语被判 NotForMe 后，接“嗯/行/好”发送 0 次
-    for rejected in ["先别刻了", "算了", "等会儿", "不刻了，算了"] {
-        for weak in ["嗯", "行", "好"] {
-            let (server, registry, backend, _) = start(
-                &["刻个你好", rejected, weak],
-                vec![preview(), ask(), call("stay_silent"), send()],
-                false,
-            );
+fn after_noise_or_aside_vague_rejected_explicit_allowed() {
+    // 播完后插话（NotForMe）、低音量丢弃、没听出内容后：含糊附和均 0 次，说“确认”1 次
+    let cases = [
+        ("先别刻了", 8000.0, true, "这句不是对小智说的"),
+        ("算了", 8000.0, true, "这句不是对小智说的"),
+        ("算了", 780.0, false, "音量过低已忽略"),
+        ("", 8000.0, false, "没有识别出文字"),
+    ];
+    for (middle, amp, needs_stay_silent, event) in cases {
+        for (followup, expected) in [("嗯", 0), ("好", 0), ("行", 0), ("确认", 1)] {
+            let mut rounds = vec![preview(), ask()];
+            if needs_stay_silent {
+                rounds.push(call("stay_silent"));
+            }
+            rounds.push(send());
+            let (server, registry, backend, _) =
+                start(&["刻个你好", middle, followup], rounds, false);
             let mut device = chat_device(&server, &registry, 1);
-            speak_manual(&mut device, 1, 600);
-            collect_items(&mut device);
             send_json(
                 &mut device,
                 r#"{"type":"listen","state":"start","mode":"auto"}"#,
             );
             auto_speech(&mut device);
-            wait_until("这句不是对小智说的", || {
+            collect_items(&mut device);
+            send_json(
+                &mut device,
+                r#"{"type":"listen","state":"start","mode":"auto"}"#,
+            );
+            auto_speech_with_amp(&mut device, amp);
+            wait_until(event, || {
                 let status = server.status();
-                status
-                    .events
-                    .iter()
-                    .any(|e| e.text.starts_with("这句不是对小智说的"))
+                status.events.iter().any(|e| e.text.starts_with(event))
                     && status.sessions.iter().any(|s| s.state == "listening")
             });
             auto_speech(&mut device);
@@ -1139,226 +1127,54 @@ fn not_for_me_requires_explicit_consent() {
                     .iter()
                     .filter(|s| *s == "confirm_send")
                     .count(),
-                0,
-                "{rejected} -> {weak}"
+                expected,
+                "{event}/{middle} -> {followup}"
             );
         }
     }
+}
 
-    // 2. “晚上吃啥”后接“嗯”0 次、接“确认”1 次
-    for (followup, expected) in [("嗯", 0), ("确认", 1)] {
-        let (server, registry, backend, _) = start(
-            &["刻个你好", "晚上吃啥", followup],
-            vec![preview(), ask(), call("stay_silent"), send()],
-            false,
-        );
-        let mut device = chat_device(&server, &registry, 1);
+#[test]
+fn vague_reply_without_interruption_reasks_and_explicit_succeeds_without_repreview() {
+    // 1. 无任何插话时单说“好”发送 0 次，助手重问后说“确认”发送 1 次，无需重新预览
+    let (server, registry, backend, _) = start(
+        &["刻个你好", "好", "确认"],
+        vec![
+            preview(),
+            ask(),
+            send(),
+            say(&["请明确说确认或开始，确认开始吗？"]),
+            send(),
+        ],
+        false,
+    );
+    let mut device = chat_device(&server, &registry, 1);
+    for _ in 0..3 {
         speak_manual(&mut device, 1, 600);
         collect_items(&mut device);
-        send_json(
-            &mut device,
-            r#"{"type":"listen","state":"start","mode":"auto"}"#,
-        );
-        auto_speech(&mut device);
-        wait_until("这句不是对小智说的", || {
-            let status = server.status();
-            status
-                .events
-                .iter()
-                .any(|e| e.text.starts_with("这句不是对小智说的"))
-                && status.sessions.iter().any(|s| s.state == "listening")
-        });
-        auto_speech(&mut device);
-        collect_items(&mut device);
-        assert_eq!(
-            backend
-                .calls
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|s| *s == "confirm_send")
-                .count(),
-            expected,
-            "晚上吃啥 -> {followup}"
-        );
     }
+    assert_eq!(*backend.calls.lock().unwrap(), ["preview", "confirm_send"]);
+    let seen = backend.model.get().unwrap().seen.lock().unwrap();
+    assert!(seen.iter().flat_map(|(m, _)| m).any(|m| {
+        m.role == Role::Tool
+            && m.content
+                .as_deref()
+                .is_some_and(|s| s.contains("确认") && s.contains("开始"))
+    }));
 
-    // 3. 低音量拒绝后接“嗯”0 次
-    {
-        let (server, registry, backend, _) = start(
-            &["刻个你好", "算了", "嗯"],
-            vec![preview(), ask(), send()],
-            false,
-        );
-        let mut device = chat_device(&server, &registry, 1);
-        send_json(
-            &mut device,
-            r#"{"type":"listen","state":"start","mode":"auto"}"#,
-        );
-        auto_speech(&mut device);
-        collect_items(&mut device);
-        send_json(
-            &mut device,
-            r#"{"type":"listen","state":"start","mode":"auto"}"#,
-        );
-        auto_speech_with_amp(&mut device, 780.0);
-        wait_until("音量过低已忽略", || {
-            let status = server.status();
-            status
-                .events
-                .iter()
-                .any(|e| e.text.starts_with("音量过低已忽略"))
-                && status.sessions.iter().any(|s| s.state == "listening")
-        });
-        auto_speech(&mut device);
-        collect_items(&mut device);
-        assert_eq!(
-            backend
-                .calls
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|s| *s == "confirm_send")
-                .count(),
-            0,
-            "低音量拒绝 -> 嗯"
-        );
-    }
-
-    // 4. 没听出内容后接“好”仍 1 次
-    {
-        let (server, registry, backend, _) = start(
-            &["刻个你好", "", "好"],
-            vec![preview(), ask(), send()],
-            false,
-        );
-        let mut device = chat_device(&server, &registry, 1);
-        speak_manual(&mut device, 1, 600);
-        collect_items(&mut device);
-        send_json(
-            &mut device,
-            r#"{"type":"listen","state":"start","mode":"auto"}"#,
-        );
-        auto_speech(&mut device);
-        wait_until("没有识别出文字", || {
-            let status = server.status();
-            status
-                .events
-                .iter()
-                .any(|e| e.text.starts_with("没有识别出文字"))
-                && status.sessions.iter().any(|s| s.state == "listening")
-        });
-        auto_speech(&mut device);
-        collect_items(&mut device);
-        assert_eq!(
-            backend
-                .calls
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|s| *s == "confirm_send")
-                .count(),
-            1,
-            "空识别 -> 好"
-        );
-    }
-
-    // 5. 连续两次无关话语后标记仍在（再接空识别也保持标记，接“嗯”仍 0 次）
-    {
-        let (server, registry, backend, _) = start(
-            &["刻个你好", "晚上吃啥", "随便看看", "", "嗯"],
+    // 2. 含糊附和后助手未调工具直接重问，用户说“开始吧”执行 1 次，不陷入循环
+    assert_eq!(
+        chat(
+            &["刻个你好", "嗯", "开始吧"],
             vec![
                 preview(),
                 ask(),
-                call("stay_silent"),
-                call("stay_silent"),
+                say(&["请说确认或者开始，确认开始吗？"]),
                 send(),
-            ],
-            false,
-        );
-        let mut device = chat_device(&server, &registry, 1);
-        speak_manual(&mut device, 1, 600);
-        collect_items(&mut device);
-        send_json(
-            &mut device,
-            r#"{"type":"listen","state":"start","mode":"auto"}"#,
-        );
-        for count in 1..=2 {
-            auto_speech(&mut device);
-            wait_until("连续旁人话语", || {
-                let status = server.status();
-                status
-                    .events
-                    .iter()
-                    .filter(|e| e.text.starts_with("这句不是对小智说的"))
-                    .count()
-                    >= count
-                    && status.sessions.iter().any(|s| s.state == "listening")
-            });
-        }
-        auto_speech(&mut device);
-        wait_until("没有识别出文字", || {
-            let status = server.status();
-            status
-                .events
-                .iter()
-                .any(|e| e.text.starts_with("没有识别出文字"))
-                && status.sessions.iter().any(|s| s.state == "listening")
-        });
-        auto_speech(&mut device);
-        collect_items(&mut device);
-        assert_eq!(
-            backend
-                .calls
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|s| *s == "confirm_send")
-                .count(),
-            0,
-            "两次无关话语 + 空识别 -> 嗯"
-        );
-    }
-
-    // 6. 置位后经“再说一遍”完整重播原询问，生成新询问后“嗯”可放行 1 次
-    {
-        let (server, registry, backend, _) = start(
-            &["刻个你好", "晚上吃啥", "再说一遍", "嗯"],
-            vec![preview(), ask(), call("stay_silent"), send()],
-            false,
-        );
-        let mut device = chat_device(&server, &registry, 1);
-        speak_manual(&mut device, 1, 600);
-        collect_items(&mut device);
-        send_json(
-            &mut device,
-            r#"{"type":"listen","state":"start","mode":"auto"}"#,
-        );
-        auto_speech(&mut device);
-        wait_until("这句不是对小智说的", || {
-            let status = server.status();
-            status
-                .events
-                .iter()
-                .any(|e| e.text.starts_with("这句不是对小智说的"))
-                && status.sessions.iter().any(|s| s.state == "listening")
-        });
-        auto_speech(&mut device);
-        collect_items(&mut device);
-        speak_manual(&mut device, 1, 600);
-        collect_items(&mut device);
-        assert_eq!(
-            backend
-                .calls
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|s| *s == "confirm_send")
-                .count(),
-            1,
-            "NotForMe -> 再说一遍 -> 嗯"
-        );
-    }
+            ]
+        ),
+        ["preview", "confirm_send"]
+    );
 }
 
 #[test]
@@ -1610,4 +1426,168 @@ async fn confirmation_turn_skips_knowledge_retrieval_when_kb_matches() {
         "确认轮不得注入知识库资料"
     );
     assert_eq!(*backend.calls.lock().unwrap(), ["preview", "confirm_send"]);
+}
+
+struct SlowTts;
+impl Tts for SlowTts {
+    fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+        Box::pin(async move {
+            let ms = if text == "好。" { 240 } else { 1200 };
+            Ok(Pcm {
+                samples: tone(UP, 300.0, ms, 6000.0),
+                sample_rate: UP,
+            })
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BargeStage {
+    BeforeQuestion,
+    MidQuestion,
+    MidRepeat,
+}
+
+fn exercise_barge_resume(stage: BargeStage) {
+    let followups = [
+        ("嗯", 0),
+        ("好", 0),
+        ("行", 0),
+        ("可以", 0),
+        ("没问题", 0),
+        ("确认", 1),
+    ];
+    for interrupted in ["先别刻了", "算了"] {
+        for (followup, expected) in followups {
+            let (users, rounds) = match stage {
+                BargeStage::BeforeQuestion => (
+                    vec!["刻个你好", interrupted, followup],
+                    vec![
+                        preview(),
+                        say(&["椴木三毫米刻你好。", "确认开始吗？"]),
+                        call("stay_silent"),
+                        send(),
+                    ],
+                ),
+                BargeStage::MidQuestion => (
+                    vec!["刻个你好", interrupted, followup],
+                    vec![
+                        preview(),
+                        say(&["椴木三毫米，确认开始吗？"]),
+                        call("stay_silent"),
+                        send(),
+                    ],
+                ),
+                BargeStage::MidRepeat => (
+                    vec!["刻个你好", "再说一遍", interrupted, followup],
+                    vec![
+                        preview(),
+                        say(&["椴木三毫米，确认开始吗？"]),
+                        call("stay_silent"),
+                        send(),
+                    ],
+                ),
+            };
+            let backend = Arc::new(Backend::default());
+            let llm = Arc::new(FakeLlm {
+                rounds: Mutex::new(rounds.into()),
+                ..Default::default()
+            });
+            let conversation = Conversation::new(
+                Arc::new(FakeAsr {
+                    replies: Mutex::new(users.iter().map(|s| Ok((*s).to_owned())).collect()),
+                    ..Default::default()
+                }),
+                llm,
+                Arc::new(SlowTts),
+                Arc::new(HostTools::new(backend.clone())),
+                ConversationSettings::default(),
+            );
+            let registry = Arc::new(FakeRegistry::default());
+            let server = VoiceServer::start(
+                ServerConfig {
+                    bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    ws_port: 0,
+                    http_port: 0,
+                    mode: ServerMode::Chat,
+                    conversation: Some(Arc::new(conversation)),
+                    barge_in: true,
+                    barge_in_ms: 400,
+                    ..ServerConfig::default()
+                },
+                registry.clone(),
+            )
+            .unwrap();
+            let mut device = chat_device(&server, &registry, 1);
+            send_json(
+                &mut device,
+                r#"{"type":"listen","state":"start","mode":"realtime"}"#,
+            );
+            send_audio(&mut device, 1, &uplink(&tone(UP, 300.0, 600, 8000.0)));
+            send_json(&mut device, r#"{"type":"listen","state":"stop"}"#);
+            if matches!(stage, BargeStage::MidRepeat) {
+                collect_items(&mut device);
+                auto_speech(&mut device);
+            }
+            let mut items = Vec::new();
+            loop {
+                match device.read().unwrap() {
+                    Message::Text(text) => {
+                        items.push(Item::Text(serde_json::from_str(&text).unwrap()))
+                    }
+                    Message::Binary(_) => {
+                        items.push(Item::Frame);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            std::thread::sleep(Duration::from_millis(350));
+            let mut aside = tone(UP, 500.0, 480, 8000.0);
+            aside.extend(silence(UP, 500));
+            send_audio(&mut device, 1, &uplink(&aside));
+            items.extend(collect_items(&mut device));
+            let items = texts(&items);
+            assert!(
+                items.iter().any(|s| s.contains("确认开始吗")),
+                "原询问须播完：{items:?}"
+            );
+            assert!(
+                server
+                    .status()
+                    .events
+                    .iter()
+                    .any(|e| e.text == "插话不是对小智说的，接着说"),
+                "应经 resume_paused 播完原询问"
+            );
+            auto_speech(&mut device);
+            collect_items(&mut device);
+            assert_eq!(
+                backend
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|s| *s == "confirm_send")
+                    .count(),
+                expected,
+                "{interrupted} -> {followup}"
+            );
+        }
+    }
+}
+
+#[test]
+fn barge_in_before_question_rejects_vague_reply() {
+    exercise_barge_resume(BargeStage::BeforeQuestion);
+}
+
+#[test]
+fn barge_in_mid_question_rejects_vague_reply() {
+    exercise_barge_resume(BargeStage::MidQuestion);
+}
+
+#[test]
+fn barge_in_mid_repeat_rejects_vague_reply() {
+    exercise_barge_resume(BargeStage::MidRepeat);
 }

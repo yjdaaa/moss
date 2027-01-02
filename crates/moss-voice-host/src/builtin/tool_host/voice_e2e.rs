@@ -336,7 +336,7 @@ fn exercise(case: Case) {
         .unwrap();
     match case {
         Unlock => {
-            users = vec!["给机器解锁", "确认", "好"];
+            users = vec!["给机器解锁", "确认", "回零"];
             questions.extend(["确认解锁吗", "确认回零吗"]);
             steps.extend([
                 Call(SAFE, json!({"action":"unlock","confirmed":false})),

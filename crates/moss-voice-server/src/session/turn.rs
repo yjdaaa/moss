@@ -1173,7 +1173,7 @@ impl<'a> Session<'a> {
                 let mut quiet_dropped = false;
                 let mut restored_hold = None;
                 if let Some(mut turn) = self.turn.take() {
-                    self.listen.laser_question = turn.unused_laser_question(true);
+                    self.listen.laser_question = turn.unused_laser_question();
                     silent = turn.device_silent;
                     quiet_dropped = turn.quiet_dropped;
                     restored_hold = turn.stashed_preview_hold.take();
@@ -1222,7 +1222,7 @@ impl<'a> Session<'a> {
                 let mut silent = false;
                 let mut restored_hold = None;
                 if let Some(mut turn) = self.turn.take() {
-                    self.listen.laser_question = turn.unused_laser_question(false);
+                    self.listen.laser_question = turn.unused_laser_question();
                     silent = turn.device_silent;
                     restored_hold = turn.stashed_preview_hold.take();
                     self.stash_uncommitted_photo(&mut turn);

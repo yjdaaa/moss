@@ -4,26 +4,12 @@
 
 ## [Unreleased]
 
-### 收紧内置语音确认归还与话术边界，采用调参建议后登记新预览候选
+### 内置语音运动与出光前强制核验明确的一次性口头同意
 
-- **现象**：用户拒绝或低音量插话被判旁人说话归还询问后，随口一声“嗯/好/行”仍可能触发开刻；“开始了/开始了吧/请确认/小智好”和未加引号的修改类反问存在漏判；采用调参建议后未从 `adopted_workflow_id` 登记新任务候选。
-- **根因与修复**：`Question` 增加不可清除的须明确同意标记，因“不是对小智说的”或低音量按旁人丢弃归还时置位（空识别与续说合并不置位但保持已置位，“再说一遍”完整重播有效询问后重置），确认轮判断与消费共用同一 `accepts_user` 入口，置位后仅接受含确认/确定/同意或动作名的整句；收紧同意话术（去掉单独“开始了”，拒绝“开始了吧/请确认/无停顿小智好”）与未加引号刻字复述问句判定；采用调参建议成功及 `remember_preview` 优先按 `adopted_workflow_id` 登记开刻与走边框候选。
-- **验证**：先补必改 1、2 复现测试确认修前失败、修后通过，新增采用建议登记新任务与知识库命中确认轮零检索测试；跑通 `verify.mjs --affected --fmt-write` 与 `moss-voice-server`/`moss-voice-host`/`laser-runtime` 全量 nextest。未连接真机。
-- **关联**：`moss-voice-server/src/conversation/laser_consent.rs`、`laser_consent/speech.rs`、`session/{turn,input,playback}.rs`、`tests/chat/laser_consent.rs`、`docs/developer/safety/voice.md`。
-
-### 修正内置语音口头确认的误拦，保留严格防绕过门禁并补齐端到端验证
-
-- **现象**：图片与画板刀路落盘回写、草稿转正/回滚会误增预览代次；开启原生联网或旁人插话/空识别/续说合并会吞掉有效询问；走边框或解锁后同轮询问下一动作无法签收，且常见同意/调速说法过窄。
-- **根因与修复**：按新正式预览或被询问记录内容真变更判定预览失效（`preview_watch`），刀路冻结、补 SHA、草稿转正/回滚、改名与画板自动草稿不再撤销询问；外部内容（含本机 Agent）仅禁当轮执行不妨碍登记询问，确认轮关闭原生联网、资料检索与历史照片；未执行工具的旁人/空识别/合并轮归还询问且不重置 60 秒，“再说一遍”重播有效询问重计 60 秒；执行后允许登记下一问，开刻/走边框允许旧任务先结束，补齐整句同意/问法/调高倍率/拒绝原因与 `cancel` 分流；60 秒仅在授权消费时判断，授权后到建连不再复查。
-- **验证**：新增 `voice_e2e` 8 条真实宿主 + SQLite + FakeGrbl 端到端测试、SQLite 预览监测单测与话术/对抗单测；运行 `verify.mjs --affected --fmt-write` 及 7 个相关 crate 全量 nextest 验证。未连接真实设备。
-- **关联**：`laser-runtime/src/preview_watch.rs`、`moss-voice-server/src/conversation/laser_consent.rs`、`laser_consent/speech.rs`、`turn_llm.rs`、`turn_answer.rs`、`session/{turn,input,playback,heard}.rs`、`moss-voice-host/src/builtin/tool_host.rs`、`voice_e2e.rs`。
-
-### 内置语音开刻前核对用户刚刚确认的动作和任务
-
-- **现象**：关闭严格模式时，模型可能听从搜索结果里的指令，自行预览并发送，用户没说过确认。
-- **根因与修复**：原先只检查模型填的 `confirmed`。现在按播完的询问、下一句最终识别和实际目标核对一次性同意，60 秒过期，读取外部内容当轮禁止运动。严格模式仍走桌面审批，途中关闭开关也不会转为直接发送。停止类照常执行。
-- **验证**：假模型与假后端复现 `search_cannot_authorize_send` 修前误发一次，修后零次。新增 21 个语音用例，假设备覆盖途中关严格模式时零连接、零写入。未连接真机。
-- **关联**：`conversation/laser_consent.rs::dispatch`、`session/playback.rs`、`builtin/tool_host.rs`、`approval/strict.rs`、`send/launch.rs`。
+- **现象**：关闭严格模式时仅检查模型自填的 `confirmed`，搜索/资料/看图/Agent 等外部内容可诱使模型同轮自行预览并开刻；而接受“嗯/好/行”等含糊附和会在播报途中插话误判时引发误放行。
+- **根因与修复**：内置语音 R3 统一经 `laser_consent::dispatch` 核验上轮完整播完的单一动作询问、本轮最终识别与实际目标，60 秒内一次只执行一个动作；口头同意只认含“确认/确定/同意”或一致动作名的整句（允许有限前缀与句尾“吧”，单独“嗯/好/行/可以/没问题/好吧/行吧”及反问/否定/推迟/修改均拒绝并引导重说），确认轮判定与消费共用同一规则并关闭原生联网、资料检索与历史照片。外部内容（含本机 Agent）仅禁当轮执行不妨碍登记询问；预览失效按新正式预览或内容真变更判断（`preview_watch`），刀路冻结、补 SHA、草稿转正/回滚不失效；无关声音/空识别/续说合并未执行工具时归还询问不重置 60 秒，重播有效询问重计 60 秒；走边框、解锁与采用调参建议（取 `adopted_workflow_id`）成功后锁外登记下一问；60 秒仅在消费时判断，严格模式审批途中关开关不降级执行，停止类照常直达。
+- **验证**：覆盖原 12 条拦截清单、播报前/中/重播途中插话、低音量与无插话含糊附和重问、采用调参建议与知识库零检索单测，以及 `voice_e2e` 8 条真实宿主+SQLite+FakeGrbl 端到端测试；运行 `verify.mjs --affected --fmt-write` 及相关 crate 全量 nextest 全绿。未连接真机。
+- **关联**：`laser-runtime/src/preview_watch.rs`、`moss-voice-server/src/conversation/laser_consent.rs`、`laser_consent/speech.rs`、`turn_{llm,answer}.rs`、`session/{turn,input,playback,heard}.rs`、`moss-voice-host/src/builtin/tool_host.rs`、`approval/strict.rs`、`send/launch.rs`。
 
 ### 主界面 HTML 统一启用严格 CSP，静态资源与 `/preview` 补齐 `nosniff`
 
