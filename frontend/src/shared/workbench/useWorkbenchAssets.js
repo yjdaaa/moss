@@ -86,6 +86,7 @@ export function useWorkbenchAssets({
   const [recommendedPasses, setRecommendedPasses] = useState(1);
   const [recommendedPixelSizeMm, setRecommendedPixelSizeMm] = useState(null);
   const [hasRecommendation, setHasRecommendation] = useState(true);
+  const [settledRecommendationKey, setSettledRecommendationKey] = useState("");
   const [paramSource, setParamSource] = useState(null);
   const [recommendedMidtoneGamma, setRecommendedMidtoneGamma] = useState(null);
   const [machinesStatus, setMachinesStatus] = useState(null);
@@ -282,6 +283,20 @@ export function useWorkbenchAssets({
     };
   }, [isCurrentTargetConnected, currentTarget, recRefreshTick]);
 
+  // 推荐参数还在读：此时的功率、速度和填充设置可能马上会变，自动预览要等它。
+  // 由“读完的是哪一次查询”推算而不是来回置位，回调引用变化引起的重读不会造成循环渲染
+  const recommendationKey = JSON.stringify([
+    selectedMaterial,
+    selectedThickness,
+    activeTool,
+    textStyleEffective,
+    imageEngravingMode,
+    isCurrentTargetConnected ? currentTarget : "",
+    recRefreshTick,
+  ]);
+  const recommendationPending =
+    Boolean(selectedMaterial && selectedThickness) && settledRecommendationKey !== recommendationKey;
+
   useEffect(() => {
     let cancelled = false;
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
@@ -306,6 +321,8 @@ export function useWorkbenchAssets({
         timeoutMs: DEFAULT_READ_TIMEOUT_MS,
       });
       if (cancelled) return;
+      // 与下面的参数更新同批生效：放行预览时签名已经是新参数
+      setSettledRecommendationKey(recommendationKey);
       if (res.ok && res.data?.success && res.data.result) {
         const rec = res.data.result;
         if (rec.laser_max_power != null) setPowerPercent(Math.round(rec.laser_max_power / 10));
@@ -348,6 +365,7 @@ export function useWorkbenchAssets({
     connectionStatus?.connected,
     connectionStatus?.targetKey,
     recRefreshTick,
+    recommendationKey,
     applyRecommendationLayer,
     clearRecommendationLayer,
   ]);
@@ -463,6 +481,7 @@ export function useWorkbenchAssets({
     recommendedPasses,
     recommendedPixelSizeMm,
     hasRecommendation,
+    recommendationPending,
     paramSource,
     recommendedMidtoneGamma,
     connectedMachine,

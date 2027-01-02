@@ -192,7 +192,16 @@ export function useEngraveResumeFlow({
       } finally {
         if (activeConfirmRef.current === token) activeConfirmRef.current = null;
       }
-      if (!confirmed || token.invalidated) {
+      if (token.invalidated) {
+        if (abandonedByEstop(pressCount, "断点续雕")) return false;
+        latestRef.current.onLog?.("DISPATCH", "确认期间预览已变动，本次续雕确认已作废", "info");
+        void showAlertRef.current("内容或参数刚更新，机器没有启动。请看一眼新预览，再点一次「接着刻」。", {
+          title: "这次没有接着刻",
+          tone: "warning",
+        });
+        return false;
+      }
+      if (!confirmed) {
         latestRef.current.onLog?.("DISPATCH", "已取消断点续雕确认，机器未启动", "info");
         return false;
       }

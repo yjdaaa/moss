@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
-import { openTestEnv, registerFixtureMount, trackApiRequests } from "./_harness.mjs";
+import { openTestEnv, registerFixtureMount } from "./_harness.mjs";
 
 const ANDROID_UA =
   "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
@@ -535,16 +535,9 @@ async function mountMakeShell(env, {
     return json({ ok: true });
   });
 
-  const settled = trackApiRequests(page);
   await page.goto(env.fixtureUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#nav-estop").waitFor({ timeout: 15_000 });
-  // 推荐参数晚于首次预览到达时会再算一次预览，并关掉刚打开的确认框：等两次都落定再操作
-  const firstPreview = async () => {
-    const fresh = page.locator('[data-testid="make-preview"][data-preview-state="fresh"]');
-    await fresh.waitFor();
-    await settled();
-    await fresh.waitFor();
-  };
+  const firstPreview = () => page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
   return { context, page, st, firstPreview };
 }
 
@@ -1119,7 +1112,64 @@ try {
     }
   }
 
-  // === 6. 重出截图（photo-*、file-*、confirm-*、text-* + confirm-photo-center.png） ===
+  // === 6. 推荐参数比预览防抖晚到：只算一次预览、确认框不自己关；确认框开着时参数真变了则作废并提示 ===
+  {
+    const recReplies = [];
+    let feed = 1500;
+    let hold = true;
+    const { context, page, st, firstPreview } = await mountMakeShell(env, {
+      initialTool: "text",
+      debounceMs: 60,
+      routeHandler: async ({ path: p, json }) => {
+        if (p !== "/api/ui/material-recommendation") return false;
+        if (hold) await new Promise((resolve) => recReplies.push(resolve));
+        await json({ laser_max_power: 420, feed_rate: feed, passes: 1, pixel_size_mm: 0.1 });
+        return true;
+      },
+    });
+    try {
+      const previews = () => st.posts.filter((p) => p.path === "/api/text-task/generate").length;
+      const primary = page.locator('[data-testid="make-primary-btn"]');
+      const dialog = page.locator('[data-testid="app-dialog"]');
+      await primary.waitFor();
+      await page.waitForTimeout(400); // 远超 60 ms 防抖
+      assert.equal(previews(), 0, "推荐参数没读到前不得先算预览");
+      assert.equal(await primary.isDisabled(), true, "推荐参数没读到前主按钮不可点");
+
+      hold = false;
+      recReplies.forEach((release) => release());
+      await firstPreview();
+      await primary.click();
+      await dialog.waitFor({ state: "visible" });
+      await page.waitForTimeout(400);
+      assert.equal(previews(), 1, "只发一次自动预览");
+      assert.equal(await dialog.count(), 1, "确认框不得自己关掉");
+
+      // 参数真变了：确认框作废、不发送，并说明没有开刻
+      feed = 1200;
+      await page.evaluate(() => window.dispatchEvent(new Event("moss:time-calibration-changed")));
+      await dialog.getByText("这次没有开刻", { exact: true }).waitFor();
+      await firstPreview();
+      assert.equal(previews(), 2);
+      assert.equal(st.posts.some((p) => p.body?.action === "confirm_send"), false, "作废后绝不发送");
+      await dialog.locator('[data-dialog-action="confirm"]').click();
+      await dialog.waitFor({ state: "detached" });
+
+      // 用户自己取消：不弹提示
+      await primary.click();
+      await dialog.waitFor({ state: "visible" });
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      await page.waitForTimeout(100);
+      assert.equal(await dialog.count(), 0, "用户自己取消不弹作废提示");
+      assert.deepEqual(st.errors, []);
+      console.log("PASS 推荐参数晚到：只算一次预览、确认框不自己关、真变化时作废并提示");
+    } finally {
+      await context.close();
+    }
+  }
+
+  // === 7. 重出截图（photo-*、file-*、confirm-*、text-* + confirm-photo-center.png） ===
   if (shotDir) {
     const snap = async (page, name) => {
       await page.waitForTimeout(120);

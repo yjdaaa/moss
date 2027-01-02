@@ -161,10 +161,18 @@ export function useEngraveFraming({
     } finally {
       if (activeConfirmRef.current === token) activeConfirmRef.current = null;
     }
-    if (!confirmed || token.invalidated) return;
+    if (!confirmed && !token.invalidated) return;
 
     if (estopPressCount() !== pressCount) {
       onLogRef.current?.("GATE", "已按急停，走边框已放弃", "warn");
+      return;
+    }
+    if (token.invalidated) {
+      onLogRef.current?.("FRAMING", "确认期间预览已变动，本次走边框确认已作废", "info");
+      void showAlertFn("内容或参数刚更新，激光头没有移动。请看一眼新预览，再点一次走边框。", {
+        title: "这次没有走边框",
+        tone: "warning",
+      });
       return;
     }
     if (
