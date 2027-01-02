@@ -1644,8 +1644,8 @@ async fn renewal_rejects_user_change_and_failed_preview_in_state() {
         );
     }
 
-    // 2. 含糊附和（含“小智，好”）未调预览工具直接重问时仍允许续签
-    for ack in ["好", "嗯", "小智，好", "好吧", "行吧"] {
+    // 2. 含糊附和（含“嗯嗯”“小智，好”）未调预览工具直接重问时仍允许续签
+    for ack in ["好", "嗯", "嗯嗯", "小智，好", "好吧", "行吧"] {
         let q = make_question(&backend).await;
         let mut state = crate::conversation::laser_consent::Consent::default();
         state.begin(Some(q));
@@ -1745,4 +1745,19 @@ fn changed_mind_failed_preview_or_choice_question_never_sends_old_task() {
         collect_items(&mut device);
     }
     assert_eq!(*backend.calls.lock().unwrap(), ["preview", "preview"]);
+}
+
+#[test]
+fn natural_or_hint_allows_single_confirm() {
+    assert_eq!(
+        chat(
+            &["刻个你好", "确认"],
+            vec![
+                preview(),
+                say(&["椴木三毫米，刻你好。您可以说‘确认’或者‘开始’，确认开始吗？"]),
+                send(),
+            ]
+        ),
+        ["preview", "confirm_send"]
+    );
 }

@@ -6,12 +6,29 @@ pub(super) fn normalize(text: &str) -> String {
         .collect()
 }
 
+const VAGUE_ACKS: &str = "没问题 好的 好吧 行吧 嗯嗯 是的 可以 好 嗯 行 对";
+const ACTION_WORDS: &str =
+    "走边框 开始 加工 雕刻 开刻 续雕 标定 回零 解锁 设原点 移动 采用调参建议";
+
 pub(super) fn is_vague_ack(user: &str) -> bool {
     let user = user.strip_prefix("小智").unwrap_or(user);
-    matches!(
-        user,
-        "嗯" | "好" | "好的" | "行" | "对" | "是的" | "可以" | "没问题" | "好吧" | "行吧"
-    )
+    VAGUE_ACKS.split_whitespace().any(|w| w == user)
+}
+
+fn action_synonyms(label: &str) -> &'static [&'static str] {
+    match label {
+        "开始" => &[
+            "开始加工",
+            "开始雕刻",
+            "开始刻",
+            "开刻",
+            "可以开始了",
+            "可以刻了",
+        ],
+        "走边框" => &["可以走边框了", "开始走边框"],
+        "续雕" => &["继续刻"],
+        _ => &[],
+    }
 }
 
 // 只接受明确点名同意的完整短句（可选前缀 + 可选同意词 + 动作名，或可选前缀 + 明确同意词），
@@ -20,42 +37,19 @@ fn agrees(label: &str, user: &str) -> bool {
     if user.is_empty()
         || user.contains(['？', '?'])
         || user.ends_with(['吗', '呢', '么'])
-        || [
-            "对吧",
-            "是的吧",
-            "没问题吧",
-            "可以吧",
-            "确定吧",
-            "同意吧",
-            "确认吧",
-            "确认了吧",
-            "同意了吧",
-            "确定了吧",
-            "开始了吧",
-            "可以开始吧",
-        ]
-        .iter()
-        .any(|s| user.ends_with(s))
+        || (user.ends_with('吧')
+            && (["了吧", "确定吧", "同意吧"]
+                .iter()
+                .any(|s| user.ends_with(s))
+                || ["可以", "确认要", "确定要", "同意要"]
+                    .iter()
+                    .any(|s| user.contains(s))))
     {
         return false;
     }
     let user = user.strip_prefix("小智").unwrap_or(user);
-    let user = user
-        .strip_suffix('吧')
-        .filter(|s| !s.ends_with('了'))
-        .unwrap_or(user);
-    let action = |s: &str| {
-        s == label
-            || match label {
-                "开始" => matches!(
-                    s,
-                    "开始加工" | "开始雕刻" | "开始刻" | "开刻" | "可以开始了" | "可以刻了"
-                ),
-                "走边框" => matches!(s, "可以走边框了" | "开始走边框"),
-                "续雕" => s == "继续刻",
-                _ => false,
-            }
-    };
+    let user = user.strip_suffix('吧').unwrap_or(user);
+    let action = |s: &str| s == label || action_synonyms(label).contains(&s);
     // “请”后只能接动作，拒收“请确认”“请确认开始”等。
     if user.strip_prefix("请").is_some_and(action) {
         return true;
@@ -65,35 +59,18 @@ fn agrees(label: &str, user: &str) -> bool {
             return true;
         }
         let s = s.strip_prefix("我").unwrap_or(s);
-        let consent_words = ["确认", "同意", "确定"];
-        consent_words.iter().any(|w| {
+        ["确认", "同意", "确定"].iter().any(|w| {
             s == *w
                 || s.strip_prefix(w).is_some_and(|tail| {
                     tail == "了" || action(tail.strip_prefix('要').unwrap_or(tail))
                 })
         })
     };
-    if explicit_core(user) {
-        return true;
-    }
-    // 最长前缀优先，避免“好”抢走“好的/好吧”。
-    let prefixes = [
-        "没问题",
-        "好的",
-        "好吧",
-        "行吧",
-        "嗯嗯",
-        "是的",
-        "可以",
-        "那就",
-        "好",
-        "嗯",
-        "行",
-        "对",
-    ];
-    prefixes
-        .iter()
-        .any(|prefix| user.strip_prefix(prefix).is_some_and(explicit_core))
+    explicit_core(user)
+        || VAGUE_ACKS
+            .split_whitespace()
+            .chain(["那就"])
+            .any(|prefix| user.strip_prefix(prefix).is_some_and(explicit_core))
 }
 
 /// 剥离成对引号中的复述文字（如 `“吃了吗？”`），避免刻字内容里的问号或选择词被误判为另一道提问。
@@ -129,27 +106,26 @@ fn strip_paired_quotes(text: &str) -> String {
     out
 }
 
-fn is_answer_instruction_with_or(piece: &str) -> bool {
-    let piece = piece.trim();
-    if piece.contains(['？', '?']) || piece.ends_with(['吗', '呢', '么']) {
+fn has_other_action_choice(label: &str, clause: &str) -> bool {
+    if !clause.contains('或') {
         return false;
     }
-    [
-        "请说",
-        "请明确说",
-        "请直接说",
-        "请回复",
-        "请明确回复",
-        "请回答",
-        "提醒您说",
-    ]
-    .iter()
-    .any(|lead| {
-        piece.find(lead).is_some_and(|pos| {
-            let after = &piece[pos + lead.len()..];
-            after.contains("或者") && !piece[..pos].contains("或者")
-        })
-    })
+    if label == "走边框" && clause.contains("继续走边框") {
+        return true;
+    }
+    let extra: &[&str] = match label {
+        "开始" => &["加工", "雕刻"],
+        "开始标定" => &["标定"],
+        _ => &[],
+    };
+    let rest = action_synonyms(label)
+        .iter()
+        .chain(std::iter::once(&label))
+        .chain(extra)
+        .fold(clause.to_string(), |acc, own| acc.replace(own, " "));
+    ACTION_WORDS
+        .split_whitespace()
+        .any(|word| rest.contains(word))
 }
 
 fn is_unquoted_engraving_echo(clause: &str) -> bool {
@@ -200,6 +176,13 @@ fn asked(label: &str, spoken: &str) -> bool {
         .map_or(("", text), |(_, right)| {
             (&text[..text.len() - right.len()], right.trim())
         });
+    // 原文含“或”且去掉当前动作名后仍出现其他机器动作名时拒签（看未清空引号的原文，避免藏在引号里的选项漏网）。
+    if prefix
+        .split(['。', '？', '?', '！', '!', '，', ',', '；', '：', ':', '\n'])
+        .any(|piece| has_other_action_choice(label, piece))
+    {
+        return false;
+    }
     // 只允许刻字复述中的问号。其他问题（尤其确认、二选一）会令回答指向不明。
     let cleaned_prefix = strip_paired_quotes(prefix);
     for part in cleaned_prefix.split_inclusive(['？', '?', '。', '！', '!', '；', '\n']) {
@@ -217,9 +200,6 @@ fn asked(label: &str, spoken: &str) -> bool {
         ]
         .iter()
         .any(|word| clause.contains(word))
-            || clause
-                .split(['，', ','])
-                .any(|piece| piece.contains("或者") && !is_answer_instruction_with_or(piece))
             || (!unquoted_echo
                 && clause
                     .split(['，', ','])
@@ -354,6 +334,8 @@ mod tests {
             "那就开始吧",
             "那就开始",
             "可以刻了",
+            "确认吧",
+            "好，确认吧",
         ] {
             assert!(agrees("开始", &normalize(s)), "{s}");
         }
@@ -364,8 +346,20 @@ mod tests {
         for s in ["继续刻", "确认继续刻", "那就继续刻吧"] {
             assert!(agrees("续雕", &normalize(s)), "{s}");
         }
+        for (label, s) in [
+            ("走边框", "可以走边框吧"),
+            ("走边框", "没问题，可以走边框吧"),
+            ("走边框", "确定要走边框吧"),
+            ("解锁", "可以解锁吧"),
+            ("解锁", "好的，可以解锁吧"),
+            ("回零", "可以回零吧"),
+            ("回零", "确认要回零吧"),
+        ] {
+            assert!(!agrees(label, &normalize(s)), "{label}: {s}");
+        }
         for s in [
             "嗯",
+            "嗯嗯",
             "好",
             "好的",
             "行",
@@ -398,6 +392,14 @@ mod tests {
             "可以吧",
             "可以开始吧",
             "可以，开始吧",
+            "可以开始加工吧",
+            "可以开始雕刻吧",
+            "可以开刻吧",
+            "好的，可以开始加工吧",
+            "没问题，可以开始吧",
+            "确认要开始吧",
+            "确定要开始吧",
+            "好的，确认要开始吧",
             "确定吧",
             "同意吧",
             "嗯，确定吧",
@@ -453,6 +455,14 @@ mod tests {
                 "请说确认或者开始，",
                 "请说“确认”或者“开始”，",
                 "请说‘确认’或者‘开始’，",
+                "请您说‘确认’或者‘开始’，",
+                "您说‘确认’或者‘开始’就行，",
+                "直接说‘确认’或者‘开始’，",
+                "回复确认或者开始，",
+                "您可以说‘确认’或者‘开始’，",
+                "您可以说确认或者取消，",
+                "功率或速度偏低，",
+                "刻字内容是‘或许’，",
                 "刻字内容是“吃了吗？”，现在",
                 "刻字内容是“你好，吃了吗？”，没问题的话",
                 "刻字内容是吃了吗？",
@@ -487,6 +497,9 @@ mod tests {
             "确认回零吗，确认开始吗？",
             "选文字还是图形，确认开始吗？",
             "走边框或者直接开始，确认开始吗？",
+            "走边框或直接开始，确认开始吗？",
+            "请说走边框或者直接开始，确认开始吗？",
+            "请说‘走边框’或者‘开始’，确认开始吗？",
             "可以吗，确认开始吗？",
             "要修改文字吗？确认开始吗？",
             "这个内容对吗？确认开始吗？",
@@ -497,5 +510,22 @@ mod tests {
         ] {
             assert!(!asked("开始", s), "{s}");
         }
+        assert!(asked(
+            "开始",
+            "椴木三毫米，刻你好。您可以说‘确认’或者‘开始’，确认开始吗？"
+        ));
+        assert!(asked("走边框", "请说确认或者走边框，确认走边框吗？"));
+        assert!(!asked("走边框", "走边框或者开始，确认走边框吗？"));
+        assert!(!asked("走边框", "走边框或者继续走边框，确认走边框吗？"));
+        assert!(asked(
+            "继续走边框",
+            "请说确认或者继续走边框，确认继续走边框吗？"
+        ));
+        assert!(!asked(
+            "继续走边框",
+            "继续走边框或者开始，确认继续走边框吗？"
+        ));
+        assert!(asked("开始标定", "请说确认或者开始标定，确认开始标定吗？"));
+        assert!(!asked("开始标定", "开始标定或者走边框，确认开始标定吗？"));
     }
 }
