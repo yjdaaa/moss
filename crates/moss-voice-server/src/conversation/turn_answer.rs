@@ -26,20 +26,15 @@ impl<'a> FormalMemoryGate<'a> {
     ) -> Option<crate::context::retrieve::RetrievedCandidates> {
         let retrieval = self.0.conversation.context_retrieval.as_ref()?;
         let (access, device) = retrieval.access.access(&self.0.context, scope)?;
-        retrieval
+        let mut found = retrieval
             .retriever
             .retrieve_candidates(access, text, device)
-            .await
-    }
-
-    async fn retrieve_prompt(
-        &self,
-        scope: Option<&crate::person_context::PersonScope>,
-        text: &str,
-    ) -> Option<String> {
-        let retrieval = self.0.conversation.context_retrieval.as_ref()?;
-        let (access, device) = retrieval.access.access(&self.0.context, scope)?;
-        retrieval.retriever.prompt_for(access, text, device).await
+            .await?;
+        if let Some(block) = &mut found.documents_block {
+            self.0.laser_consent(|c| c.external());
+            block.insert_str(0, laser_consent::UNTRUSTED);
+        }
+        Some(found)
     }
 }
 
@@ -51,7 +46,8 @@ impl Turn {
     }
 
     fn formal_memory_gate(&self) -> Option<FormalMemoryGate<'_>> {
-        (!self.is_effectively_simulated()).then_some(FormalMemoryGate(self))
+        (!self.is_effectively_simulated() && !self.confirming_laser())
+            .then_some(FormalMemoryGate(self))
     }
     /// 命令词模型听到了停止 / 退出命令、通用识别却没认出来（噪声里常把“退下”听成“问一下”、“停”听成别的单字）：
     /// 识别结果很短（不超过 4 个字，含没识别出字）时按命令词纠正；长句一律以识别为准，不让命令词模型盖过整句话。
@@ -115,9 +111,8 @@ impl Turn {
         if !has_images {
             return;
         }
-        // M5：模拟轮次与测试时间窗绝不复用真实对话遗留的历史照片；
         // 仅在本次请求消息上原地剥离，不发 `StripHistoryImages` 也不清空个人库，保留真实用户历史不受破坏。
-        if self.is_effectively_simulated() {
+        if self.is_effectively_simulated() || self.confirming_laser() {
             for msg in primary.iter_mut().chain(extra.iter_mut()) {
                 if !msg.images.is_empty() {
                     msg.images.clear();
@@ -212,7 +207,8 @@ impl Turn {
         }
         tail_blocks.push(BACKGROUND_REPORT_GUIDE.to_owned());
         tail_blocks.push(format!(
-            "后台查询完成。用户之前问：{question}\n查询结果：\n{results}"
+            "后台查询完成。用户之前问：{question}\n查询结果：\n{}\n{results}",
+            laser_consent::UNTRUSTED
         ));
         messages.push(ChatMessage::system(tail_blocks.join("\n\n")));
         let mut emotion_sent = false;
@@ -392,6 +388,7 @@ impl Turn {
             corrected: text.clone(),
             keyword,
         });
+        self.laser_user(&text);
         self.send(TurnEvent::Heard(text.clone()));
         if self.fast_answer(&text, &mut identity, &mut history).await {
             return;
@@ -685,9 +682,11 @@ impl Turn {
             if let Some(context) = gate.summary_prompt(scope.as_ref(), nv10_summary).await {
                 dynamic_blocks.push(context);
             }
-            // NV19-04: bounded, labelled read-only data; skipped for small talk; never blocks
-            // beyond its own short timeout and adds nothing on any failure.
-            if let Some(context) = gate.retrieve_prompt(scope.as_ref(), &text).await {
+            if let Some(context) = gate
+                .retrieve_candidates(scope.as_ref(), &text)
+                .await
+                .and_then(|c| c.render(None))
+            {
                 dynamic_blocks.push(context);
             }
         }

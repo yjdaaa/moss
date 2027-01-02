@@ -2,25 +2,7 @@
 
 use super::*;
 
-fn tool_screen_progress_subtitle(name: &str) -> Option<&'static str> {
-    match name.trim() {
-        "laser_workflow_tool" => Some("[执行中] 正在处理雕刻任务…"),
-        "regenerate_text_laser_task_tool" => Some("[执行中] 正在生成雕刻预览…"),
-        "material_params_tool" | "refine_laser_params_from_feedback_tool" => {
-            Some("[执行中] 正在计算雕刻参数…")
-        }
-        "check_laser_connection_tool" => Some("[执行中] 正在检查雕刻机连接…"),
-        "run_calibration_grid_tool" | "select_calibration_cell_tool" => {
-            Some("[执行中] 正在处理测试矩阵…")
-        }
-        crate::host_camera::CAMERA_LOOK_TOOL_NAME | "device__self_camera_take_photo" => {
-            Some("[执行中] 正在拍照看图…")
-        }
-        // 快路径急停与瞬时本地计时器不额外刷中间字幕
-        "" | "laser_safe_action_tool" | "voice_timer_tool" => None,
-        _ => Some("[执行中] 正在调用工具…"),
-    }
-}
+use super::playback::tool_screen_progress_subtitle;
 
 impl<'a> Session<'a> {
     /// 无锁同步全局清图代次（`replace_pipeline` 热换大模型时递增），有变化时原地清空本地暂存与历史图片。
@@ -178,6 +160,9 @@ impl<'a> Session<'a> {
             _ => None,
         };
         let tool_latch = std::sync::Arc::new(crate::conversation::ToolLatch::default());
+        if let Ok(mut consent) = tool_latch.consent.lock() {
+            consent.begin(self.listen.laser_question.take());
+        }
         let command_hint =
             std::sync::Arc::new(std::sync::Mutex::new(self.listen.utterance_keyword.take()));
         let (release, gate) = if gated_answer {
@@ -1188,6 +1173,7 @@ impl<'a> Session<'a> {
                 let mut quiet_dropped = false;
                 let mut restored_hold = None;
                 if let Some(mut turn) = self.turn.take() {
+                    self.listen.laser_question = turn.unused_laser_question();
                     silent = turn.device_silent;
                     quiet_dropped = turn.quiet_dropped;
                     restored_hold = turn.stashed_preview_hold.take();
@@ -1236,6 +1222,7 @@ impl<'a> Session<'a> {
                 let mut silent = false;
                 let mut restored_hold = None;
                 if let Some(mut turn) = self.turn.take() {
+                    self.listen.laser_question = turn.unused_laser_question();
                     silent = turn.device_silent;
                     restored_hold = turn.stashed_preview_hold.take();
                     self.stash_uncommitted_photo(&mut turn);
@@ -1631,6 +1618,7 @@ impl<'a> Session<'a> {
                 && !turn.device_silent
                 && !turn.spoken.is_empty()
             {
+                self.listen.laser_question = turn.played_laser_question();
                 let reply = self.heard_reply_for(&turn);
                 let scope = turn.person_scope.clone().filter(|_| turn.person_verified);
                 self.last_repeatable_reply = heard::repeat_text(&reply).map(|t| (scope, t));
@@ -1861,7 +1849,9 @@ impl<'a> Session<'a> {
             turn.hold = None;
             turn.speculative = false;
             if let Some(release) = &turn.release {
-                let _ = release.send(true);
+                // 手动轮起始就是放行态。Heard 晚于工具快照时，重复通知会让
+                // ReleasedTurn::live 把仍然有效的调用误判成暂停后恢复。
+                release.send_if_modified(|open| !std::mem::replace(open, true));
             }
         }
     }

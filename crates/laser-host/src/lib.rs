@@ -447,8 +447,7 @@ impl laser_mcp::HostBackend for InProcessBackend {
 }
 
 /// 内置语音服务调用 MOSS 工具时的后端（内置语音技术书 §5.2，NV4）：身份为 `CallerContext::Voice`，审计记为 `voice:<设备>`。
-/// R4 与未分级工具始终拒绝；运动与出光（R3）跟随全局严格模式——开启时只生成桌面审批，关闭时与官方接入点相同，
-/// 模型带 `confirmed=true` 即执行（2026-10-07 用户决定）。
+/// R4 与未分级工具始终拒绝。R3 严格模式走桌面审批，关闭时由内置语音在调用前核验口头授权。
 pub struct VoiceBackend {
     pub api: Arc<ApiService>,
     pub device_id: String,
@@ -558,9 +557,10 @@ fn voice_frame_call(
         let watch_guard = FinishWatchOnDrop(watch.clone());
         let received_at =
             laser_contracts::request_scope::received_at().unwrap_or_else(Instant::now);
+        let live = laser_contracts::request_scope::current_live_check();
         std::thread::spawn(move || {
             let _guard = watch_guard;
-            let _request_scope = laser_contracts::request_scope::enter(received_at);
+            let _request_scope = laser_contracts::request_scope::enter_with_live(received_at, live);
             let result = laser_mcp::dispatch_tool_call_with(
                 "laser_workflow_tool",
                 &arguments,

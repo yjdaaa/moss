@@ -175,15 +175,8 @@ fn strict_mode_never_blocks_stop_actions() {
         laser_contracts::CallerContext::McpBridge,
     );
     assert_eq!(status, 200, "{cancel}");
-    assert!(
-        fixture
-            .service
-            .approvals()
-            .unwrap()
-            .list(None, 10)
-            .unwrap()
-            .is_empty()
-    );
+    let approvals = fixture.service.approvals().unwrap();
+    assert!(approvals.list(None, 10).unwrap().is_empty());
 }
 
 fn voice_ctx() -> laser_contracts::CallerContext {
@@ -240,8 +233,11 @@ fn active_job_stop_write_failure_is_not_reported_as_success() {
 fn voice_r3_needs_desktop_approval_in_strict_mode() {
     let fixture = strict_fixture(true, true);
     let workflow_id = preview_workflow(&fixture.service);
-    let mut request = confirm_send_body(&workflow_id, "127.0.0.1");
-    request["confirmed"] = serde_json::json!(true);
+    let request = confirm_send_body(&workflow_id, "127.0.0.1");
+    let _approval_only = laser_contracts::request_scope::enter_with_live(
+        std::time::Instant::now(),
+        Some(std::sync::Arc::new(|| false)),
+    );
     let (status, pending) = post_with_ctx(&fixture.service, "/api/workflow", &request, voice_ctx());
     assert_eq!(status, 202, "{pending}");
     assert_eq!(pending["result"]["status"], "approval_required");
@@ -257,14 +253,8 @@ fn voice_r3_needs_desktop_approval_in_strict_mode() {
     let record = approvals.get(&approval_id).unwrap();
     assert_eq!(record.source, laser_contracts::ApprovalSource::Voice);
     assert_eq!(record.session_id.as_deref(), Some("aa:bb:cc:dd:ee:ff"));
-    let audit = fixture
-        .db
-        .as_ref()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .recent_audit(20)
-        .unwrap();
+    let db = fixture.db.as_ref().unwrap();
+    let audit = db.lock().unwrap().recent_audit(20).unwrap();
     assert!(
         audit
             .iter()
@@ -292,27 +282,33 @@ fn voice_r3_needs_desktop_approval_in_strict_mode() {
     assert_eq!(sent["result"]["status"], "sending");
 }
 
-/// 严格模式关闭时（2026-10-07 用户决定）：内置语音与官方接入点相同，模型带 confirmed=true 即直接发送，不生成审批。
+/// 内置语音的口头确认在工具入口核验，API 只复核转发中是否失效，严格模式关闭不创建审批。
 #[test]
 fn voice_follows_strict_mode_switch_when_off() {
-    let fixture = strict_fixture(false, true);
-    let workflow_id = preview_workflow(&fixture.service);
-    let mut request = confirm_send_body(&workflow_id, "127.0.0.1");
-    request["confirmed"] = serde_json::json!(true);
-    let (status, sent) = post_with_ctx(&fixture.service, "/api/workflow", &request, voice_ctx());
+    use laser_contracts::request_scope::enter_with_live;
+    use std::{sync::Arc, time::Instant};
+    let fixture = strict_fixture(true, true);
+    let api = &fixture.service;
+    let workflow_id = preview_workflow(api);
+    let request = confirm_send_body(&workflow_id, "127.0.0.1");
+    let send = || post_with_ctx(api, "/api/workflow", &request, voice_ctx());
+    // 模拟宿主按严格模式只申请审批，请求进入 API 前用户关闭开关。
+    let approval_only = enter_with_live(Instant::now(), Some(Arc::new(|| false)));
+    assert!(api.strict_mode());
+    api.set_strict_mode(false);
+    let (status, denied) = send();
+    assert_eq!(status, 409, "{denied}");
+    assert_eq!(denied["detail"]["error_code"], "confirmation_required");
+    assert!(fixture.targets.lock().unwrap().is_empty());
+    assert!(fixture.written.lock().unwrap().is_empty());
+    drop(approval_only);
+    let _valid = enter_with_live(Instant::now(), Some(Arc::new(|| true)));
+    let (status, sent) = send();
     assert_eq!(status, 200, "{sent}");
     assert_eq!(sent["result"]["status"], "sending");
-    assert!(
-        fixture
-            .service
-            .approvals()
-            .unwrap()
-            .list(None, 10)
-            .unwrap()
-            .is_empty(),
-        "严格模式关闭不生成审批"
-    );
-    let finished = wait_for_status(&fixture.service, &workflow_id, "completed");
+    let approvals = api.approvals().unwrap();
+    assert!(approvals.list(None, 10).unwrap().is_empty());
+    let finished = wait_for_status(api, &workflow_id, "completed");
     assert_eq!(finished["result"]["status"], "completed", "{finished}");
 }
 

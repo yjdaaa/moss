@@ -1441,11 +1441,7 @@ pub(crate) fn put_record(
             .map(|s| SqlValue::Text(s.into()))
             .unwrap_or(SqlValue::Null)
     };
-    let real = |pointer: &str| {
-        numeric(payload.pointer(pointer))
-            .map(SqlValue::Real)
-            .unwrap_or(SqlValue::Null)
-    };
+    let real = |pointer: &str| SqlValue::from(numeric(payload.pointer(pointer)));
     let integer = |pointer: &str| {
         numeric(payload.pointer(pointer))
             .filter(|n| *n >= i64::MIN as f64 && *n < -(i64::MIN as f64))
@@ -1519,8 +1515,11 @@ pub(crate) fn put_record(
             ],
         ),
     };
-    let mut stmt = connection.prepare_cached(sql)?;
-    stmt.execute(rusqlite::params_from_iter(values))?;
+    let change = crate::preview_watch::classify(connection, record)?;
+    connection
+        .prepare_cached(sql)?
+        .execute(rusqlite::params_from_iter(values))?;
+    change.publish(record);
     Ok(())
 }
 
@@ -1555,7 +1554,9 @@ mod tests {
     fn sqlite_store_round_trips_payload() {
         let db = RuntimeDb::open_memory().unwrap();
         let store = SqliteStore::new(&db);
+        let before = crate::preview_generation();
         store.put(&record("wf_1", "preview_ready")).unwrap();
+        assert!(crate::preview_generation() > before);
         assert_eq!(
             store
                 .get(RecordKind::Workflow, "wf_1")

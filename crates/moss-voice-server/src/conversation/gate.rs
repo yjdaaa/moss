@@ -33,7 +33,10 @@ pub struct TurnGate {
 /// 由原子比较交换决出先后——否则会话可能在任务已经发起工具调用的瞬间把它中止，再让合并后的新一轮
 /// 把同一个工具执行第二遍。状态只会从“未定”走向“已开始执行工具”或“已作废”，不会回退。
 #[derive(Debug, Default)]
-pub struct ToolLatch(std::sync::atomic::AtomicU8);
+pub struct ToolLatch {
+    state: std::sync::atomic::AtomicU8,
+    pub(crate) consent: Mutex<laser_consent::Consent>,
+}
 
 pub(super) const LATCH_OPEN: u8 = 0;
 pub(super) const LATCH_TOOLS_STARTED: u8 = 1;
@@ -43,7 +46,7 @@ impl ToolLatch {
     /// 任务调用工具前：成功（或之前已开始过）返回 `true`；这一轮已被作废返回 `false`。
     pub fn enter_tools(&self) -> bool {
         use std::sync::atomic::Ordering;
-        match self.0.compare_exchange(
+        match self.state.compare_exchange(
             LATCH_OPEN,
             LATCH_TOOLS_STARTED,
             Ordering::AcqRel,
@@ -57,7 +60,7 @@ impl ToolLatch {
     /// 会话要把这一轮作废重来：工具还没开始执行才成功。
     pub fn try_abandon(&self) -> bool {
         use std::sync::atomic::Ordering;
-        self.0
+        self.state
             .compare_exchange(
                 LATCH_OPEN,
                 LATCH_ABANDONED,
@@ -68,11 +71,11 @@ impl ToolLatch {
     }
 
     pub fn tools_started(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Acquire) == LATCH_TOOLS_STARTED
+        self.state.load(std::sync::atomic::Ordering::Acquire) == LATCH_TOOLS_STARTED
     }
 
     pub fn is_abandoned(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Acquire) == LATCH_ABANDONED
+        self.state.load(std::sync::atomic::Ordering::Acquire) == LATCH_ABANDONED
     }
 }
 
@@ -82,7 +85,8 @@ impl ToolLatch {
 #[derive(Clone)]
 pub struct ReleasedTurn {
     release: tokio::sync::watch::Receiver<bool>,
-    latch: Arc<ToolLatch>,
+    pub(super) latch: Arc<ToolLatch>,
+    pub(super) parallel: Arc<[ToolCall]>,
     bench: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
@@ -105,6 +109,7 @@ impl ReleasedTurn {
             release,
             latch: gate.tool_latch.clone(),
             bench,
+            parallel: Arc::default(),
         })
     }
 
@@ -118,6 +123,7 @@ impl ReleasedTurn {
             release,
             latch,
             bench,
+            parallel: Arc::default(),
         }
     }
 
@@ -189,11 +195,19 @@ impl Turn {
     ) -> impl std::future::Future<Output = Vec<(ToolCall, ToolOutcome)>> + Send + 'static {
         let mut set = tokio::task::JoinSet::new();
         let trace_on = self.trace_on();
-        let released_batch = ReleasedTurn::snapshot(
+        let mut released_batch = ReleasedTurn::snapshot(
             self.gate.as_ref(),
             self.simulated,
             self.live_bench_window.clone(),
         );
+        if calls.iter().any(laser_consent::external) {
+            self.laser_consent(|state| state.external());
+        }
+        if calls.len() > 1
+            && let Some(turn) = &mut released_batch
+        {
+            turn.parallel = Arc::from(calls.as_slice());
+        }
         let home_batch = crate::home_tools::HomeTurn::batch(&calls, released_batch.as_ref());
         for (index, call) in calls.iter().cloned().enumerate() {
             let description = if trace_on {
@@ -355,18 +369,16 @@ impl Turn {
                                     crate::home_tools::rejected_batch(&call.function.name, &call.function.arguments)
                                 }
                             }
-                            None if is_agent_tool(&call.function.name) => {
-                                if let Some(turn) = agent_turn {
-                                    RELEASED_TURN.scope(turn, tools.call(&context,
-                                        &call.function.name, &call.function.arguments)).await
-                                } else {
-                                    ToolOutcome::Reply("本轮语音未放行或已取消，未启动 Agent 任务".into())
-                                }
+                            None if is_agent_tool(&call.function.name) && agent_turn.is_none() => {
+                                ToolOutcome::Reply("本轮语音未放行或已取消，未启动 Agent 任务".into())
                             }
                             None => {
-                                tools
-                                    .call(&context, &call.function.name, &call.function.arguments)
-                                    .await
+                                let work = tools.call(&context, &call.function.name, &call.function.arguments);
+                                if let Some(turn) = agent_turn {
+                                    RELEASED_TURN.scope(turn, work).await
+                                } else {
+                                    work.await
+                                }
                             }
                         }
                     };
@@ -448,6 +460,11 @@ impl Turn {
                         });
                     }
                 }
+                let outcome = match outcome {
+                    ToolOutcome::Reply(s) if blocked_reason.is_none() && laser_consent::external(&call) =>
+                        ToolOutcome::Reply(format!("{}\n{s}",laser_consent::UNTRUSTED)),
+                    other => other,
+                };
                 (index, call.id, outcome)
             });
         }

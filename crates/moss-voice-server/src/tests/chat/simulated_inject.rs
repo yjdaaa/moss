@@ -1614,14 +1614,13 @@ fn simulated_preview_auto_cancels_workflow_while_real_turn_keeps_it() {
         seq: AtomicUsize,
     }
     impl crate::tools::ToolHost for PreviewHost {
+        fn laser_rule(&self, _: &str, _: &Value) -> crate::conversation::LaserRule {
+            crate::conversation::LaserRule::Preview
+        }
         fn list(&self) -> serde_json::Value {
-            serde_json::json!({
-                "tools": [{
-                    "name": "laser_workflow_tool",
-                    "description": "激光加工任务",
-                    "inputSchema": {"type": "object"}
-                }]
-            })
+            serde_json::json!({"tools": [{
+                "name":"laser_workflow_tool","description":"激光加工任务","inputSchema":{"type":"object"}
+            }]})
         }
         fn call(
             &self,

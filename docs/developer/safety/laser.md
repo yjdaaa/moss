@@ -6,7 +6,7 @@
 
 顺序与错误码以 `launch_send_job_for` 为准，任一失败都不写入加工指令：
 
-0. **严格模式授权**（`MOSS_FUSION_STRICT=true` 时，技术书 §6.2；默认关闭，关闭时本步不读取任何数据、不改变判定）：
+0. **严格模式授权**（`MOSS_FUSION_STRICT=true` 时，技术书 §6.2；默认关闭，关闭时仍复核内置语音请求有效性及审批重放授权，其他来源跳过本步）：
    - **开关在语音中心顶部**——点开需二次确认；开启与关闭都立即生效，并把值写入运行目录 `.env` 的 `MOSS_FUSION_STRICT`（保留其他行与注释，原子写；`read_dotenv_var` 剥离开头 UTF-8 BOM 并与启动期 `dotenvy` 一致对重复键取首次出现，当 `MOSS_GATEWAY_ENABLED=true` 时拒绝关闭并返回 `strict_required_by_gateway`，当 `.env` 存在语法错误或非法布尔值时同样拒绝关闭并返回 `strict_env_invalid`，防止重启后因配置冲突拒绝启动）。
    - 关闭会同时更新启动快照与运行时值（`set_strict_from_env` + `set_strict_mode`），不存在“要重启才生效”的中间态；语音链路切换（官方 ↔ 内置）不改严格模式。
    - 唯一检查点 `require_r3_authority`（`crates/laser-api/src/approval/strict.rs`）。
@@ -167,8 +167,8 @@
   - 语音 `workflow(action=frame)` 在 `laser_framing_shape="hull"` 时只使用预览冻结的 `artifacts.frame_hull_mm`（并经 `framing_outline` 校验与 R3 摘要绑定），绝不信任请求自带的 `outline`，且服务端继续锁死 `power=0`。
 - SVG 不可信输入边界（r80 / r81）：只在浏览器内存里清洗成几何折线，原始 SVG 不上传、不落盘、不发往硬件，规则见 [`svg-import.md`](svg-import.md)。
 - 经审批执行的动作在消费审批的同一事务里先原子写入 `phase=running`，发送入口 `mark_running` 绑定 `job_id` 失败时拒发并写入失败终态；进程重启后，恢复逻辑把所有仍处于 `running` 或缺失终态阶段的 `executed` 审批标为失败、`error_code=result_unknown`，workflow 同时记为 failed，任何一方都不会自动重发（A-33）。
-- 内置语音（NV4）以 `CallerContext::Voice` 调用工具。运动与出光（R3）**跟随 `MOSS_FUSION_STRICT`**（2026-10-07 用户决定）：
-  - 开启时只生成审批（来源 `voice`），关闭时与官方接入点相同，模型带 `confirmed=true` 即执行——此时唯一的确认是系统提示要求模型先复述参数、等用户口头确认，没有桌面批准。
+- 内置语音（NV4）以 `CallerContext::Voice` 调用工具。运动与出光（R3）**跟随 `MOSS_FUSION_STRICT`**（2026-10-07）：
+  - 开启时只建审批（来源 `voice`）；关闭时按[语音安全 §4.1](voice.md)核验明确口头同意（仅 `confirmed=true` 或含糊附和均无效），消费后到建连不再复查 60 秒，仅复核急停、撤销与目标。官方接入点与网关不变。
   - 2026-11-06 起（技术书 r18）AI（语音、小智接入点、网关）生成的每个预览都会在桌面弹出预览窗（`AiPreviewCenter`），用户可在窗内勾选现场确认后“同意开刻”或取消；严格模式开启时只能在界面同意，关闭时口头确认后 AI 仍可 `confirm_send`。
   - 文字生成工具的 `confirmed + send_after_generate` 不再顺带发送，只生成预览。
   - R4 与未分级工具（命令执行、打开应用、快捷键、打开网站）**不论开关都拒绝**（`HostBackend::always_deny_r4`），返回 `tool_not_allowed` 并记审计 `voice:<设备>`；工具清单与严格模式下的接入点相同（`laser_host::voice_tools_list`）。停止类动作照常立即执行。

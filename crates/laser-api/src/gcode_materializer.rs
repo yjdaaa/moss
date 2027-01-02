@@ -245,7 +245,12 @@ impl SlotRegistry {
     }
 }
 
+#[cfg(feature = "test-fixtures")]
+mod fixture;
+
 struct MaterializerShared {
+    #[cfg(feature = "test-fixtures")]
+    before_write: fixture::Gate,
     queue: Mutex<MaterializerQueue>,
     queue_cv: Condvar,
     slots: RwLock<SlotRegistry>,
@@ -279,6 +284,8 @@ impl GcodeMaterializer {
                 workers: Mutex::new(Vec::new()),
                 finish_seq: AtomicU64::new(1),
                 generation_seq: AtomicU64::new(1),
+                #[cfg(feature = "test-fixtures")]
+                before_write: fixture::Gate::default(),
             }),
         }
     }
@@ -488,15 +495,13 @@ impl GcodeMaterializer {
         }
     }
 
+    fn workflow_slot(&self, id: &str) -> Option<Arc<MaterializationSlot>> {
+        self.shared.slots.read().ok()?.by_workflow.get(id).cloned()
+    }
+
     /// 取消指定 `workflow_id` 的在途后台物化；若已取消或已入队，立即置位取消并清理挂起的孪生缓存。
     pub(crate) fn cancel_workflow(&self, workflow_id: &str, twin_bundle_cache: &TwinBundleCache) {
-        let slot = self
-            .shared
-            .slots
-            .read()
-            .ok()
-            .and_then(|reg| reg.by_workflow.get(workflow_id).cloned());
-        if let Some(slot) = slot {
+        if let Some(slot) = self.workflow_slot(workflow_id) {
             let reason = "该 workflow 已取消，刀路未落盘";
             slot.request_cancel(reason);
             twin_bundle_cache.remove_pending(&slot.gcode_file);
@@ -518,39 +523,25 @@ impl GcodeMaterializer {
         workflow_id: &str,
         cancel: Option<&laser_device::CancellationToken>,
     ) -> Result<(), (u16, serde_json::Value)> {
-        let slot = self
-            .shared
-            .slots
-            .read()
-            .ok()
-            .and_then(|reg| reg.by_workflow.get(workflow_id).cloned());
-        let Some(slot) = slot else {
+        let Some(slot) = self.workflow_slot(workflow_id) else {
             return Ok(());
         };
+        #[cfg(feature = "test-fixtures")]
+        self.shared.before_write.release();
         wait_for_slot_cancellable(&slot, cancel)
     }
 
     /// 按 `.gcode` 文件名阻塞等待延迟物化完成（供 `/preview?path=*.gcode` 与 `&download=1` 使用）。
     pub(crate) fn ensure_file_ready(&self, filename: &str) -> Result<(), (u16, serde_json::Value)> {
-        let slot = self
-            .shared
-            .slots
-            .read()
-            .ok()
-            .and_then(|reg| reg.by_file.get(filename).cloned());
-        let Some(slot) = slot else {
+        let Some(slot) = self.file_slot(filename) else {
             return Ok(());
         };
         wait_for_slot(&slot)
     }
 
     /// 取按 `.gcode` 文件名登记的后台物化槽位（非延迟物化或已被清出登记表时返回 `None`）。
-    pub(crate) fn file_slot(&self, filename: &str) -> Option<Arc<MaterializationSlot>> {
-        self.shared
-            .slots
-            .read()
-            .ok()
-            .and_then(|reg| reg.by_file.get(filename).cloned())
+    pub(crate) fn file_slot(&self, file: &str) -> Option<Arc<MaterializationSlot>> {
+        self.shared.slots.read().ok()?.by_file.get(file).cloned()
     }
 
     /// 停机清理：按 `workers -> queue` 严格锁序置停机并摘取全部线程句柄，取消未开始任务并 join 等待退出。
@@ -792,6 +783,8 @@ fn run_materialize_task(shared: &MaterializerShared, task: MaterializeTask) {
         *guard = SlotState::Committing;
     }
 
+    #[cfg(feature = "test-fixtures")]
+    shared.before_write.wait();
     // 4. 临时文件 + 关闭句柄 + 原子改名落盘（兼容 Windows 替换语义）
     if let Err(err) = write_file_atomic(&job.gcode_path, &bytes) {
         target.twin_bundle_cache.remove_pending(&job.gcode_file);
