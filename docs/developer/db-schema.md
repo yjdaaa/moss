@@ -430,7 +430,7 @@ v27 为 `ai_providers` 增加可空的 `vendor_id TEXT` 和 `region_id TEXT`。v
 
 ### 3.23 `unresolved_stops`（schema v33）
 
-出光任务在第一个动作字节（含续雕 `$X`）前插入一行。有行表示还没证明停稳，两位清掉才按 `run_id` 删除。v31 的 `identity_conflict` 与 v32 的 `voice_device_manual_allow` 已是正式迁移（§3.13）。
+出光任务在第一个动作字节（含续雕 `$X`）前插入一行。有行表示还没证明停稳。两位都清掉后，完好编号按 `run_id` 删除，编号损坏的行按 rowid 处理。v31 的 `identity_conflict` 与 v32 的 `voice_device_manual_allow` 已是正式迁移（§3.13）。
 
 | 列 | 类型 | 说明 |
 |---|---|---|
@@ -443,7 +443,7 @@ v27 为 `ai_providers` 增加可空的 `vendor_id TEXT` 和 `region_id TEXT`。v
 | air_pending | INTEGER | 关气泵还未确认 |
 | started_at | INTEGER | 开始时的 Unix 秒 |
 
-首次插入临时把 `synchronous` 调成 `FULL` 并打开 `fullfsync`（macOS 上 `FULL` 只调 fsync，`fullfsync` 才用 F_FULLFSYNC；其他平台该选项无作用）。成功或失败都恢复原先的两个选项。写入已经成功时，恢复选项失败只记日志，不把这次提交当成没记上。本机实测 51 次，中位 3.820833 毫秒，最大 4.847334 毫秒。急停写出 `0x18` 前不读写这张表。
+插入时临时 `synchronous=FULL` 且 `fullfsync=ON`（macOS 上 `FULL` 只 fsync，`fullfsync` 才是 F_FULLFSYNC；其他平台无作用）。成败都恢复这两项；写成功后恢复失败只记日志。本机 51 次，中位 3.820833 毫秒，最大 4.847334 毫秒。写出 `0x18` 前不读写此表。
 
 ## 4. 废弃的旧结构
 
