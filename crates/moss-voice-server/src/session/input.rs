@@ -433,7 +433,7 @@ impl<'a> Session<'a> {
         }
         let (earlier, earlier_bench, merged_from) = if abandoned {
             if let Some(turn) = self.turn.as_mut() {
-                self.listen.laser_question = turn.unused_laser_question();
+                self.listen.laser_question = turn.unused_laser_question(false);
                 turn.user = None;
             }
             (

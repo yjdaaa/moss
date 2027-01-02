@@ -262,12 +262,13 @@ impl<'a> Session<'a> {
 impl ActiveTurn {
     pub(super) fn unused_laser_question(
         &self,
+        require_explicit: bool,
     ) -> Option<crate::conversation::laser_consent::Question> {
         let latch = self.tool_latch.as_ref()?;
         if latch.tools_started() {
             return None;
         }
-        latch.consent.lock().ok()?.take_question()
+        latch.consent.lock().ok()?.take_question(require_explicit)
     }
 
     pub(super) fn played_laser_question(

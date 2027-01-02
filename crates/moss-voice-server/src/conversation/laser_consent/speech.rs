@@ -7,33 +7,47 @@ pub(super) fn normalize(text: &str) -> String {
 }
 
 // 只接受完整短句，不在一句话里搜索同意词。疑问、否定、修改或延期一律不能被前缀吞掉。
-fn agrees(label: &str, user: &str) -> bool {
+fn agrees(label: &str, raw_user: &str, require_explicit: bool) -> bool {
+    let trimmed = raw_user.trim();
+    // 仅在“小智”后有显式停顿标点或空白时剥离称呼；无标点的“小智好”按打招呼拒绝。
+    let rest = trimmed
+        .strip_prefix("小智")
+        .filter(|after| {
+            after.chars().next().is_some_and(|c| {
+                c.is_whitespace() || matches!(c, '，' | ',' | '。' | '！' | '!' | '、')
+            })
+        })
+        .unwrap_or(trimmed);
+    let user = normalize(rest);
+    let user = user.as_str();
     if user.is_empty()
         || user.contains(['？', '?'])
         || user.ends_with(['吗', '呢', '么'])
-        // 这几个词加“吧”是在反问，“好吧”“行吧”“开始吧”才是同意
-        || ["对吧", "是的吧", "没问题吧", "可以吧", "确定吧", "同意吧"]
-            .iter()
-            .any(|s| user.ends_with(s))
+        // 这几个词加“吧”是在反问或陈述，“好吧”“行吧”“开始吧”才是同意
+        || [
+            "对吧",
+            "是的吧",
+            "没问题吧",
+            "可以吧",
+            "确定吧",
+            "同意吧",
+            "开始了吧",
+        ]
+        .iter()
+        .any(|s| user.ends_with(s))
     {
         return false;
     }
-    let user = user.strip_prefix("小智").unwrap_or(user);
-    let user = user.strip_suffix('吧').unwrap_or(user);
-    let yes = [
-        "好的",
-        "好",
-        "嗯",
-        "行",
-        "对",
-        "是的",
-        "可以",
-        "没问题",
-        "确认",
-        "同意",
-        "确定",
-    ];
-    if yes.contains(&user) {
+    let user = user
+        .strip_suffix('吧')
+        .filter(|s| !s.ends_with('了'))
+        .unwrap_or(user);
+    let particles = ["好的", "好", "嗯", "行", "对", "是的", "可以", "没问题"];
+    let explicit = ["确认", "同意", "确定"];
+    if explicit.contains(&user) {
+        return true;
+    }
+    if !require_explicit && particles.contains(&user) {
         return true;
     }
     let action = |s: &str| {
@@ -41,16 +55,19 @@ fn agrees(label: &str, user: &str) -> bool {
             || (label == "开始"
                 && matches!(
                     s,
-                    "开始加工" | "开始雕刻" | "开始刻" | "开刻" | "开始了" | "可以开始了"
+                    "开始加工" | "开始雕刻" | "开始刻" | "开刻" | "可以开始了"
                 ))
     };
     if action(user) {
         return true;
     }
-    yes.iter().chain(["请"].iter()).any(|prefix| {
+    if user.strip_prefix("请").is_some_and(action) {
+        return true;
+    }
+    particles.iter().chain(explicit.iter()).any(|prefix| {
         user.strip_prefix(prefix).is_some_and(|rest| {
             action(rest)
-                || matches!(rest, "确认" | "同意" | "确定")
+                || explicit.contains(&rest)
                 || rest.strip_prefix("确认").is_some_and(action)
         })
     })
@@ -89,7 +106,7 @@ fn is_unquoted_engraving_echo(clause: &str) -> bool {
     if tail.contains(['“', '”', '「', '」', '《', '》', '"']) {
         return false;
     }
-    [
+    let Some(body) = [
         "刻字内容是",
         "刻的内容是",
         "刻字内容为",
@@ -100,7 +117,29 @@ fn is_unquoted_engraving_echo(clause: &str) -> bool {
         "文字是",
     ]
     .iter()
-    .any(|lead| tail.starts_with(lead))
+    .find_map(|lead| tail.strip_prefix(lead)) else {
+        return false;
+    };
+    if body.ends_with(['吗', '呢', '么'])
+        && [
+            "要",
+            "改",
+            "换",
+            "是不是",
+            "对不对",
+            "可不可以",
+            "能不能",
+            "行不行",
+            "好不好",
+            "需要",
+            "确认",
+        ]
+        .iter()
+        .any(|word| body.contains(word))
+    {
+        return false;
+    }
+    true
 }
 
 fn asked(label: &str, spoken: &str) -> bool {
@@ -154,10 +193,11 @@ impl Request {
     pub(super) fn asked(&self, spoken: &str) -> bool {
         self.label().is_some_and(|label| asked(&label, spoken))
     }
-    pub(super) fn agrees(&self, user: &str) -> bool {
-        self.label().is_some_and(|label| agrees(&label, user))
+    pub(super) fn agrees(&self, user: &str, require_explicit: bool) -> bool {
+        self.label()
+            .is_some_and(|label| agrees(&label, user, require_explicit))
     }
-    pub(super) fn direct(&self, user: &str) -> Option<(bool, String)> {
+    pub(super) fn direct(&self, raw_user: &str) -> Option<(bool, String)> {
         if self.name != "laser_safe_action_tool" {
             return None;
         }
@@ -179,6 +219,8 @@ impl Request {
             ["功率", "激光功率", "雕刻功率"]
         };
         let amount = if n == "1" { "一" } else { "十" };
+        let norm = normalize(raw_user);
+        let user = norm.as_str();
         let user = user.strip_prefix("小智").unwrap_or(user);
         let user = user.strip_suffix('吧').unwrap_or(user);
         let user = user.strip_prefix("把").unwrap_or(user);
@@ -238,9 +280,13 @@ mod tests {
             "没问题，可以开始了",
             "小智，开始吧",
             "小智，好的，开始刻",
+            "小智，好",
+            "请开始",
+            "好吧",
+            "行吧",
             "确认开始加工",
         ] {
-            assert!(agrees("开始", &normalize(s)), "{s}");
+            assert!(agrees("开始", s, false), "{s}");
         }
         for s in [
             "不行",
@@ -264,6 +310,16 @@ mod tests {
             "确定吧",
             "嗯，确定吧",
             "小智，没问题吧",
+            "开始了",
+            "确认开始了",
+            "嗯，开始了",
+            "对，开始了",
+            "开始了吧",
+            "可以开始了吧",
+            "请确认",
+            "请确定",
+            "请同意",
+            "小智好",
             "开始吗",
             "没问题吗",
             "好，改一下",
@@ -278,7 +334,40 @@ mod tests {
             "继续走边框",
             "确认走边框",
         ] {
-            assert!(!agrees("开始", &normalize(s)), "{s}");
+            assert!(!agrees("开始", s, false), "{s}");
+        }
+        // 须明确同意置位后：弱附和全部拒绝，明确点名同意仍通过
+        for weak in [
+            "嗯",
+            "好",
+            "好的",
+            "行",
+            "对",
+            "是的",
+            "可以",
+            "没问题",
+            "好吧",
+            "行吧",
+            "小智，好",
+        ] {
+            assert!(!agrees("开始", weak, true), "explicit should reject {weak}");
+        }
+        for explicit in [
+            "确认",
+            "确定",
+            "同意",
+            "确认开始",
+            "开始",
+            "开始吧",
+            "好的，开始加工",
+            "可以开始了",
+            "请开始",
+            "小智，开始吧",
+        ] {
+            assert!(
+                agrees("开始", explicit, true),
+                "explicit should allow {explicit}"
+            );
         }
     }
     #[test]
@@ -330,6 +419,9 @@ mod tests {
             "可以吗，确认开始吗？",
             "要修改文字吗？确认开始吗？",
             "这个内容对吗？确认开始吗？",
+            "文字是要改成竖排吗？确认开始吗？",
+            "刻字内容是对不对呢？确认开始吗？",
+            "刻字是可不可以换一下吗？确认开始吗？",
             "刻字内容是“吃了吗？”要改成别的吗？确认开始吗？",
         ] {
             assert!(!asked("开始", s), "{s}");

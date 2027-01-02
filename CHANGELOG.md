@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 收紧内置语音确认归还与话术边界，采用调参建议后登记新预览候选
+
+- **现象**：用户拒绝或低音量插话被判旁人说话归还询问后，随口一声“嗯/好/行”仍可能触发开刻；“开始了/开始了吧/请确认/小智好”和未加引号的修改类反问存在漏判；采用调参建议后未从 `adopted_workflow_id` 登记新任务候选。
+- **根因与修复**：`Question` 增加不可清除的须明确同意标记，因“不是对小智说的”或低音量按旁人丢弃归还时置位（空识别与续说合并不置位但保持已置位，“再说一遍”完整重播有效询问后重置），确认轮判断与消费共用同一 `accepts_user` 入口，置位后仅接受含确认/确定/同意或动作名的整句；收紧同意话术（去掉单独“开始了”，拒绝“开始了吧/请确认/无停顿小智好”）与未加引号刻字复述问句判定；采用调参建议成功及 `remember_preview` 优先按 `adopted_workflow_id` 登记开刻与走边框候选。
+- **验证**：先补必改 1、2 复现测试确认修前失败、修后通过，新增采用建议登记新任务与知识库命中确认轮零检索测试；跑通 `verify.mjs --affected --fmt-write` 与 `moss-voice-server`/`moss-voice-host`/`laser-runtime` 全量 nextest。未连接真机。
+- **关联**：`moss-voice-server/src/conversation/laser_consent.rs`、`laser_consent/speech.rs`、`session/{turn,input,playback}.rs`、`tests/chat/laser_consent.rs`、`docs/developer/safety/voice.md`。
+
 ### 修正内置语音口头确认的误拦，保留严格防绕过门禁并补齐端到端验证
 
 - **现象**：图片与画板刀路落盘回写、草稿转正/回滚会误增预览代次；开启原生联网或旁人插话/空识别/续说合并会吞掉有效询问；走边框或解锁后同轮询问下一动作无法签收，且常见同意/调速说法过窄。
