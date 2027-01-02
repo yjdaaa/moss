@@ -567,7 +567,7 @@ try {
         { job_id: "air-other", target: "192.0.2.11:23", confirm_token: "air", manual_air_off_hint: "书房机请关气泵" },
       ];
       await wake(page);
-      await bar.waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator('#emergency-alert-bar[data-emergency-count="3"]').waitFor({ timeout: 5_000 });
       assert.equal(await bar.getAttribute("data-emergency-count"), "3");
 
       // (2a) 展开列表先只点同机的 air-same-m：确认框显示目标机器且只问气泵、不提停稳，确认后 halt-same-m 与 air-other 必须留在红条
@@ -641,6 +641,7 @@ try {
     const safeActions = [];
     let failSecondJobId = "";
     let pendingAir;
+    let rejectUnlock = false;
     let textGenSeq = 0;
     let sentWfId = "";
     const { context, page, st, open } = await openApp(env, {
@@ -696,6 +697,9 @@ try {
           safeActions.push(body);
           if (body.action === "unlock") {
             state.live = { state: "Idle", raw: "<Idle>", target_key: "network:192.0.2.10:23" };
+            if (rejectUnlock) {
+              return { httpStatus: 409, body: { success: false, result: "机器当前没有报警，未发送解锁指令", detail: { error_code: "state_changed" } } };
+            }
             return { ok: true, message: "已解锁" };
           }
           if (body.action === "emergency_stop") {
@@ -933,6 +937,17 @@ try {
         unlocksBefore + 1,
         "允许解除时确认后必须恰好发出 1 次 unlock 请求",
       );
+
+      // 复查返回 Idle 后红条随重读消失，拒绝原因仍应可见，不能重弹确认框。
+      rejectUnlock = true;
+      st.live = { state: "Alarm", unlock_token: "again", raw: "<Alarm>", non_idle: true, target_key: "network:192.0.2.10:23" };
+      await wake(page);
+      await page.getByTestId("emergency-primary-action").click();
+      await unlockDlg.locator('[data-dialog-action="confirm"]').click();
+      await bar.waitFor({ state: "detached" });
+      await page.getByText("机器当前没有报警，未发送解锁指令", { exact: true }).waitFor({ timeout: 3000 });
+      assert.equal(await unlockDlg.count(), 0);
+      assert.equal(safeActions.filter((a) => a.action === "unlock").length, unlocksBefore + 2);
 
       // (#6 桌面 1440) 任务面板避让红条：两台运行任务 + 气泵红条，面板顶边不压红条，每台停止与急停 elementFromPoint 直达
       st.live = { state: "Idle", raw: "<Idle>", target_key: "network:192.0.2.10:23" };

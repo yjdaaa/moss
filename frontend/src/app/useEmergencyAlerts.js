@@ -46,6 +46,13 @@ export function useEmergencyAlerts({
   const [machines, setMachines] = useState([]);
   const [busyId, setBusyId] = useState("");
   const [errorsById, setErrorsById] = useState({});
+  // 复查得到 Idle 或断线时，重读可能先于 409 响应移走报警条。
+  const [unlockNotice, setUnlockNotice] = useState(null);
+  useEffect(() => {
+    if (!unlockNotice) return undefined;
+    const timer = setTimeout(() => setUnlockNotice(null), 6000);
+    return () => clearTimeout(timer);
+  }, [unlockNotice]);
 
   const hasRawEmergency =
     (Array.isArray(airAlerts) && airAlerts.length > 0)
@@ -112,6 +119,7 @@ export function useEmergencyAlerts({
       if (!item || inFlightRef.current) return;
       inFlightRef.current = true;
       setBusyId(item.id);
+      setUnlockNotice(null);
       setErrorsById((prev) => {
         if (!prev[item.id]) return prev;
         const next = { ...prev };
@@ -124,6 +132,9 @@ export function useEmergencyAlerts({
           : await homeData.confirmEmergency(item);
         if (outcome && outcome.ok === false && !outcome.cancelled && outcome.error) {
           setErrorsById((prev) => ({ ...prev, [item.id]: outcome.error }));
+          if (outcome.stateChanged) {
+            setUnlockNotice({ id: item.id, title: outcome.error, detail: item.machineLabel, tone: "warn" });
+          }
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err || "操作失败，请重试");
@@ -140,6 +151,8 @@ export function useEmergencyAlerts({
     items,
     busyId,
     errorsById,
+    unlockNotice: unlockNotice && !items.some((item) => item.id === unlockNotice.id) ? unlockNotice : null,
+    dismissUnlockNotice: () => setUnlockNotice(null),
     unlockDisabled: Boolean(homeData?.unlockDisabled),
     unlockDisabledReason: homeData?.unlockDisabledReason || "",
     onAction: handleAction,

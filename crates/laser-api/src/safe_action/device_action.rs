@@ -104,14 +104,13 @@ impl ApiService {
             short_io_targets: self.short_io_targets.clone(),
             target_open_locks: self.target_open_locks.clone(),
             guardian_wake: self.guardian_wake.clone(),
-            allow_recycle: true,
+            allow_recycle: false,
             cancel: cancel.clone(),
             dispatched: dispatched.clone(),
             succeeded: false,
         };
-        // 动作成功后顺序信道是否干净：脏信道（如 `$$` 还欠终止 `ok`）的句柄不得归还长连接槽复用
-        let channel_clean = std::sync::atomic::AtomicBool::new(false);
-        let result = laser_tools::execute_laser_safe_action_reporting_channel(
+        let mut channel = laser_tools::ActionChannelReport::default();
+        let result = laser_tools::execute_laser_safe_action_observed(
             args,
             &opener,
             &|| {
@@ -129,7 +128,7 @@ impl ApiService {
             },
             is_mutating_sequential.then_some(&cancel),
             is_mutating_sequential.then_some(dispatched.as_ref()),
-            Some(&channel_clean),
+            &mut channel,
         );
         if let Some(rejection) = open_rejection
             .lock()
@@ -153,10 +152,28 @@ impl ApiService {
         } else {
             result
         };
-        let channel_clean = channel_clean.load(std::sync::atomic::Ordering::Acquire);
         cleanup.succeeded = result.success;
-        if !channel_clean {
-            cleanup.allow_recycle = false;
+        cleanup.allow_recycle = channel.clean;
+        // 只处理已接管设备、还没写动作的失败。入口拒绝没有借走连接，不动缓存。
+        if !result.success
+            && !dispatched.load(std::sync::atomic::Ordering::Acquire)
+            && let Some((_, spec)) = cleanup.registered.lock().ok().and_then(|slot| slot.clone())
+        {
+            let key = crate::machine_profiles::connection_target_key(&spec);
+            if let Some(report) = channel.rejected_status
+                && channel.clean
+                && !cancel.is_cancelled()
+                && self.is_target_currently_connected(&spec.canonical_target_key())
+            {
+                self.update_live_machine_status(
+                    &key,
+                    spec.mode(),
+                    report,
+                    self.is_target_deferred_handshake(&key),
+                );
+            } else if !channel.clean || cancel.is_cancelled() {
+                self.clear_live_machine_status_for_target(&key);
+            }
         }
         if action == "status"
             && result.success
@@ -542,7 +559,7 @@ impl Drop for SafeActionJobCleanup {
             drop(job);
         }
         if self.allow_recycle
-            && self.succeeded
+            && (self.succeeded || !self.dispatched.load(std::sync::atomic::Ordering::Acquire))
             && !self.cancel.is_cancelled()
             && let Some((spec, raw)) = recyclable
         {

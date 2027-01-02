@@ -601,7 +601,7 @@ for (const kind of ["halt", "alarm"]) {
         if (path === "/api/machines") return Response.json({ success: true, result: { machines: [] } });
         calls.push({ body: JSON.parse(init.body), reads: reads.length });
         if (hung) return new Promise(() => {});
-        return Response.json({ success: false, detail: { error_code: rejected ? "desktop_session_invalid" : "state_changed" } }, { status: rejected ? 403 : 409 });
+        return Response.json({ success: false, result: "机器没有回应，请检查连接", detail: { error_code: rejected ? "desktop_session_invalid" : "state_changed" } }, { status: rejected ? 403 : 409 });
       };
       const connectionStatus = {
         connected: true, checkedAt: 1, targetKey: "network:" + target,
@@ -646,7 +646,7 @@ for (const kind of ["halt", "alarm"]) {
         assert.equal(calls[0].reads, before, "提交前不得预读");
         assert.equal(kind === "halt" ? calls[0].body.confirm_token : calls[0].body.unlock_token, kind === "halt" ? "first" : "alarm");
         assert.ok(reads.length > before);
-        assert.ok(Object.values(host.current().alerts.errorsById).includes("状态刚变了，请重新核对"));
+        assert.ok(Object.values(host.current().alerts.errorsById).includes(kind === "alarm" ? "机器没有回应，请检查连接" : "状态刚变了，请重新核对"));
         assert.equal(getCurrentDialog(), null);
 
         rejected = true;
