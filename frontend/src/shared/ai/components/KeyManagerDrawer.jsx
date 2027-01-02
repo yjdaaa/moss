@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Plus, X } from "lucide-react";
+import { CheckCircle2, ChevronRight, Plus, X } from "lucide-react";
 import {
   Button,
   Empty,
@@ -129,7 +129,7 @@ export function KeyManagerContent({
 
   const footerNode = !km.effectiveAddMode ? (
     <details className="m-ai-maintenance">
-      <summary>模型目录<span>{km.isReadonly ? "查看" : "更新、清理旧密钥"}</span></summary>
+      <summary>模型目录<span>{km.isReadonly ? "查看" : "更新、清理旧密钥"}</span><ChevronRight size={16} aria-hidden="true" /></summary>
     <KeyManagerCatalogFooter
       effectiveCatalogStatus={km.effectiveCatalogStatus}
       catalogSummaryText={km.catalogSummaryText}

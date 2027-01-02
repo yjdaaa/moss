@@ -1324,7 +1324,10 @@ html.is-phone .m-ai-km-count-phone {
   font: inherit;
   cursor: pointer;
 }
-.m-ai-maintenance summary span { float: right; color: var(--m-muted); font-size: var(--m-fs-13); }
+.m-ai-maintenance summary { display: flex; align-items: center; gap: 8px; list-style: none; }
+.m-ai-maintenance summary::-webkit-details-marker { display: none; }
+.m-ai-maintenance summary span { margin-left: auto; color: var(--m-muted); font-size: var(--m-fs-13); }
+.m-ai-maintenance[open] summary > svg { transform: rotate(90deg); }
 .m-ai-maintenance[open] { padding-bottom: 12px; }
 .m-ai-km-card-top[aria-expanded=true] > svg:last-child { transform: rotate(90deg); }
 .m-ai-km-card-meta { overflow-wrap: anywhere; }
