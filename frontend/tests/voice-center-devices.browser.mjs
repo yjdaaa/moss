@@ -707,8 +707,8 @@ try {
   // Switch 是 role=switch 按钮，CSS :checked 匹配不到；关、开都要等保存落定后再动下一次。
   const traceSwitch = page.locator("#voice-debug-trace-switch");
   await page.locator('#voice-debug-trace-switch:enabled[aria-checked="true"]').waitFor({ state: "attached" });
-  const traceSavesBefore = calls.filter((c) => c.command === "voice_local_save").length;
-  const traceSaves = () => calls.slice(traceSavesBefore).filter((c) => c.command === "voice_local_save");
+  const callsBefore = calls.length;
+  const traceSaves = () => calls.slice(callsBefore).filter((c) => c.command === "voice_local_save");
   await traceSwitch.uncheck();
   await waitUntil(() => traceSaves().some((c) => c.args?.settings?.chat_log_enabled === false));
   await page.locator('#voice-debug-trace-switch:enabled[aria-checked="false"]').waitFor({ state: "attached" });
