@@ -815,3 +815,64 @@ test("解锁提示固定 6 秒，确认关气泵只更新该条错误", async (t
     }
   });
 });
+
+test("同编号必须同一台机器才合并气泵，只标记真正合并的那一条", () => {
+  const startedAt = Math.floor(new Date(2027, 0, 2, 8, 5, 0).getTime() / 1000);
+  const split = deriveEmergencyAlerts({
+    activeJobs: [
+      { jobId: "same", stateUnknown: true, target: "192.0.2.2:23", confirmToken: "tok-b", recovered: false },
+    ],
+    airAlerts: [
+      { jobId: "same", target: "192.0.2.1:23", confirmToken: "tok-a", hint: "甲机气泵" },
+      { jobId: "same", target: "192.0.2.2:23", confirmToken: "tok-b", hint: "乙机气泵" },
+    ],
+  });
+  assert.equal(split.length, 2);
+  const halt = split.find((item) => item.kind === "halt");
+  const air = split.find((item) => item.kind === "air-off");
+  assert.equal(halt.includesAirOff, true);
+  assert.equal(halt.target, "192.0.2.2:23");
+  assert.equal(air.target, "192.0.2.1:23");
+
+  const fromAir = deriveEmergencyAlerts({
+    activeJobs: [
+      { jobId: "same", stateUnknown: true, target: "192.0.2.1:23", confirmToken: "halt-tok", recovered: false },
+    ],
+    airAlerts: [
+      { jobId: "same", target: "192.0.2.1:23", confirmToken: "air-tok", recovered: true, startedAt, hint: "气泵" },
+    ],
+  });
+  assert.equal(fromAir.length, 1);
+  assert.match(fromAir[0].detail, /上次关闭前未确认/);
+
+  const prefer = deriveEmergencyAlerts({
+    activeJobs: [
+      { jobId: "same", stateUnknown: true, target: "192.0.2.1:23", confirmToken: "keep" },
+    ],
+    airAlerts: [
+      { jobId: "same", target: "192.0.2.1:23", confirmToken: "keep", hint: "对上的" },
+      { jobId: "same", target: "192.0.2.1:23", confirmToken: "other", hint: "没对上" },
+    ],
+  });
+  assert.equal(prefer.length, 2);
+  assert.equal(prefer.find((item) => item.kind === "halt").airAlert.confirmToken, "keep");
+  assert.equal(prefer.find((item) => item.kind === "air-off").alert.confirmToken, "other");
+
+  const oneSided = deriveEmergencyAlerts({
+    activeJobs: [{ jobId: "same", stateUnknown: true }],
+    airAlerts: [{ jobId: "same", target: "192.0.2.1:23", hint: "有地址" }],
+  });
+  assert.equal(oneSided.length, 2);
+  assert.equal(oneSided.find((item) => item.kind === "halt").includesAirOff, false);
+
+  const legacy = deriveEmergencyAlerts({
+    activeJobs: [{ jobId: "same", stateUnknown: true }],
+    airAlerts: [
+      { jobId: "same", hint: "先" },
+      { jobId: "same", hint: "后" },
+    ],
+  });
+  assert.equal(legacy.length, 1);
+  assert.equal(legacy[0].includesAirOff, true);
+  assert.equal(legacy[0].airAlert.hint, "后");
+});

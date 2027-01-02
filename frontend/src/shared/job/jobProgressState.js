@@ -6,6 +6,7 @@
  * 停止动作一律走既有 `/api/workflow {action:"cancel"}` 与 `/api/safe-action {action:"emergency_stop"}`。
  */
 import { resolveActiveLayerAtPreparedLine } from "../engrave/jobSummaryView.js";
+import { estopTargetFromDescription } from "./globalEstop.js";
 
 const DEFAULT_MANUAL_AIR_OFF_HINT =
   "连接中断或停机未确认，软件无法确保已发送 M9 关闭气泵，请立即到机器旁检查并手动关闭气泵";
@@ -182,9 +183,19 @@ export function cancelPayload(view) {
   return { action: "cancel", workflow_id: view?.workflowId || "" };
 }
 
-/** 急停：走既有 `/api/safe-action` 的实时 0x18 通道，必须显式 confirmed。 */
+/** 急停：走既有 `/api/safe-action` 的实时 0x18 通道，必须显式 confirmed。能解析出地址就带上这台机器，解析不出只留任务编号。 */
 export function estopPayload(view) {
-  return { action: "emergency_stop", confirmed: true, job_id: view?.jobId || "" };
+  const body = { action: "emergency_stop", confirmed: true, job_id: view?.jobId || "" };
+  const target = estopTargetFromDescription(view?.target);
+  return target ? { ...body, ...target } : body;
+}
+
+/** 任务浮层列表键：任务编号、机器、状态。急停会换凭证，键不能跟着变，否则按钮重建把点击丢掉。 */
+export function jobDockKey(job) {
+  const id = job?.jobId || job?.workflowId || "";
+  const machine = typeof job?.target === "string" ? job.target : "";
+  const state = job?.stateUnknown ? "unknown" : job?.framing ? "framing" : "running";
+  return `${id}|${machine}|${state}`;
 }
 
 /** 走边框控制：走既有 `/api/safe-action`，带 job_id 只作用于这次走边框；继续会让机器再动，须显式 confirmed。 */

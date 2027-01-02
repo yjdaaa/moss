@@ -6,6 +6,7 @@ import {
   acknowledgeStopPayload,
   cancelPayload,
   estopPayload,
+  jobDockKey,
   formatDuration,
   jobGcodeUrl,
   jobPercent,
@@ -85,7 +86,14 @@ test("激光任务浮层：视图只暴露可执行的动作，缺 workflow_id �
 test("激光任务浮层：载荷与 G-code 地址复用既有接口，不新造通道", () => {
   const view = jobView(liveJob);
   assert.deepEqual(cancelPayload(view), { action: "cancel", workflow_id: "wf-9" });
-  assert.deepEqual(estopPayload(view), { action: "emergency_stop", confirmed: true, job_id: "job-9" });
+  assert.deepEqual(estopPayload(view), {
+    action: "emergency_stop",
+    confirmed: true,
+    job_id: "job-9",
+    connection_mode: "network",
+    host: "127.0.0.1",
+    telnet_port: 2301,
+  });
   assert.equal(estopPayload(view).confirmed, true, "急停必须显式 confirmed");
 
   assert.equal(jobGcodeUrl({ gcode_download_url: "/preview?path=a&download=1" }), "/preview?path=a&download=1");
@@ -94,6 +102,28 @@ test("激光任务浮层：载荷与 G-code 地址复用既有接口，不新造
   assert.equal(jobGcodeUrl({ gcode_file: "x.gcode" }), "/preview?path=x.gcode&download=1");
   assert.equal(jobGcodeUrl({}), "", "没有文件就返回空，界面隐藏按钮");
   assert.equal(jobGcodeUrl(null), "");
+});
+
+test("单台急停带上这台机器的地址，解析不出时仍只带任务编号，按钮键不跟凭证变", () => {
+  const view = jobView({ ...liveJob, state: "unknown", confirm_token: "tok-1" });
+  assert.deepEqual(estopPayload(view), {
+    action: "emergency_stop",
+    confirmed: true,
+    job_id: "job-9",
+    connection_mode: "network",
+    host: "127.0.0.1",
+    telnet_port: 2301,
+  });
+  const junk = jobView({ job_id: "job-x", state: "unknown", target: "not a machine" });
+  assert.deepEqual(estopPayload(junk), {
+    action: "emergency_stop",
+    confirmed: true,
+    job_id: "job-x",
+  });
+  const a = jobView({ job_id: "same", state: "unknown", target: "192.0.2.1:23", confirm_token: "t1" });
+  const b = jobView({ job_id: "same", state: "unknown", target: "192.0.2.1:23", confirm_token: "t2" });
+  assert.equal(jobDockKey(a), "same|192.0.2.1:23|unknown");
+  assert.equal(jobDockKey(a), jobDockKey(b));
 });
 
 test("激光任务浮层：接口载荷转视图，坏数据不炸也不编造", () => {

@@ -77,7 +77,7 @@
 
 - **b 雕刻异常停止（数据与条件）**：
   - 运行中任务在 `state.seen` 里一并记住来源目标（按 `draw-` / `cal-` 编号前缀、画板最近预览或状态查询结果识别）；从 `/api/jobs/stop-targets` 消失后，用 `POST /api/workflow {action:"status"}`（标定矩阵用 `/api/material-lab/status`）查最终状态，`failed` / `cancelled` 才提示。
-  - 后端 `finish_active_send_job` 会把每次取消 / 失败都以同一个编号转进“状态未知”列表（不带 `workflow_id`，因为无法证明激光已物理停下）：列表里的 `state:"unknown"` 由全站唯一顶部红条（`EmergencyAlertBar`）统一显示并要求现场确认，`alertsState` 对其只按已记住的来源目标触发一次 `job-abnormal` 系统通知（不在 `AlertStack` 叠第二张红卡，也不对 `unknown` 任务追查 `workflow`）；用户确认停机使其离开列表后追踪随之清掉，任务以同一编号恢复运行再停止时会重新发通知。
+  - 后端 `finish_active_send_job` 会把每次取消 / 失败都以同一个编号转进“状态未知”列表（不带 `workflow_id`，因为无法证明激光已物理停下）：列表里的 `state:"unknown"` 由全站唯一顶部红条（`EmergencyAlertBar`）统一显示并要求现场确认，`alertsState` 按编号加机器各触发一次 `job-abnormal` 系统通知（没有机器地址时仍按编号；同编号一台待确认、一台在刻不会每次轮询都再响；不在 `AlertStack` 叠第二张红卡，也不对 `unknown` 任务追查 `workflow`）。同编号的停机和气泵只在同一台机器上合并，只标记真正合并的那一条；没有机器地址的旧数据仍按编号取最后一条。用户确认停机使其离开列表后追踪随之清掉，任务以同一编号恢复运行再停止时会重新发通知。
   - 已离开列表（非 `unknown`）且查到终态 `cancelled` / `failed` 的历史任务红卡仍由 `AlertStack` 展示，在发起新一单正常雕刻任务（`!unknown && !framing`）或有雕刻任务正常完成时自动退场；运行中任务消失后查不到最终状态就什么都不弹。
   - 注意 `cancelled` 也提示，因为急停与取消在后端都落为 `cancelled`，无法区分
 - **h 固件 / 唤醒词推送最终结果（数据与条件）**：

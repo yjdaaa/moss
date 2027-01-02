@@ -19,6 +19,17 @@ function withRecovered(detail, source) {
   return source?.recovered === true ? `${detail}${recoveredStopNote(source.startedAt)}` : detail;
 }
 
+function machineKey(raw) {
+  return formatTargetAddress(raw).toLowerCase();
+}
+
+/** 合并后的恢复说明：停机或气泵任一是恢复出来的，就接上那一句。 */
+function recoveredSource(job, air) {
+  if (job?.recovered === true) return job;
+  if (air?.recovered === true) return air;
+  return job;
+}
+
 /** 去掉后端 target_key 的 network:/serial: 前缀，得到面向用户的地址文本。 */
 export function formatTargetAddress(rawTarget) {
   const text = typeof rawTarget === "string" ? rawTarget.trim() : "";
@@ -102,20 +113,22 @@ export function deriveEmergencyAlerts({
   // 1. 停机结果未确认 / 按过急停等确认停稳（后端不区分取消是否可续雕，凡 stateUnknown 一律要求确认；同 jobId 气泵合一）
   for (const job of unknownJobs) {
     const isEstop = estopCount > 0;
+    const jobMachine = machineKey(job.target);
     const candidates = [];
     airList.forEach((alert, index) => {
-      if (!usedAir.has(index) && alert.jobId === job.jobId) candidates.push({ alert, index });
+      if (usedAir.has(index) || alert.jobId !== job.jobId) return;
+      const airMachine = machineKey(alert.target);
+      const bothMissing = !jobMachine && !airMachine;
+      const same = Boolean(jobMachine && airMachine && jobMachine === airMachine);
+      if (same || bothMissing) candidates.push({ alert, index });
     });
-    let paired = null;
-    if ((haltCount.get(job.jobId) || 0) > 1 && job.confirmToken) {
-      paired = candidates.find((item) => item.alert.confirmToken === job.confirmToken) || null;
-    } else if (candidates.length) {
-      paired = candidates[candidates.length - 1];
-    }
+    let paired = candidates.find((item) => job.confirmToken && item.alert.confirmToken === job.confirmToken) || null;
+    if (!paired && candidates.length) paired = candidates[candidates.length - 1];
     const pairedAir = paired?.alert || null;
     if (paired) {
-      if ((haltCount.get(job.jobId) || 0) > 1) usedAir.add(paired.index);
-      else candidates.forEach((item) => usedAir.add(item.index));
+      // 两边都没有机器地址的旧数据：单条停机仍把同编号气泵都标成已用。有机器时只标真正合并的那一条。
+      if (!jobMachine && (haltCount.get(job.jobId) || 0) <= 1) candidates.forEach((item) => usedAir.add(item.index));
+      else usedAir.add(paired.index);
     }
     const rawTarget = job.target || pairedAir?.target || "";
     const target = formatTargetAddress(rawTarget);
@@ -130,7 +143,7 @@ export function deriveEmergencyAlerts({
         machineName,
         machineLabel: formatEmergencyMachineLabel(machineName, target),
         title: isEstop ? "已经按了急停，且请手动关闭气泵" : "停机结果未确认，且请手动关闭气泵",
-        detail: withRecovered("连接可能中断，机器可能仍在运行，且软件不能确认气泵已关。请到机器旁检查确认：激光已熄灭、激光头已停稳、气泵已手动关闭（必要时按实体急停），再点「已确认停稳并关气泵」。", job),
+        detail: withRecovered("连接可能中断，机器可能仍在运行，且软件不能确认气泵已关。请到机器旁检查确认：激光已熄灭、激光头已停稳、气泵已手动关闭（必要时按实体急停），再点「已确认停稳并关气泵」。", recoveredSource(job, pairedAir)),
         canConfirm: job.canAcknowledgeStop !== false && pairedAir.canAcknowledge !== false,
         actionLabel: "已确认停稳并关气泵",
         readonlyHint: "请在电脑端确认",
@@ -149,7 +162,7 @@ export function deriveEmergencyAlerts({
         machineName,
         machineLabel: formatEmergencyMachineLabel(machineName, target),
         title: isEstop ? "已经按了急停" : "停机结果未确认",
-        detail: withRecovered("连接可能中断，机器可能仍在运行。请到机器旁确认激光已熄灭、激光头已停稳（必要时按实体急停），再点「已确认停稳」。", job),
+        detail: withRecovered("连接可能中断，机器可能仍在运行。请到机器旁确认激光已熄灭、激光头已停稳（必要时按实体急停），再点「已确认停稳」。", recoveredSource(job, null)),
         canConfirm: job.canAcknowledgeStop !== false,
         actionLabel: "已确认停稳",
         readonlyHint: "请在电脑端确认",

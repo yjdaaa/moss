@@ -233,6 +233,12 @@ test("jobs: stateUnknown emits system notification once without duplicating an i
   assert.deepEqual(r.notifications.map((n) => n.category), ["job-abnormal"]);
   r.feed({ jobs: [unknown] }, T0 + 3000);
   assert.equal(r.notifications.length, 1);
+
+  const split = runner();
+  const engraving = { jobId: "same", workflowId: "same", target: "192.0.2.2:23", unknown: false };
+  const waiting = { jobId: "same", workflowId: "same", target: "192.0.2.1:23", unknown: true };
+  for (let i = 0; i < 4; i += 1) split.feed({ jobs: [engraving, waiting] }, T0 + i * 1000);
+  assert.equal(split.notifications.filter((n) => n.category === "job-abnormal").length, 1);
   // 从列表消失后不查最终状态，也不残留追踪
   r.feed({ jobs: [] }, T0 + 6000);
   assert.deepEqual(r.keys(), []);

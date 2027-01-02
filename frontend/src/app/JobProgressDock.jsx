@@ -11,7 +11,7 @@ import { usePhoneLandscape } from "../shared/lib/phoneLayout.js";
 import { estopTargetFromDescription, estopTargetKey } from "../shared/job/globalEstop.js";
 import { sendEstopRequest, trackEstop } from "../shared/job/usePageEstop.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
-import { estopPayload } from "../shared/job/jobProgressState.js";
+import { estopPayload, jobDockKey } from "../shared/job/jobProgressState.js";
 import { isVoiceCenterAvailable } from "../shared/voice/voiceApi.js";
 import { detectCameraEnabled } from "./routes.js";
 
@@ -288,7 +288,7 @@ export function JobProgressDock({ run, cameraEnabled, onNavigate, onOpenTwin, on
             const which = [resolveMachineName(job.target), job.target].filter(Boolean).join(" · ") || shortTaskId(job.jobId);
             const label = single ? "只急停这台" : `急停（${which}）`;
             return (
-              <Button key={job.confirmToken || job.jobId} id={`job-progress-estop-${i}`} data-estop="true"
+              <Button key={jobDockKey(job)} id={`job-progress-estop-${i}`} data-estop="true"
                 title={job.target ? `目标设备：${job.target}` : undefined}
                 icon={<OctagonX />} onClick={() => run.estop(job)}>
                 {label}
@@ -323,7 +323,7 @@ export function JobProgressDock({ run, cameraEnabled, onNavigate, onOpenTwin, on
           </section>
         )}
         {jobs.map((job, i) => (
-          <RunJob key={job.confirmToken || job.jobId || job.workflowId} view={job} index={i} work={run.workFor(job)}
+          <RunJob key={jobDockKey(job)} view={job} index={i} work={run.workFor(job)}
             machineName={resolveMachineName(job.target)}
             autoTuneNonce={tuneRequest?.key && tuneRequest.key === (job.jobId || job.workflowId) ? tuneRequest.nonce : 0}
             state={state} compact={!single} shortId={shortTaskId(job.workflowId || job.jobId)}
