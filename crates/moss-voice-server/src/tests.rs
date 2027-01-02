@@ -15,6 +15,8 @@ use tungstenite::client::IntoClientRequest;
 
 use super::*;
 
+mod limits;
+
 const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef";
 const DEVICE: &str = "aa:bb:cc:dd:ee:ff";
 const CLIENT: &str = "uuid-device-1";

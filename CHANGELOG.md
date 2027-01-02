@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 语音设备握手单独限流，未授权连接不占正式名额
+
+- **现象**：等待 hello 的连接会占用正式连接名额，单个地址也能占满语音 HTTP 服务。
+- **根因与修复**：握手全局 16、每 IP 4，授权通过后转入正式 64 个名额。HTTP 每 IP 限 16，设备和客户端编号上限均为 128 字节。
+- **验证**：新增 6 项假设备回归，含 pending_sockets_are_isolated_and_released 和 hello_timeout_returns_pending_permit，未连实机。
+- **关联**：`limits.rs`、`session/connect.rs::upgrade` 与 `run`。
+
 ### 手机配对限制跨地址试错，固定码和闲置手机授权 90 天过期
 
 - **现象**：换地址可反复尝试配对，固定码和长期闲置的授权一直有效。
