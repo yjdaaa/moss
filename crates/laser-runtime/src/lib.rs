@@ -37,6 +37,18 @@ pub use store::{
     MemoryStore, RecordKind, RuntimeStore, SplitSqliteStore, SqliteStore, StoredRecord,
 };
 
+// 桌面进程内的预览写入代次。即使预览随后被取消/删除，也不能复用此前的口头同意。
+static PREVIEW_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn note_preview_write(record: &StoredRecord) {
+    if matches!(record.status.as_deref(), Some("preview_ready" | "prepared")) {
+        PREVIEW_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+}
+
+pub fn preview_generation() -> u64 {
+    PREVIEW_GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub fn packaging_sqlite_probe() -> rusqlite::Result<i64> {
     let connection = rusqlite::Connection::open_in_memory()?;
     connection.execute("CREATE TABLE probe (value INTEGER NOT NULL)", [])?;

@@ -24,6 +24,7 @@ mod guide;
 mod interrupt;
 mod jev;
 mod jev_eval;
+mod laser_consent;
 mod live_cloud;
 mod local;
 mod mqtt;

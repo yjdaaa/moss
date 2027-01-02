@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ConnectedTargetState {
+    pub connected_at: std::time::Instant,
     pub target_key: String,
     pub spec: Option<laser_device::ConnectionSpec>,
     /// 串口目标在连接建立时是否出现在 `serial_port_lister` 枚举列表中（仅真机枚举串口才按列表消失判定物理拔线，避免误判自定义虚拟串口或测试桩）。
@@ -510,10 +511,7 @@ impl ApiService {
         if !self.is_laser_connected() {
             return None;
         }
-        self.laser_connected_target
-            .read()
-            .ok()
-            .and_then(|slot| slot.clone())
+        self.laser_connected_target.read().ok()?.clone()
     }
 
     /// 判断指定连接目标是否正是本进程当前已连接的激光机（支持规范目标等价匹配）。
@@ -529,10 +527,7 @@ impl ApiService {
     }
 
     pub(crate) fn last_laser_disconnect(&self) -> Option<LaserDisconnectNotice> {
-        self.last_laser_disconnect
-            .read()
-            .ok()
-            .and_then(|slot| slot.clone())
+        self.last_laser_disconnect.read().ok()?.clone()
     }
 
     pub(crate) fn mark_user_disconnected(&self, at: Option<std::time::Instant>) {
@@ -841,6 +836,7 @@ impl ApiService {
         self.clear_last_laser_disconnect();
         if let Ok(mut target) = self.laser_connected_target.write() {
             *target = Some(ConnectedTargetState {
+                connected_at: std::time::Instant::now(),
                 target_key,
                 spec: None,
                 serial_enumerated_at_connect: false,
@@ -883,6 +879,7 @@ impl ApiService {
                 .map(|prev| prev.target_key.clone())
                 .filter(|prev| *prev != target_key);
             *target = Some(ConnectedTargetState {
+                connected_at: std::time::Instant::now(),
                 target_key: target_key.clone(),
                 spec: Some(spec.clone()),
                 serial_enumerated_at_connect,

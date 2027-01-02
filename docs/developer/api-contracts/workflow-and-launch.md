@@ -82,6 +82,8 @@
 
 严格模式（`MOSS_FUSION_STRICT=true`，§5 桌面会话）下，`confirm_send` / `send` / `resume` 在上述门禁之后、连接设备之前追加授权检查：桌面会话照常执行；小智桥接 / 局域网 / 网关返回 202 `result.status="approval_required"`，记录状态不变；本机回环无会话返回 403 `strict_mode_blocked`。标定矩阵发送（§3.8）与文字任务发送（§3.5）相同。
 
+内置语音的 R3 调用开启严格模式时返回 202 `approval_required`。关闭时，工具入口核对口头同意，发送和走边框再复核请求有效性。口头同意失效或仅申请审批的请求在转发途中遇到严格模式关闭时，返回 409 `detail.error_code="confirmation_required"`，不连接设备。
+
 `defer_gcode=true` 的预览在后台落盘冻结前被等待时（`confirm_send` / `send`、`resume`、`frame`、严格模式审批、两点对位与 `/preview` 下载），等待失败另返回：409 `gcode_materialization_cancelled`（被同一发起方、同一机器、同一素材生成更晚的预览取代；被取代的预览生成时照常返回 200，到这一步才报错）、500 `gcode_materialization_failed`（后台写文件失败）、504 `gcode_materialization_timeout`（60 秒内未落盘）。三者都不连接设备，重新生成预览即可。
 
 未知 action → 400 `未知 workflow action`。`update`、`feedback`、`regenerate` 不是 workflow action：反馈调参与重生成是独立 MCP 工具。响应经 §1.4。

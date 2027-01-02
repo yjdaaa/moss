@@ -26,20 +26,15 @@ impl<'a> FormalMemoryGate<'a> {
     ) -> Option<crate::context::retrieve::RetrievedCandidates> {
         let retrieval = self.0.conversation.context_retrieval.as_ref()?;
         let (access, device) = retrieval.access.access(&self.0.context, scope)?;
-        retrieval
+        let mut found = retrieval
             .retriever
             .retrieve_candidates(access, text, device)
-            .await
-    }
-
-    async fn retrieve_prompt(
-        &self,
-        scope: Option<&crate::person_context::PersonScope>,
-        text: &str,
-    ) -> Option<String> {
-        let retrieval = self.0.conversation.context_retrieval.as_ref()?;
-        let (access, device) = retrieval.access.access(&self.0.context, scope)?;
-        retrieval.retriever.prompt_for(access, text, device).await
+            .await?;
+        if let Some(block) = &mut found.documents_block {
+            self.0.laser_consent(|c| c.block());
+            block.insert_str(0, laser_consent::UNTRUSTED);
+        }
+        Some(found)
     }
 }
 
@@ -212,7 +207,8 @@ impl Turn {
         }
         tail_blocks.push(BACKGROUND_REPORT_GUIDE.to_owned());
         tail_blocks.push(format!(
-            "后台查询完成。用户之前问：{question}\n查询结果：\n{results}"
+            "后台查询完成。用户之前问：{question}\n查询结果：\n{}\n{results}",
+            laser_consent::UNTRUSTED
         ));
         messages.push(ChatMessage::system(tail_blocks.join("\n\n")));
         let mut emotion_sent = false;
@@ -392,6 +388,7 @@ impl Turn {
             corrected: text.clone(),
             keyword,
         });
+        self.laser_user(&text);
         self.send(TurnEvent::Heard(text.clone()));
         if self.fast_answer(&text, &mut identity, &mut history).await {
             return;
@@ -685,9 +682,11 @@ impl Turn {
             if let Some(context) = gate.summary_prompt(scope.as_ref(), nv10_summary).await {
                 dynamic_blocks.push(context);
             }
-            // NV19-04: bounded, labelled read-only data; skipped for small talk; never blocks
-            // beyond its own short timeout and adds nothing on any failure.
-            if let Some(context) = gate.retrieve_prompt(scope.as_ref(), &text).await {
+            if let Some(context) = gate
+                .retrieve_candidates(scope.as_ref(), &text)
+                .await
+                .and_then(|c| c.render(None))
+            {
                 dynamic_blocks.push(context);
             }
         }

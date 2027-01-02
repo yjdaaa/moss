@@ -20,7 +20,7 @@ pub(crate) struct R3Action<'a> {
 /// 授权检查结果。
 #[derive(Debug)]
 pub(crate) enum R3Authority {
-    /// 严格模式关闭：不追加任何条件，行为与之前一致
+    /// 严格模式关闭，无需桌面审批。内置语音已复核转发有效性。
     Unchecked,
     /// 桌面会话
     Desktop,
@@ -153,10 +153,28 @@ fn request_owner(ctx: &CallerContext) -> Option<String> {
 }
 
 impl crate::ApiService {
+    /// 内置语音两次核对目标时只读进程状态，不探测设备。
+    pub fn voice_motion_state(&self) -> Option<(std::time::Instant, u64, Vec<String>)> {
+        let connected = self.connected_target_snapshot()?;
+        // 设备层按连接规范键记急停，不使用工作台机器档案键。
+        let key = connected.spec?.canonical_target_key();
+        let epoch = crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &key);
+        let mut jobs: Vec<_> = self
+            .active_jobs
+            .lock()
+            .ok()?
+            .values()
+            .filter(|job| laser_device::targets_match_canonical(&key, &job.target))
+            .map(|job| job.workflow_id.clone())
+            .collect();
+        jobs.sort();
+        Some((connected.connected_at, epoch, jobs))
+    }
+
     /// 唯一的 R3 授权检查点（技术书 §6.4 规则 3）。
     ///
     /// - `CallerContext::Approval`：按当前要素与审批保存的连接重算摘要并单次消费，不论严格模式开关；
-    /// - 严格模式关闭：`Unchecked`，不改变任何现有判定（A-40），内置语音同样如此（2026-10-07 用户决定，技术书 §5.2）；
+    /// - 严格模式关闭：内置语音已在工具入口核验口头确认，转发期间失效则拒绝；
     /// - 桌面会话：放行；
     /// - 小智桥接 / 局域网配对 / 网关 / 内置语音：解析显式目标（拿不到即 `target_required`）并创建审批，
     ///   返回 `approval_required`，动作不执行；
@@ -186,6 +204,18 @@ impl crate::ApiService {
             return Ok(R3Authority::Approval(record));
         }
         if !self.strict_mode() {
+            // 入口按严格模式提交后开关被关闭，不能降级成直接执行。
+            if matches!(ctx, CallerContext::Voice { .. })
+                && !laser_contracts::request_scope::is_live()
+            {
+                return Err((
+                    409,
+                    crate::failure(
+                        "语音确认已失效",
+                        Some(serde_json::json!({"error_code":"confirmation_required"})),
+                    ),
+                ));
+            }
             return Ok(R3Authority::Unchecked);
         }
         if matches!(ctx, CallerContext::Desktop) {
@@ -369,5 +399,54 @@ impl crate::ApiService {
                 detail: Some(error.message()),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod voice_tests {
+    #[test]
+    fn voice_target_observes_targeted_stop_and_reconnect() {
+        let api = crate::ApiService::new(
+            laser_runtime::LaserSettings {
+                default_connection_mode: "network".into(),
+                engraving_mode: "raster".into(),
+                web_host: "127.0.0.1".into(),
+                web_port: 8766,
+                material_params_file: None,
+            },
+            laser_contracts::builtin_material_library(),
+        );
+        let spec = laser_device::ConnectionSpec::Tcp {
+            host: "127.0.0.1".into(),
+            port: 23,
+        };
+        api.set_laser_connected_spec(&spec);
+        let first = api.voice_motion_state().unwrap();
+        crate::jobs::bump_target_estop_epoch(&api.target_estop_epochs, &spec.describe());
+        assert_eq!(api.voice_motion_state().unwrap().1, first.1 + 1);
+        api.set_laser_connected(false);
+        assert!(api.voice_motion_state().is_none());
+        api.set_laser_connected_spec(&spec);
+        assert_ne!(api.voice_motion_state().unwrap().0, first.0);
+        let _guard = laser_contracts::request_scope::enter_with_live(
+            std::time::Instant::now(),
+            Some(std::sync::Arc::new(|| false)),
+        );
+        api.set_strict_mode(false);
+        let ctx = laser_contracts::CallerContext::Voice {
+            device_id: "d".into(),
+            session_id: "s".into(),
+        };
+        let action = super::R3Action {
+            kind: super::ApprovalKind::Framing,
+            target_record: "framing",
+            facts: Default::default(),
+            request: &Default::default(),
+            summary: String::new(),
+        };
+        assert!(matches!(
+            api.require_r3_authority(&ctx, action),
+            Err((409, _))
+        ));
     }
 }
