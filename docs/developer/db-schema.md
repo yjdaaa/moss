@@ -430,7 +430,7 @@ v27 为 `ai_providers` 增加可空的 `vendor_id TEXT` 和 `region_id TEXT`。v
 
 ### 3.23 `unresolved_stops`（schema v33）
 
-出光任务在第一个动作字节（含续雕 `$X`）前插入一行。有行表示还没证明停稳。两位都清掉后，完好编号按 `run_id` 删除，编号损坏的行按 rowid 处理。v31 的 `identity_conflict` 与 v32 的 `voice_device_manual_allow` 已是正式迁移（§3.13）。
+有行即未证明停稳。仅出光开工前（含续雕 `$X` 前）同步插入，其余后台单线程顺序写。两位皆清即删。按 `run_id` 改删，坏编号核对 `rowid` 与原始字节。正常退出急停后最多等 1 秒，确认后强杀最多多提醒一次。
 
 | 列 | 类型 | 说明 |
 |---|---|---|
