@@ -41,6 +41,7 @@ export const WEBGL_EXCLUSIVE_BROWSER_TESTS = new Set([
   "tests/twin-estop.browser.mjs",
   "tests/phone-twin.browser.mjs",
   "tests/twin-sheet.browser.mjs",
+  "tests/csp-headers.browser.mjs",
 ]);
 // 在 2-vCPU CI（jobs <= 2）上，语音中心的两个分组都要避开 WebGL 渲染高峰。
 export const LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS = new Set([
@@ -96,6 +97,7 @@ export const CI_SHARD_WEIGHT_HINTS_MS = Object.freeze({
   "tests/shell-chrome.browser.mjs": 39_000,
   "tests/run-capsule.browser.mjs": 38_000,
   "tests/layered-s4.browser.mjs": 35_000,
+  "tests/csp-headers.browser.mjs": 45_000,
 });
 
 /** 按并发数返回当前运行应彼此互斥的测试集合：低并发（jobs <= 2，如 2-vCPU CI）含 voice-center，高并发仅 WebGL 互斥。 */

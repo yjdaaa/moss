@@ -13,6 +13,36 @@ const CORS_ALLOW_METHODS: &str = "GET, POST, PUT, DELETE, OPTIONS";
 const CORS_ALLOW_HEADERS: &str =
     "Content-Type, Authorization, Accept, X-Moss-Desktop-Session, X-Upload-Filename";
 
+/// `laser-api` 向桌面主窗口与局域网浏览器返回 HTML 页面时附带的 Content-Security-Policy：
+/// - `default-src 'self'`：默认仅允许同源资源（桌面回环与局域网手机均按各自源站生效）；
+/// - `script-src 'self' 'wasm-unsafe-eval'`：禁止 `'unsafe-inline'` 与 `'unsafe-eval'`，仅放行同源脚本及 Excalidraw/pica 的 WebAssembly 编译；
+/// - `style-src 'self' 'unsafe-inline'`：允许同源样式表、React 行内样式、首帧主题底色及 Excalidraw 动态样式；
+/// - `img-src 'self' data: blob:`：允许同源图片、清洗后 SVG/抓拍 data URL 及摄像头/鉴权预览 blob URL；
+/// - `font-src 'self' data:`：允许同源自托管字体（Geist Mono、Assistant 与 Excalidraw 离线拉丁字体）及内嵌 data 字体；
+/// - `media-src 'self' blob: data:`：允许语音试听 `data:audio/*` 与录音/视频 `blob:`；
+/// - `worker-src 'self' blob:`：允许数字孪生 `gcodeWorker` 同源模块 Worker 及 `pica` 图片缩放 `blob:` Worker；
+/// - `connect-src 'self' data: blob: ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*`：允许同源 API/SSE、前端本地 `data:`/`blob:` 转二进制、Tauri 2 IPC（macOS `ipc:` / Windows `http://ipc.localhost`）与本机回环服务；
+/// - `object-src 'none'; base-uri 'none'; frame-ancestors 'none'`：禁止插件对象、`<base>` 注入与跨页 iframe 嵌套。
+pub const UI_CONTENT_SECURITY_POLICY: &str = concat!(
+    "default-src 'self'; ",
+    "script-src 'self' 'wasm-unsafe-eval'; ",
+    "style-src 'self' 'unsafe-inline'; ",
+    "img-src 'self' data: blob:; ",
+    "font-src 'self' data:; ",
+    "media-src 'self' blob: data:; ",
+    "worker-src 'self' blob:; ",
+    "connect-src 'self' data: blob: ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; ",
+    "object-src 'none'; ",
+    "base-uri 'none'; ",
+    "frame-ancestors 'none'"
+);
+pub const X_CONTENT_TYPE_OPTIONS_NOSNIFF: &str = "nosniff";
+
+fn is_html_content_type(content_type: &str) -> bool {
+    let media_type = content_type.split(';').next().unwrap_or("").trim();
+    media_type.eq_ignore_ascii_case("text/html")
+}
+
 pub(crate) fn request_head(request: &[u8]) -> std::borrow::Cow<'_, str> {
     let end = request
         .windows(4)
@@ -184,8 +214,13 @@ pub(crate) fn http_bytes_wire_with_cache(
         Some(d) => format!("Content-Disposition: {d}\r\n"),
         None => String::new(),
     };
+    let csp_header = if is_html_content_type(content_type) {
+        format!("Content-Security-Policy: {UI_CONTENT_SECURITY_POLICY}\r\n")
+    } else {
+        String::new()
+    };
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\n{disp_header}Cache-Control: {cache_control}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\n{disp_header}X-Content-Type-Options: {X_CONTENT_TYPE_OPTIONS_NOSNIFF}\r\n{csp_header}Cache-Control: {cache_control}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         bytes.len()
     )
     .into_bytes();
@@ -371,8 +406,62 @@ pub fn parse_optional_positive(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_optional_float;
+    use super::{
+        UI_CONTENT_SECURITY_POLICY, http_bytes_wire, http_bytes_wire_with_cache,
+        parse_optional_float,
+    };
     use serde_json::json;
+
+    #[test]
+    fn html_wire_responses_attach_strict_csp_and_nosniff_while_assets_attach_nosniff_only() {
+        let html = http_bytes_wire(200, "text/html; charset=utf-8", b"<html></html>".to_vec());
+        let html_head = String::from_utf8_lossy(&html.head);
+        assert!(html_head.contains("X-Content-Type-Options: nosniff\r\n"));
+        assert!(
+            html_head.contains(&format!(
+                "Content-Security-Policy: {UI_CONTENT_SECURITY_POLICY}\r\n"
+            )),
+            "HTML 响应必须携带统一 CSP：{html_head}"
+        );
+        for required in [
+            "default-src 'self'",
+            "object-src 'none'",
+            "base-uri 'none'",
+            "frame-ancestors 'none'",
+            "ipc:",
+            "http://ipc.localhost",
+        ] {
+            assert!(
+                UI_CONTENT_SECURITY_POLICY.contains(required),
+                "CSP 缺少必选指令 {required}"
+            );
+        }
+        let script_src = UI_CONTENT_SECURITY_POLICY
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("script-src "))
+            .expect("CSP 必须显式包含 script-src");
+        assert!(
+            !script_src.contains("'unsafe-inline'"),
+            "script-src 禁止 unsafe-inline"
+        );
+        assert!(
+            !script_src.contains("'unsafe-eval'"),
+            "script-src 不应保留 unsafe-eval"
+        );
+        assert!(script_src.contains("'wasm-unsafe-eval'"));
+
+        let js = http_bytes_wire_with_cache(
+            200,
+            "text/javascript; charset=utf-8",
+            None,
+            "no-store",
+            b"console.log(1);".to_vec(),
+        );
+        let js_head = String::from_utf8_lossy(&js.head);
+        assert!(js_head.contains("X-Content-Type-Options: nosniff\r\n"));
+        assert!(!js_head.contains("Content-Security-Policy:"));
+    }
 
     #[test]
     fn parse_optional_float_handles_empty_numbers_strings_and_invalid_values() {

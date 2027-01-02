@@ -14,6 +14,8 @@ MOSS 内置语音服务（见 `docs/integration/moss-native-voice-spec.md`）借
 
 Geist Mono 来自官方 [vercel/geist-font](https://github.com/vercel/geist-font)，固定提交 `10dc7658f13c38a474cde201bb09a4617267545b`。Copyright 2024 The Geist Project Authors；SIL Open Font License 1.1。未修改的 WOFF2、完整 `OFL.txt` 与来源/哈希说明位于 `frontend/public/fonts/`，随前端构建进入 Windows、Android 与 HTTP 宿主资源。字体不从外部 CDN 加载，正文与中文使用系统字体。
 
+画板离线拉丁字体（`Cascadia`、`ComicShanns`、`Excalifont`、`Liberation`、`Lilita`、`Nunito`、`Virgil`）直接取自既有 npm 依赖 `@excalidraw/excalidraw`（MIT，内附字体均为开源字体），在 Vite 生产构建阶段随 `/assets/excalidraw-fonts/` 自托管输出，不再从 `https://esm.sh` 外链拉取；中文字体继续使用系统字体。
+
 ## 界面里的材料底图与首页插图
 
 `frontend/src/materials/textures/` 与 `frontend/src/features/home/shots/` 由下列 **CC0 1.0（公有领域，可商用、无需署名）** 素材调色、烘焙或渲染而成，原始文件不随仓库分发：
