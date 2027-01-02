@@ -20,7 +20,11 @@ fn pending_identity_conflict_survives_restart_and_requires_rebind() {
         db.voice_device_seen(&format!("other-{i}"), "one", "", "", "", i as f64 + 2.)
             .unwrap();
     }
-    assert_eq!(db.voice_devices().unwrap().len(), 64);
+    let devices = db.voice_devices().unwrap();
+    assert_eq!(devices.len(), 65);
+    assert_eq!(devices.iter().filter(|d| !d.identity_conflict).count(), 64);
+    assert!(db.voice_device("other-5").unwrap().is_none());
+    assert!(db.voice_device("other-6").unwrap().is_some());
     let error = db
         .set_voice_device_status("dev", VOICE_DEVICE_ALLOWED, 2.)
         .unwrap_err();
@@ -80,4 +84,72 @@ fn concurrent_conflict_and_allow_serialize() {
         assert!(format!("{:?}", result.unwrap_err()).contains("voice_device_identity_conflict"));
         assert_eq!(row.status, VOICE_DEVICE_PENDING);
     }
+}
+
+#[test]
+fn full_conflict_queue_preserves_normal_registration_and_rejects_overflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = RuntimeDb::open(dir.path().join("voice.db")).unwrap();
+    for i in 0..64 {
+        for client in ["first", "second"] {
+            db.voice_device_seen(&format!("conflict-{i}"), client, "", "", "", 1.)
+                .unwrap();
+        }
+    }
+    visit(&db, "legit");
+    assert!(
+        db.set_voice_device_status("dev", VOICE_DEVICE_ALLOWED, 2.)
+            .unwrap()
+    );
+    db.voice_device_seen("extra", "first", "", "", "", 3.)
+        .unwrap();
+    let error = db
+        .voice_device_seen("extra", "second", "", "", "", 4.)
+        .unwrap_err();
+    assert!(format!("{error:?}").contains("voice_device_conflict_limit"));
+    assert!(db.voice_device("extra").unwrap().is_none());
+    assert!(
+        !db.set_voice_device_status("extra", VOICE_DEVICE_ALLOWED, 5.)
+            .unwrap()
+    );
+    for i in 0..64 {
+        assert!(
+            db.voice_device(&format!("conflict-{i}"))
+                .unwrap()
+                .unwrap()
+                .identity_conflict
+        );
+    }
+    assert!(db.voice_device("dev").unwrap().unwrap().is_allowed());
+}
+
+#[test]
+fn only_conflicted_revocations_can_be_removed_and_registered_again() {
+    use laser_runtime::{DeleteVoiceDeviceOutcome, VOICE_DEVICE_REVOKED};
+    let dir = tempfile::tempdir().unwrap();
+    let db = RuntimeDb::open(dir.path().join("voice.db")).unwrap();
+    visit(&db, "first");
+    visit(&db, "second");
+    db.set_voice_device_status("dev", VOICE_DEVICE_REVOKED, 2.)
+        .unwrap();
+    assert_eq!(
+        db.delete_voice_device("dev", 3.).unwrap(),
+        DeleteVoiceDeviceOutcome::Deleted
+    );
+    assert!(db.voice_devices().unwrap().is_empty());
+    assert!(
+        !db.set_voice_device_status("dev", VOICE_DEVICE_ALLOWED, 4.)
+            .unwrap()
+    );
+    assert_eq!(visit(&db, "second").status, VOICE_DEVICE_PENDING);
+    assert!(
+        db.set_voice_device_status("dev", VOICE_DEVICE_ALLOWED, 5.)
+            .unwrap()
+    );
+    db.set_voice_device_status("dev", VOICE_DEVICE_REVOKED, 6.)
+        .unwrap();
+    assert_eq!(
+        db.delete_voice_device("dev", 7.).unwrap(),
+        DeleteVoiceDeviceOutcome::Revoked
+    );
 }

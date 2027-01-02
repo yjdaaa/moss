@@ -174,12 +174,7 @@ async fn run(
         Ok(pair) => pair,
         Err(error) => {
             shared.state.event_in_flow(
-                EventRecord::error(
-                    DiagCategory::Internal,
-                    format!("登记设备 {device_id} 失败：本机设备记录读写出错"),
-                )
-                .hint("重启 MOSS 再试；一直失败请导出诊断包反馈")
-                .detail(&error),
+                crate::ota::registration_error(&format!("登记设备 {device_id} 失败"), &error),
                 flow.clone(),
             );
             let _ = socket.send(Message::Close(None)).await;

@@ -735,6 +735,9 @@ impl RuntimeDb {
                 "INSERT INTO schema_version(version,applied_at) VALUES(31,unixepoch());",
             )?;
         }
+        if current.unwrap_or(0) < 32 {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS voice_device_manual_allow(device_id TEXT PRIMARY KEY NOT NULL); INSERT INTO schema_version(version,applied_at) VALUES(32,unixepoch());")?;
+        }
         tx.commit()?;
         Ok(())
     }

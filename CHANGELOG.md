@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 小智身份冲突不再挤占普通登记名额，拒绝后仍可移除重连
+
+- **现象**：冲突满额时新设备无法登记，拒绝冲突设备后无法移除，直接移除又可能触发自动允许。
+- **根因与修复**：普通待允许与冲突各限 64 条，冲突满额时删除新争用登记并提示。数据库 v32 记住因冲突移除的编号，重连须手动允许，普通撤销仍禁止移除。
+- **验证**：新增 5 项 Rust 和 2 项界面回归，含 full_conflict_queue_preserves_normal_registration_and_rejects_overflow，未接实机。
+- **关联**：`voice/registration.rs`、`DbRegistry::seen`、`registration_error`、`builtinDeviceView`。
+
 ### 手机令牌续期写入失败时仍能通过鉴权
 
 - **现象**：磁盘写入失败会让已配对手机的急停请求收到 401，旧凭据迁移失败也会中断使用。

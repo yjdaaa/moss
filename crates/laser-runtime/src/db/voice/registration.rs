@@ -5,6 +5,8 @@ use rusqlite::{Transaction, TransactionBehavior};
 impl RuntimeDb {
     pub const VOICE_DEVICE_IDENTITY_CONFLICT: &'static str = "voice_device_identity_conflict";
 
+    pub const VOICE_DEVICE_CONFLICT_LIMIT: &'static str = "voice_device_conflict_limit";
+
     /// 不同客户端不更改绑定或会话，只在待允许阶段记录身份冲突。
     pub fn voice_device_seen(
         &self,
@@ -25,30 +27,19 @@ impl RuntimeDb {
             .optional()?;
         match existing {
             None => {
-                // 未认证局域网设备最多保留 64 条 pending 记录，超限淘汰最旧 pending，防止无限膨胀拖慢主库锁。
+                // 普通待允许记录和冲突各有 64 个名额，只能淘汰普通待允许记录。
                 const MAX_PENDING_VOICE_DEVICES: i64 = 64;
                 tx.execute(
                     "DELETE FROM voice_devices
                      WHERE status = ?1 AND identity_conflict=0
                        AND device_id NOT IN (
                            SELECT device_id FROM voice_devices
-                           WHERE status = ?1
-                           ORDER BY identity_conflict DESC, last_seen DESC, rowid DESC
+                           WHERE status = ?1 AND identity_conflict=0
+                           ORDER BY last_seen DESC, rowid DESC
                            LIMIT ?2
                        )",
                     params![VOICE_DEVICE_PENDING, MAX_PENDING_VOICE_DEVICES - 1],
                 )?;
-                // 冲突只能由用户移除或 USB 重绑解除，不能靠新编号挤出队列。
-                if tx.query_row(
-                    "SELECT count(*) FROM voice_devices WHERE status=?1",
-                    [VOICE_DEVICE_PENDING],
-                    |row| row.get::<_, i64>(0),
-                )? >= MAX_PENDING_VOICE_DEVICES
-                {
-                    return Err(SchemaError::InvalidRecord(
-                        "待处理的设备身份冲突已达上限".into(),
-                    ));
-                }
                 tx.execute(
                     "INSERT INTO voice_devices(device_id, client_id, status, model, firmware_version, last_ip, first_seen, last_seen, status_revision)
                      VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 1)",
@@ -62,6 +53,20 @@ impl RuntimeDb {
                     && !client_id.trim().is_empty()
                     && !record.identity_conflict
                 {
+                    // 已撤销的冲突也计入上限。先提交删除，不能因返回错误而回滚到可允许状态。
+                    if tx.query_row(
+                        "SELECT count(*) FROM voice_devices WHERE identity_conflict=1",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )? >= 64
+                    {
+                        tx.execute("DELETE FROM voice_devices WHERE device_id=?1 AND status=?2 AND identity_conflict=0",
+                            params![device_id,VOICE_DEVICE_PENDING])?;
+                        tx.commit()?;
+                        return Err(SchemaError::InvalidRecord(
+                            Self::VOICE_DEVICE_CONFLICT_LIMIT.into(),
+                        ));
+                    }
                     tx.execute(
                         "UPDATE voice_devices SET identity_conflict=1 WHERE device_id=?1",
                         [device_id],
@@ -99,6 +104,27 @@ impl RuntimeDb {
         Ok(record)
     }
 
+    /// 宿主仅为本次新登记的设备调用。保护标记独立于可淘汰的待允许行。
+    pub fn auto_allow_voice_device(
+        &self,
+        device_id: &str,
+        client_id: &str,
+        now: f64,
+    ) -> Result<bool, SchemaError> {
+        Ok(self.connection.execute(
+            "UPDATE voice_devices SET status=?3, decided_at=?4, status_revision=status_revision+1
+             WHERE device_id=?1 AND client_id=?2 AND status=?5 AND identity_conflict=0
+               AND NOT EXISTS (SELECT 1 FROM voice_device_manual_allow WHERE device_id=?1)",
+            params![
+                device_id,
+                client_id,
+                VOICE_DEVICE_ALLOWED,
+                now,
+                VOICE_DEVICE_PENDING
+            ],
+        )? > 0)
+    }
+
     /// 桌面端允许或撤销设备；返回是否找到该设备。
     pub fn set_voice_device_status(
         &self,
@@ -128,10 +154,66 @@ impl RuntimeDb {
             [device_id], |row| row.get::<_,bool>(0))? {
             return Err(SchemaError::InvalidRecord(Self::VOICE_DEVICE_IDENTITY_CONFLICT.into()));
         }
-        if found && status != VOICE_DEVICE_ALLOWED {
+        if found && status == VOICE_DEVICE_ALLOWED {
+            tx.execute(
+                "DELETE FROM voice_device_manual_allow WHERE device_id=?1",
+                [device_id],
+            )?;
+        } else if found {
             tx.execute("UPDATE approvals SET status='expired', updated_at=?2 WHERE source='voice' AND session_id=?1 AND status IN ('pending','approved')", params![device_id, now])?;
         }
         tx.commit()?;
         Ok(found)
+    }
+
+    /// 移除小智设备记录（n134）：
+    /// - 同一事务内先检查当前状态，仅冲突设备可在撤销后移除，重连必须手动允许；
+    /// - 作废该设备尚未消费的语音审批（与撤销一致）；
+    /// - 清理仅针对该设备的待推送固件记录并作废未上报的下载令牌；
+    /// - 删除 `voice_devices` 行（含同行 `info/hello/status/listen` 快照），保留对话记录、长期记忆与声纹资料。
+    pub fn delete_voice_device(
+        &self,
+        device_id: &str,
+        now: f64,
+    ) -> Result<DeleteVoiceDeviceOutcome, SchemaError> {
+        if !now.is_finite() {
+            return Err(SchemaError::InvalidRecord("移除设备时间戳无效".into()));
+        }
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let status: Option<(String, bool)> = tx
+            .query_row(
+                "SELECT status, identity_conflict FROM voice_devices WHERE device_id=?1",
+                [device_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((status, conflict)) = status else {
+            tx.commit()?;
+            return Ok(DeleteVoiceDeviceOutcome::NotFound);
+        };
+        if conflict {
+            tx.execute(
+                "INSERT OR IGNORE INTO voice_device_manual_allow(device_id) VALUES(?1)",
+                [device_id],
+            )?;
+        } else if status == VOICE_DEVICE_REVOKED {
+            tx.commit()?;
+            return Ok(DeleteVoiceDeviceOutcome::Revoked);
+        }
+        tx.execute(
+            "UPDATE approvals SET status='expired', updated_at=?2 WHERE source='voice' AND session_id=?1 AND status IN ('pending','approved')",
+            params![device_id, now],
+        )?;
+        tx.execute(
+            "DELETE FROM voice_firmware_delivery WHERE device_id=?1 AND download_status='pending' AND device_report_status='not_reported'",
+            [device_id],
+        )?;
+        tx.execute(
+            "UPDATE voice_firmware_delivery SET token=NULL, expires_at=?2, revision=revision+1, updated_at=?2 WHERE device_id=?1 AND device_report_status='not_reported' AND token IS NOT NULL",
+            params![device_id, now],
+        )?;
+        tx.execute("DELETE FROM voice_devices WHERE device_id=?1", [device_id])?;
+        tx.commit()?;
+        Ok(DeleteVoiceDeviceOutcome::Deleted)
     }
 }

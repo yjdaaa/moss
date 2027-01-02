@@ -15,6 +15,23 @@ use std::sync::Arc;
 
 use crate::{DeviceStatus, DeviceVisit, Shared, unix_now};
 
+pub(crate) fn registration_error(context: &str, error: &str) -> crate::EventRecord {
+    if error == laser_runtime::RuntimeDb::VOICE_DEVICE_CONFLICT_LIMIT {
+        return crate::EventRecord::warn(
+            crate::DiagCategory::Device,
+            format!("{context}：已有 64 条身份冲突记录，本次争用的双方均未登记"),
+        )
+        .hint("请先把冒用设备移出网络，在设备列表中移除已核实的冲突记录，再让设备重连")
+        .detail(error);
+    }
+    crate::EventRecord::error(
+        crate::DiagCategory::Internal,
+        format!("{context}：本机设备记录读写出错"),
+    )
+    .hint("重启 MOSS 再试；一直失败请导出诊断包反馈")
+    .detail(error)
+}
+
 pub fn router(shared: Arc<Shared>) -> Router {
     let ota = post(ota_post)
         .layer(axum::middleware::from_fn(reject_origin))
@@ -309,14 +326,12 @@ async fn ota_post(
     let (status, bound) = match registered {
         Ok(registered) => registered,
         Err(error) => {
-            shared.state.event(
-                crate::EventRecord::error(
-                    crate::DiagCategory::Internal,
-                    "OTA 登记设备失败：本机设备记录读写出错",
-                )
-                .hint("重启 MOSS 再试；一直失败请导出诊断包反馈")
-                .detail(&error),
-            );
+            shared
+                .state
+                .event(registration_error("OTA 登记设备失败", &error));
+            if error == laser_runtime::RuntimeDb::VOICE_DEVICE_CONFLICT_LIMIT {
+                return (StatusCode::CONFLICT, error).into_response();
+            }
             return (StatusCode::INTERNAL_SERVER_ERROR, "设备登记失败").into_response();
         }
     };

@@ -279,6 +279,20 @@ try {
   assert.match(await page.locator("#voice-device-allow-verify-tip").textContent(), /同一编号有两台设备在争用，请移除后重连，或用 USB 配网绑定/);
   assert.equal(await page.locator("#voice-device-allow-confirm").isDisabled(), true);
 
+  await page.reload();
+  await page.evaluate(() => {
+    for (const device of window.__TEST_STATUS__.devices) {
+      device.identity_conflict = true;
+      device.model = "esp32p4";
+    }
+  });
+  await trigger.click();
+  const p4Hint = await page.locator("#voice-device-allow-verify-tip").textContent();
+  assert.match(p4Hint, /冒用设备移出网络/);
+  assert.doesNotMatch(p4Hint, /USB/);
+  assert.equal(await page.locator("#voice-device-allow-confirm").isDisabled(), true);
+  assert.equal(await page.locator("#voice-device-allow-reject").isEnabled(), true);
+
   assert.deepEqual(errors, []);
   console.log("PASS voice-device-allow browser UI: anti-spoof, queue isolation, focus guard, 360px wrap, 1.5s status");
 } finally {

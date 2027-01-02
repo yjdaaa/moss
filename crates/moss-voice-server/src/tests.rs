@@ -31,6 +31,7 @@ struct FakeRegistry {
     /// （`laser_runtime::RuntimeDb::voice_device_seen`）。
     keep_binding: std::sync::atomic::AtomicBool,
     auto_allow: std::sync::atomic::AtomicBool,
+    registration_error: Mutex<Option<String>>,
     /// 上位机为设备记忆的硬件偏好（n70 测试全屏画风包标记）
     hardware_prefs: Mutex<Option<HardwarePrefs>>,
     /// 整包下载完资源包的设备（2026-11-09）
@@ -94,6 +95,9 @@ impl DeviceRegistry for FakeRegistry {
             .push(device.to_owned());
     }
     fn seen(&self, visit: &DeviceVisit) -> Result<DeviceStatus, String> {
+        if let Some(error) = self.registration_error.lock().unwrap().clone() {
+            return Err(error);
+        }
         let mut devices = self.devices.lock().unwrap();
         let entry = devices.entry(visit.device_id.clone()).or_insert_with(|| {
             let status = if self.auto_allow.load(std::sync::atomic::Ordering::Acquire) {
@@ -1446,4 +1450,35 @@ fn has_active_turn_waits_for_user_speaking_but_ignores_ambient_listening_noise()
     server.shared.state.set_state("turn_s1", "idle");
     assert!(!server.has_active_turn());
     server.stop();
+}
+
+#[test]
+fn conflict_limit_events_explain_recovery_for_ota_and_ws() {
+    let (server, registry) = start();
+    *registry.registration_error.lock().unwrap() = Some("voice_device_conflict_limit".into());
+    let (status, body) = ota(&server, Some(DEVICE));
+    assert_eq!(status, 409);
+    assert_eq!(body, "voice_device_conflict_limit");
+    let _socket = connect(&server, &device_headers(None, 1));
+    let start = Instant::now();
+    loop {
+        let events = server.status().events;
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.text.contains("本机设备记录读写出错"))
+        );
+        if events
+            .iter()
+            .filter(|e| {
+                e.text.contains("身份冲突") && e.hint.as_deref().is_some_and(|h| h.contains("移除"))
+            })
+            .count()
+            >= 2
+        {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{events:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

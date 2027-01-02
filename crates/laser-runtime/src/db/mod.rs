@@ -57,7 +57,8 @@ pub use voice::DeleteVoiceDeviceOutcome;
 /// v29（2026-12-25）：`workflows` 新增 `is_draft` 整数列并回填，建立仅覆盖草稿的部分索引 `workflows_draft_updated`。
 /// v30：本机 Agent 任务保存执行时的权限模式，历史记录默认为逐次批准。
 /// v31：待允许语音设备的身份冲突，旧设备默认无冲突。
-pub const SCHEMA_VERSION: i64 = 31;
+/// v32：因身份冲突移除的编号必须重新手动允许。
+pub const SCHEMA_VERSION: i64 = 32;
 
 const AUDIT_LOG_MAX_ROWS: i64 = 2000;
 /// 单次分页查询对话记录的条数上限（只限一页大小，不限保存总量）。

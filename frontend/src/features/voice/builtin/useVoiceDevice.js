@@ -73,7 +73,11 @@ export function useVoiceDevice({ builtin }) {
     await act("允许设备", () => voiceApi.deviceSetStatus(device.device_id, "allowed"));
   };
   const revoke = async (device) => {
-    if (!(await showConfirm(`撤销后，设备“${builtinDeviceView(device).title}”将无法再连接内置语音服务，直到重新允许。`, { title: "撤销此设备？", tone: "warning", danger: true, confirmText: "撤销" }))) return;
+    const view = builtinDeviceView(device);
+    const message = view.conflictHint
+      ? `撤销后，设备“${view.title}”仍会被拦截。请在已撤销列表中移除记录，重连后手动允许。`
+      : `撤销后，设备“${view.title}”将无法再连接内置语音服务，直到重新允许。`;
+    if (!(await showConfirm(message, { title: "撤销此设备？", tone: "warning", danger: true, confirmText: "撤销" }))) return;
     await act("撤销设备", () => voiceApi.deviceSetStatus(device.device_id, "revoked"));
   };
   const remove = async (device) => {
