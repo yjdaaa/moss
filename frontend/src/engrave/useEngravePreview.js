@@ -415,6 +415,7 @@ export function useEngravePreview({
   const autoDebounceMs = Number(autoPreview?.debounceMs) > 0 ? Number(autoPreview.debounceMs) : 500;
   const autoUseDraft = autoPreview?.useDraft !== false;
   const hasDraftContent = Boolean(draft?.hasDraftContent);
+  const recommendationPending = Boolean(draft?.assets?.recommendationPending);
 
   useEffect(() => {
     if (!autoEnabled) return undefined;
@@ -456,6 +457,9 @@ export function useEngravePreview({
     setPreviewError("");
     setPreviewStatus("pending");
 
+    // 推荐参数还没读到：先不算，否则刚出的预览会马上过期，把刚打开的确认框关掉
+    if (recommendationPending) return undefined;
+
     debounceTimerRef.current = setTimeout(() => {
       debounceTimerRef.current = null;
       void generatePreview({
@@ -471,7 +475,7 @@ export function useEngravePreview({
         debounceTimerRef.current = null;
       }
     };
-  }, [autoEnabled, autoDebounceMs, autoUseDraft, hasDraftContent, currentSignature, generatePreview]);
+  }, [autoEnabled, autoDebounceMs, autoUseDraft, hasDraftContent, currentSignature, recommendationPending, generatePreview]);
 
   // 采用调参建议、两点对位生成的新预览：都是独立的新 workflow（新 SHA），沿用原预览输入签名并在过期时拦截
   const adoptDerivedWorkflow = useCallback(

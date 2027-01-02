@@ -365,12 +365,17 @@ export function useEngraveSend({
     } finally {
       if (activeConfirmRef.current === token) activeConfirmRef.current = null;
     }
-    if (!confirmed || token.invalidated) {
-      latestRef.current.onLog?.(
-        "DISPATCH",
-        token.invalidated ? "确认期间预览已变动，本次确认已作废" : "已取消本次开刻确认，机器未启动",
-        "info",
-      );
+    if (token.invalidated) {
+      if (abandonedByEstop(pressCount, "本次发送")) return false;
+      latestRef.current.onLog?.("DISPATCH", "确认期间预览已变动，本次确认已作废", "info");
+      void showAlertRef.current("内容或参数刚更新，机器没有启动。请看一眼新预览，再点一次「开始雕刻」。", {
+        title: "这次没有开刻",
+        tone: "warning",
+      });
+      return false;
+    }
+    if (!confirmed) {
+      latestRef.current.onLog?.("DISPATCH", "已取消本次开刻确认，机器未启动", "info");
       return false;
     }
 
