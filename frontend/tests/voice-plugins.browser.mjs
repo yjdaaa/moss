@@ -84,6 +84,8 @@ try {
   await page.getByLabel('秘塔 API 密钥 密钥操作').selectOption('set');
   const draft=page.getByLabel('秘塔 API 密钥 新密钥');
   await draft.fill('NV11_FAKE_METASO_ONLY');assert.equal(await draft.getAttribute('type'),'password');
+  await page.getByLabel('秘塔 API 密钥 密钥操作').selectOption('set');
+  assert.equal(await draft.inputValue(),'NV11_FAKE_METASO_ONLY','选回同一项不清掉已填的密钥');
   await page.getByLabel(/启用大模型原生联网搜索/).check();
   await page.getByLabel('启用联网搜索',{exact:true}).check();
   const save=page.getByRole('button',{name:'保存联网查询插件',exact:true});await save.click();

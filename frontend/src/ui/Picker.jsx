@@ -447,6 +447,7 @@ export const PickerSelect = React.forwardRef(function PickerSelect({
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}
         aria-label={ariaLabel || undefined}
+        aria-description={ariaLabel ? shownText : undefined}
         className={cx("m-picker-btn", !currentOption && !displayText && "is-placeholder", className)}
         onClick={openMenu}
         onKeyDown={(e) => {
@@ -471,7 +472,10 @@ export const PickerSelect = React.forwardRef(function PickerSelect({
         options={options}
         groups={groups}
         value={value}
-        onSelect={onSelect}
+        onSelect={(next, opt) => {
+          // 与原生 select 一致：选回当前项不算改动，否则会误清已填密钥或重复切换来源
+          if (next !== value) onSelect?.(next, opt);
+        }}
         matchAnchorWidth={matchAnchorWidth}
         className={pickerClassName}
         data-testid={pickerTestId || (id ? `${id}-picker` : undefined)}
