@@ -108,7 +108,7 @@ pub(super) fn repeat_text(reply: &HeardReply) -> Option<String> {
 
 /// 重说时去掉开头那句工具垫话（“我查一下。”“好，我看一眼。”等，n211）：用户要再听的是答案，不是过渡语。
 /// 只剩垫话时视为用户没听到答案，不走快路径重说。
-fn without_leading_filler(text: &str) -> &str {
+pub(crate) fn without_leading_filler(text: &str) -> &str {
     let trimmed = text.trim_start();
     crate::conversation::PhraseGroup::ALL
         .iter()

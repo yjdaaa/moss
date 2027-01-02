@@ -269,6 +269,7 @@ fn laser_rule(name: &str, args: &Value, strict: bool) -> LaserRule {
     match risk {
         Some(RiskLevel::R3) if strict => LaserRule::DesktopApproval,
         Some(RiskLevel::R3) => LaserRule::OralConsent,
+        Some(RiskLevel::R2) if name == "laser_workflow_tool" => LaserRule::Cancel,
         Some(RiskLevel::R2) => LaserRule::Stop,
         Some(RiskLevel::R1)
             if matches!(
@@ -289,49 +290,73 @@ impl ToolHost for DesktopToolHost {
         laser_rule(name, args, self.host.api_service.strict_mode())
     }
 
-    fn laser_target(&self, name: &str, args: &Value) -> Option<LaserTarget> {
-        use laser_runtime::{RecordKind, RuntimeStore};
+    fn laser_target(&self, name: &str, args: &Value) -> Result<LaserTarget, &'static str> {
+        use laser_runtime::{PreviewWatch, RecordKind, RuntimeStore};
         let api = &self.host.api_service;
-        let snapshot = api.voice_motion_state()?;
-        let connection = api.active_default_connection_fields()?;
-        // 口头命令只作用于工作台当前机器。拒绝额外路由字段，执行时显式传回已核对的连接。
+        let disconnected = "机器没连接，请先在工作台连接激光机。";
+        let snapshot = api.voice_motion_state().ok_or(disconnected)?;
+        let connection = api.active_default_connection_fields().ok_or(disconnected)?;
         let (allowed, record): (&[&str], _) = match name {
             "laser_workflow_tool" => (
                 &["action", "workflow_id"],
-                Some((RecordKind::Workflow, args["workflow_id"].as_str()?)),
+                Some((RecordKind::Workflow, "workflow_id")),
             ),
             "run_calibration_grid_tool" => (
                 &["calibration_id"],
-                Some((RecordKind::Calibration, args["calibration_id"].as_str()?)),
+                Some((RecordKind::Calibration, "calibration_id")),
             ),
             "regenerate_text_laser_task_tool" => (
                 &["task_id", "feedback_id"],
-                Some((RecordKind::Workflow, args["task_id"].as_str()?)),
+                Some((RecordKind::Workflow, "task_id")),
             ),
-            "laser_safe_action_tool" => (&["action", "x", "y", "z", "feed_rate"], None),
-            _ => return None,
+            "laser_safe_action_tool"
+                if matches!(
+                    args["action"].as_str(),
+                    Some("absolute_move" | "relative_move")
+                ) =>
+            {
+                (&["action", "x", "y", "z", "feed_rate"], None)
+            }
+            "laser_safe_action_tool" => (&["action"], None),
+            _ => return Err("无法核对动作。"),
         };
         if args
-            .as_object()?
-            .keys()
-            .any(|k| !allowed.contains(&k.as_str()))
+            .as_object()
+            .is_none_or(|map| map.keys().any(|k| !allowed.contains(&k.as_str())))
         {
-            return None;
+            return Err("参数多余，请去掉连接字段及无关参数。");
         }
-        if let Some((kind, id)) = record {
-            self.host.db.get(kind, id).ok()??;
-        }
-        if api.voice_motion_state()? != snapshot {
-            return None;
-        }
+        let generation = laser_runtime::preview_generation();
+        let watch = if let Some((kind, key)) = record {
+            let id = args[key]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("缺少任务编号。")?;
+            let watch = PreviewWatch::new(kind, id);
+            self.host
+                .db
+                .get(kind, id)
+                .map_err(|_| "任务读取失败。")?
+                .ok_or("任务不存在，请重新预览。")?;
+            Some(watch)
+        } else {
+            None
+        };
         let (connected_at, estop_epoch, active_jobs) = snapshot;
-        Some(LaserTarget {
+        let target = LaserTarget {
             connected_at,
             connection,
             estop_epoch,
-            preview_generation: laser_runtime::preview_generation(),
+            preview_generation: generation,
+            watch,
             active_jobs,
-        })
+            allow_finished_jobs: name == "laser_workflow_tool"
+                && matches!(args["action"].as_str(), Some("frame" | "confirm_send")),
+        };
+        if !self.laser_target_is_current(&target) {
+            return Err("机器状态已变化，请重新确认。");
+        }
+        Ok(target)
     }
 
     fn laser_target_is_current(&self, target: &LaserTarget) -> bool {
@@ -341,7 +366,7 @@ impl ToolHost for DesktopToolHost {
             .is_some_and(|(at, epoch, jobs)| {
                 at == target.connected_at
                     && epoch == target.estop_epoch
-                    && jobs == target.active_jobs
+                    && target.accepts_jobs(&jobs)
             })
     }
 
@@ -354,7 +379,7 @@ impl ToolHost for DesktopToolHost {
                         "调高倍率要听到用户当句明确说出调高哪项和幅度。回零、解锁、设原点、移动、继续走边框先用 confirmed=false 登记并照返回原句询问。"
                     }
                     Some("laser_workflow_tool") => {
-                        "预览成功即登记，问确认开始吗或确认走边框吗。续雕先用 confirmed=false 登记。只执行下一句确认的原编号和动作。"
+                        "预览成功即登记，问确认开始吗或确认走边框吗。续雕先用 confirmed=false 登记。只执行下一句确认的原编号和动作。走边框成功后可询问同一编号是否开始加工，等新的明确同意。"
                     }
                     Some("run_calibration_grid_tool") => {
                         "预览后问确认开始标定吗，下一句同意才发同一编号。"
@@ -565,3 +590,6 @@ mod tests {
         assert!(!fresh.result.contains("已按急停"), "{fresh:?}");
     }
 }
+
+#[cfg(test)]
+mod voice_e2e;

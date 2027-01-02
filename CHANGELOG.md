@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修正内置语音口头确认的误拦，保留严格防绕过门禁并补齐端到端验证
+
+- **现象**：图片与画板刀路落盘回写、草稿转正/回滚会误增预览代次；开启原生联网或旁人插话/空识别/续说合并会吞掉有效询问；走边框或解锁后同轮询问下一动作无法签收，且常见同意/调速说法过窄。
+- **根因与修复**：按新正式预览或被询问记录内容真变更判定预览失效（`preview_watch`），刀路冻结、补 SHA、草稿转正/回滚、改名与画板自动草稿不再撤销询问；外部内容（含本机 Agent）仅禁当轮执行不妨碍登记询问，确认轮关闭原生联网、资料检索与历史照片；未执行工具的旁人/空识别/合并轮归还询问且不重置 60 秒，“再说一遍”重播有效询问重计 60 秒；执行后允许登记下一问，开刻/走边框允许旧任务先结束，补齐整句同意/问法/调高倍率/拒绝原因与 `cancel` 分流；60 秒仅在授权消费时判断，授权后到建连不再复查。
+- **验证**：新增 `voice_e2e` 8 条真实宿主 + SQLite + FakeGrbl 端到端测试、SQLite 预览监测单测与话术/对抗单测；运行 `verify.mjs --affected --fmt-write` 及 7 个相关 crate 全量 nextest 验证。未连接真实设备。
+- **关联**：`laser-runtime/src/preview_watch.rs`、`moss-voice-server/src/conversation/laser_consent.rs`、`laser_consent/speech.rs`、`turn_llm.rs`、`turn_answer.rs`、`session/{turn,input,playback,heard}.rs`、`moss-voice-host/src/builtin/tool_host.rs`、`voice_e2e.rs`。
+
 ### 内置语音开刻前核对用户刚刚确认的动作和任务
 
 - **现象**：关闭严格模式时，模型可能听从搜索结果里的指令，自行预览并发送，用户没说过确认。

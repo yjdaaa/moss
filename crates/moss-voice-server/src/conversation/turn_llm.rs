@@ -71,15 +71,17 @@ impl Turn {
             .gate
             .as_ref()
             .is_none_or(|g| *g.release.borrow() && !g.tool_latch.is_abandoned());
-        let initial_wants_web_search = if use_fallback {
-            fallback_llm
-                .as_ref()
-                .is_some_and(|fb| fb.uses_native_web_search())
-        } else {
-            primary_llm.uses_native_web_search()
-        };
+        let allow_search = !self.confirming_laser();
+        let initial_wants_web_search = allow_search
+            && if use_fallback {
+                fallback_llm
+                    .as_ref()
+                    .is_some_and(|fb| fb.uses_native_web_search())
+            } else {
+                primary_llm.uses_native_web_search()
+            };
         if has_images || initial_wants_web_search {
-            self.laser_consent(|c| c.block());
+            self.laser_consent(|c| c.external());
         }
         if initial_wants_web_search && !gate_already_released {
             // 原生联网搜索会在服务端发起外网检索并计费，属外部副作用：抢跑轮次必须等 TurnGate 放行再请求大模型
@@ -262,12 +264,12 @@ impl Turn {
                 .gate
                 .as_ref()
                 .is_none_or(|g| *g.release.borrow() && !g.tool_latch.is_abandoned());
-            let fb_wants_search = fb.uses_native_web_search();
+            let fb_wants_search = allow_search && fb.uses_native_web_search();
             if fb_wants_search && !fb_gate_released {
                 self.wait_release_for_web_search().await;
             }
             if fb_wants_search {
-                self.laser_consent(|c| c.block());
+                self.laser_consent(|c| c.external());
             }
             if trace_on {
                 let payload = self.build_llm_request_trace_payload(fb_round, true, messages, tools);

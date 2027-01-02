@@ -260,6 +260,16 @@ impl<'a> Session<'a> {
 }
 
 impl ActiveTurn {
+    pub(super) fn unused_laser_question(
+        &self,
+    ) -> Option<crate::conversation::laser_consent::Question> {
+        let latch = self.tool_latch.as_ref()?;
+        if latch.tools_started() {
+            return None;
+        }
+        latch.consent.lock().ok()?.take_question()
+    }
+
     pub(super) fn played_laser_question(
         &self,
     ) -> Option<crate::conversation::laser_consent::Question> {
@@ -272,12 +282,13 @@ impl ActiveTurn {
         {
             return None;
         }
-        self.tool_latch
-            .as_ref()?
-            .consent
-            .lock()
-            .ok()?
-            .played(&self.spoken.concat())
+        let mut consent = self.tool_latch.as_ref()?.consent.lock().ok()?;
+        let spoken = self.spoken.concat();
+        if self.route == Some("fast_repeat") {
+            consent.repeat(&spoken)
+        } else {
+            consent.played(&spoken)
+        }
     }
 }
 

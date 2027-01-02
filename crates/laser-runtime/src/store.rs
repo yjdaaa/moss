@@ -1515,9 +1515,11 @@ pub(crate) fn put_record(
             ],
         ),
     };
-    let mut stmt = connection.prepare_cached(sql)?;
-    stmt.execute(rusqlite::params_from_iter(values))?;
-    crate::note_preview_write(record);
+    let change = crate::preview_watch::classify(connection, record)?;
+    connection
+        .prepare_cached(sql)?
+        .execute(rusqlite::params_from_iter(values))?;
+    change.publish(record);
     Ok(())
 }
 

@@ -41,8 +41,8 @@ pub trait ToolHost: Send + Sync {
         &self,
         _name: &str,
         _arguments: &Value,
-    ) -> Option<crate::conversation::LaserTarget> {
-        None
+    ) -> Result<crate::conversation::LaserTarget, &'static str> {
+        Err("无法核对机器状态")
     }
     /// 转发时只核对进程内连接和急停状态，不能再取数据库锁或探测硬件。
     fn laser_target_is_current(&self, _target: &crate::conversation::LaserTarget) -> bool {

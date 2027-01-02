@@ -181,7 +181,7 @@ pub const LASER_TOOL_GUIDE: &str = "激光工具怎么选：\
 要刻字，先用 laser_workflow_tool 的 preview（带文字、材料、厚度，知道木牌尺寸就带上；用户还没明确说出材料或厚度时先口头问清，不要拿例子猜填），预览会弹到电脑上；\
 要刻圆、星星、爱心、边框这类图形，在同一个 preview 里带 shapes / border（坐标 mm，木牌中心为原点，y 正数在上），图形别和文字重叠，需要时用 text_box 给文字留位置；改图形大小位置就带改好的参数重新 preview。\
 用户想先看看位置、走个边框，用 frame 带同一个 workflow_id，按预览范围空走一圈不出光，用户确认走边框后再带 confirmed=true；边框一开始走工具就会回话；途中用户说暂停用 laser_safe_action_tool 的 pause，说不走了、取消、别走了用 stop_framing，不要用 laser_workflow_tool 的 cancel（那会作废预览）；说继续先用 resume 带 confirmed=false 登记，再问“确认继续走边框吗”，同意后 resume 带 confirmed=true。走完请用户挪正材料，可以再走。\
-预览成功即已登记，复述参数并问“确认开始吗”，用户下一句明确说确认开始，再用 confirm_send 带同一个 workflow_id。功率速度默认来自材料库，用户明确说了这次的功率、速度或遍数就放进 manual_params。\
+预览成功即已登记，复述参数并问“确认开始吗”，只问这一件事，用户下一句明确同意后再用 confirm_send 带同一个 workflow_id。功率速度默认来自材料库，用户明确说了这次的功率、速度或遍数就放进 manual_params。\
 问进度、任务还在不在或还要多久用 status（不带 workflow_id 可直接看当前和最近一条的真实状态），取消用 cancel，从中断处继续用 resume。用户说停或急停，立即用 laser_safe_action_tool 的 emergency_stop 并带 confirmed=true，不要先问。\
 边刻边调快慢或功率用 feed_ 或 power_ 动作。只有用户当句直接说出提高速度或功率及百分之一或十才调高，无需再问。查某种材料的参数用 material_params_tool 的 get。\
 刻完用户说太焦、太浅、切不透，用 refine_laser_params_from_feedback_tool 给建议，用户同意后用 regenerate_text_laser_task_tool 采用并重新预览。\

@@ -201,7 +201,7 @@ impl Turn {
             self.live_bench_window.clone(),
         );
         if calls.iter().any(laser_consent::external) {
-            self.laser_consent(|state| state.block());
+            self.laser_consent(|state| state.external());
         }
         if calls.len() > 1
             && let Some(turn) = &mut released_batch
