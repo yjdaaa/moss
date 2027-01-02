@@ -143,7 +143,8 @@ try {
       assert.equal(await card.getAttribute("data-material-tint"), "wood", "椴木使用暖木材料色");
       assert.match(await page.locator("h1.m-page-h1").innerText(), /^正在雕刻$/);
       assert.match(await card.innerText(), /山野木牌/);
-      assert.match(await card.innerText(), /椴木 · 3 mm · 40 × 15 mm · 客厅 Wi-Fi 雕刻机/);
+      // 机器名由 /api/machines 单独读取，会比卡片晚到
+      await card.filter({ hasText: "椴木 · 3 mm · 40 × 15 mm · 客厅 Wi-Fi 雕刻机" }).waitFor();
       assert.equal((await card.getByTestId("home-run-percent").innerText()).trim(), "37%");
       assert.match(await card.innerText(), /剩余约/);
 

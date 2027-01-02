@@ -3,7 +3,7 @@
 // 全部为回环假数据：不连设备、不连真实后端。
 // Run: node tests/ai-preview.browser.mjs   (from frontend/; needs Playwright)
 import assert from "node:assert/strict";
-import { openTestEnv } from "./_harness.mjs";
+import { openTestEnv, trackApiRequests, waitUntil } from "./_harness.mjs";
 
 // 1×1 透明 PNG
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
@@ -13,6 +13,7 @@ try {
   const context = await newContext({ viewport: { width: 1440, height: 1000 } });
   await context.clock.install();
   const page = await context.newPage();
+  const settled = trackApiRequests(page);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
@@ -303,7 +304,7 @@ try {
   gate.open();
   await (await answered).finished();
   await waitFocusTrapSettled();
-  await waitFocusTrapSettled();
+  await settled();
   assert.deepEqual(
     posts.filter((item) => item.body.action === "confirm_send" && item.body.workflow_id === "wf-ai-7"),
     [],
@@ -335,12 +336,14 @@ try {
         aiRecord(wid, {
           origin: "voice",
           created_at: now + (focusBgButton ? 8 : 7),
+          input: { text: `慢速 ${wid}`, material: "椴木", thickness_mm: 3 },
           artifacts: { ...aiRecord(wid).artifacts, gcode_sha256: (focusBgButton ? "9" : "8").repeat(64) },
         }),
         ...state.workflows,
       ];
       await page.clock.fastForward(3_100);
-      await page.locator("#ai-preview-card").waitFor({ timeout: 15_000 });
+      // 上一节急停过的旧预览仍待处理，可能先弹出来：等到显示这一条再勾选
+      await page.locator("#ai-preview-card").filter({ hasText: `慢速 ${wid}` }).waitFor({ timeout: 15_000 });
       await page.evaluate(() => {
         window.__sendOverlayFocusTrace = { atMount: null, atFirstFrame: null };
         const snap = () => ({
@@ -422,6 +425,11 @@ try {
         state.approvals = [];
       }
 
+      // 假后端收到确认才记成“发送中”，先等它到达，否则会盖掉下面设的“已完成”
+      await waitUntil(
+        () => posts.some((item) => item.body.action === "confirm_send" && item.body.workflow_id === wid),
+        `${wid} 的开刻确认请求`,
+      );
       setStatus(wid, "completed");
       await page.clock.fastForward(1_100);
       await waitSendCompletedAndClose();

@@ -9,7 +9,7 @@
 //    删除时还没回来的旧预览不能用来开刻。
 // Run: node scripts/test-frontend-browser.mjs tests/draw-layers.browser.mjs (from repo root)
 import assert from "node:assert/strict";
-import { openTestPage } from "./_harness.mjs";
+import { openTestPage, trackApiRequests } from "./_harness.mjs";
 
 // 不透明 8×8 PNG（Excalidraw 0.18 对 image 元素按像素 alpha 做命中检测，透明像素会穿透点击）
 const OPAQUE_TEST_PNG =
@@ -100,6 +100,7 @@ const INITIAL_SCENE = JSON.stringify({
 });
 
 const { local, context, page, close } = await openTestPage({ viewport: { width: 1440, height: 960 } });
+const settled = trackApiRequests(page);
 try {
   let mockAirCapability = { state: "unknown", command: null };
   let mockFeatures = null;
@@ -413,6 +414,7 @@ try {
   await page.locator("#draw-layer-error-cut").waitFor({ state: "visible" });
   assert.match(await page.locator("#draw-layer-error-cut").innerText(), /1 ~ 100%/);
 
+  await settled(); // 归层触发的预览可能还没到，别算成改功率后的那一次
   const beforeEdit = previewRequests.length;
   await page.locator("#draw-layer-power-cut").fill("82");
   assert.equal(await page.locator("#draw-layer-error-cut").count(), 0);

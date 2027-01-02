@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { openApp, openAppEnv, PHONES } from "./_appFixture.mjs";
+import { trackApiRequests } from "./_harness.mjs";
 
 const SHOT_DIR = process.env.MOSS_CAPSULE_SHOT_DIR || "";
 if (SHOT_DIR) mkdirSync(SHOT_DIR, { recursive: true });
@@ -141,6 +142,7 @@ try {
       },
     });
     try {
+      const apiSettled = trackApiRequests(page);
       await page.emulateMedia({ reducedMotion: "no-preference" });
       st.recent = [st.workflow("wf-cap-a", { status: "sending", display_name: "山野木牌", send_result: JOB_A })];
       await open("/");
@@ -336,6 +338,7 @@ try {
       await page.waitForFunction(() => document.querySelectorAll(".m-ghost-layer").length === 0, null, { timeout: 1000 });
 
       // 展开途中按到按钮的最终位置（此刻那里还是背景）：面板立刻到位、不会被当成点背景关掉，也不误发请求
+      await apiSettled();
       const postsBefore = st.posts.length;
       const early = await page.evaluate(() => new Promise((resolve) => {
         const pill = document.getElementById("nav-hardware-status");
@@ -360,6 +363,7 @@ try {
         });
       }));
       assert.deepEqual(early, { morphing: true, wasButton: false, open: true, settled: true }, "展开途中按到背景应立刻到位且不关闭");
+      await apiSettled();
       assert.equal(st.posts.length, postsBefore, "这一下不发任何请求");
       await page.locator("#job-progress-minimize").click();
       await page.waitForFunction(() => document.querySelectorAll(".m-ghost-layer").length === 0, null, { timeout: 1000 });
@@ -370,21 +374,36 @@ try {
       await page.locator("#nav-hardware-status").click();
       await page.locator("#job-progress-dock").waitFor({ state: "visible" });
       await page.waitForTimeout(85);
-      const midOpenCheck = await page.evaluate(() => {
-        const dock = document.getElementById("job-progress-dock");
-        const rBefore = dock.getBoundingClientRect();
+      // 收起、缩到一半再点开在页面里一次做完：跨进程逐步点，机器忙时影子早已缩完
+      const { midOpenCheck, midReopenCheck } = await page.evaluate(async () => {
+        const rect = (el) => {
+          const r = el?.getBoundingClientRect();
+          return r ? { left: r.left, top: r.top, width: r.width, height: r.height } : null;
+        };
+        const ghostShell = () => document.querySelector(".m-ghost-capsule-shell");
+        const rBefore = rect(document.getElementById("job-progress-dock"));
         document.getElementById("job-progress-minimize").click();
-        return new Promise((resolve) => {
-          queueMicrotask(() => {
-            const shell = document.querySelector(".m-ghost-capsule-shell");
-            const rGhost = shell?.getBoundingClientRect() || null;
-            resolve({
-              hasReal: Boolean(document.getElementById("job-progress-dock")),
-              rBefore: { left: rBefore.left, top: rBefore.top, width: rBefore.width, height: rBefore.height },
-              rGhost: rGhost ? { left: rGhost.left, top: rGhost.top, width: rGhost.width, height: rGhost.height } : null,
-            });
-          });
-        });
+        await Promise.resolve();
+        const open = {
+          hasReal: Boolean(document.getElementById("job-progress-dock")),
+          rBefore,
+          rGhost: rect(ghostShell()),
+        };
+        // 缩到一半立刻再点开：新面板从影子当前位置接着长，绝不闪回胶囊或跳到终态
+        await new Promise((resolve) => setTimeout(resolve, 85));
+        const rShell = rect(ghostShell());
+        if (!rShell) return { midOpenCheck: open, midReopenCheck: { hasShell: false } };
+        document.getElementById("nav-hardware-status").click();
+        await Promise.resolve();
+        return {
+          midOpenCheck: open,
+          midReopenCheck: {
+            hasShell: true,
+            leftoverGhosts: document.querySelectorAll(".m-ghost-layer").length,
+            rShell,
+            rDock: rect(document.getElementById("job-progress-dock")),
+          },
+        };
       });
       assert.equal(midOpenCheck.hasReal, false, "半途收起时真面板必须立刻卸载");
       assert.ok(midOpenCheck.rGhost, "半途收起必须创建缩回影子");
@@ -393,27 +412,6 @@ try {
         && Math.abs(midOpenCheck.rGhost.height - midOpenCheck.rBefore.height) <= 36,
         `半途收起影子起点应接续当前展开位置不跳变 (${JSON.stringify(midOpenCheck)})`,
       );
-
-      // 缩到一半立刻再点开：新面板从影子当前位置接着长，绝不闪回胶囊或跳到终态
-      await page.waitForTimeout(85);
-      const midReopenCheck = await page.evaluate(() => {
-        const shell = document.querySelector(".m-ghost-capsule-shell");
-        if (!shell) return { hasShell: false };
-        const rShell = shell.getBoundingClientRect();
-        document.getElementById("nav-hardware-status").click();
-        return new Promise((resolve) => {
-          queueMicrotask(() => {
-            const dock = document.getElementById("job-progress-dock");
-            const rDock = dock?.getBoundingClientRect() || null;
-            resolve({
-              hasShell: true,
-              leftoverGhosts: document.querySelectorAll(".m-ghost-layer").length,
-              rShell: { left: rShell.left, top: rShell.top, width: rShell.width, height: rShell.height },
-              rDock: rDock ? { left: rDock.left, top: rDock.top, width: rDock.width, height: rDock.height } : null,
-            });
-          });
-        });
-      });
       assert.equal(midReopenCheck.hasShell, true);
       assert.equal(midReopenCheck.leftoverGhosts, 0, "半途再打开须立即接管并移除旧影子");
       assert.ok(midReopenCheck.rDock, "半途再打开须立即挂出新面板");
@@ -523,6 +521,7 @@ try {
       // 报警：默认不自动弹，点胶囊后从胶囊展开
       st.live = { state: "Alarm", label_zh: "雕刻机报警", raw: "<Alarm>", non_idle: true, local_active: false, target_key: "network:192.0.2.10:23" };
       await open("/");
+      await page.locator("#nav-hardware-status").filter({ hasText: "雕刻机报警" }).waitFor();
       assert.equal(await page.locator("#job-progress-dock").count(), 0, "报警态默认不自动弹任务面板");
       await page.locator("#nav-hardware-status").click();
       await page.locator("#job-external-live-card").waitFor({ state: "visible" });
@@ -612,6 +611,8 @@ try {
 
       if (cfg.landscape) {
         // 手机横屏默认收起，点胶囊打开时保持普通底部 Sheet（不走胶囊模式）
+        // 任务没读回来时点胶囊打开的是连接设备，先等胶囊显示正在雕刻
+        await page.locator("#nav-hardware-status").filter({ hasText: "正在雕刻" }).waitFor();
         await page.locator("#nav-hardware-status").click();
         await page.locator("#job-progress-dock").waitFor({ state: "visible" });
         const isCapsule = await page.locator("#job-progress-dock").evaluate((el) => el.classList.contains("m-sheet-capsule"));

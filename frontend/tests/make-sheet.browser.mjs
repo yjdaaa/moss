@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
-import { openTestEnv, registerFixtureMount } from "./_harness.mjs";
+import { openTestEnv, registerFixtureMount, trackApiRequests } from "./_harness.mjs";
 
 const ANDROID_UA =
   "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
@@ -535,9 +535,17 @@ async function mountMakeShell(env, {
     return json({ ok: true });
   });
 
+  const settled = trackApiRequests(page);
   await page.goto(env.fixtureUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#nav-estop").waitFor({ timeout: 15_000 });
-  return { context, page, st };
+  // 推荐参数晚于首次预览到达时会再算一次预览，并关掉刚打开的确认框：等两次都落定再操作
+  const firstPreview = async () => {
+    const fresh = page.locator('[data-testid="make-preview"][data-preview-state="fresh"]');
+    await fresh.waitFor();
+    await settled();
+    await fresh.waitFor();
+  };
+  return { context, page, st, firstPreview };
 }
 
 /** 等待符合条件的预览生成请求发出，避免读取旧的 data-preview-state="fresh"。 */
@@ -610,9 +618,9 @@ const env = await openTestEnv({
 try {
   // === 1. 写字→确认框（正中间文案）+ 焦点在面板无蓝圈 + 改字禁发 + 重复刻强勾选 + 正在刻 A 时准备 B 不丢 A + 收起急停 ===
   {
-    const { context, page, st } = await mountMakeShell(env, { initialTool: "text", debounceMs: 160 });
+    const { context, page, st, firstPreview } = await mountMakeShell(env, { initialTool: "text", debounceMs: 160 });
     try {
-      await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+      await firstPreview();
       await page.waitForTimeout(150);
       await assertEstopReachable(page, '[data-testid="make-sheet"]', "写字弹层（电脑）");
 
@@ -725,8 +733,8 @@ try {
       assert.notEqual(afterTab.outlineStyle, "none", "键盘 Tab 聚焦内部控件后仍应有焦点圈");
 
       // 5) 统一用“正中间”（即使后端 origin_note 仍写“木牌中心”）
+      await page.locator('[data-testid="make-hint"]').filter({ hasText: "正中间" }).waitFor();
       assert.doesNotMatch(await page.locator('[data-testid="make-sheet"]').innerText(), /木牌中心/);
-      assert.match(await page.locator('[data-testid="make-hint"]').innerText(), /正中间/);
 
       // 改字期间按钮立即禁用
       st.previewDelayMs = 240;
@@ -851,7 +859,7 @@ try {
     const firstArrived = new Promise((resolve) => {
       firstArrivedResolve = resolve;
     });
-    const { context, page, st } = await mountMakeShell(env, {
+    const { context, page, st, firstPreview } = await mountMakeShell(env, {
       initialTool: "text",
       debounceMs: 80,
       routeHandler: async ({ path: p, body, json }) => {
@@ -909,7 +917,7 @@ try {
       },
     });
     try {
-      await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+      await firstPreview();
       await page.locator('[data-testid="make-text-input"]').fill("旧响应");
       await firstArrived;
       const freshReq = waitPreviewRequest(page, (body) => body?.text === "最新");
@@ -929,9 +937,9 @@ try {
 
   // === 3. 照片默认正中间（带过扫描滑行提示）+ 打开文件 X0 Y0 无红十字与后缀分流 ===
   {
-    const { context, page, st } = await mountMakeShell(env, { initialTool: "image", preloadPhoto: true, debounceMs: 80 });
+    const { context, page, st, firstPreview } = await mountMakeShell(env, { initialTool: "image", preloadPhoto: true, debounceMs: 80 });
     try {
-      await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+      await firstPreview();
 
       // 照片请求必须显式传 origin: "center"
       const imgReq = st.posts.find((p) => p.path === "/api/workflow" && p.body?.source_type === "image");
@@ -1027,9 +1035,9 @@ try {
 
   // === 4. 结果未知（status === 0）时弹层可收起，且收起后急停仍有效 ===
   {
-    const { context, page, st } = await mountMakeShell(env, { initialTool: "text", debounceMs: 80 });
+    const { context, page, st, firstPreview } = await mountMakeShell(env, { initialTool: "text", debounceMs: 80 });
     try {
-      await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+      await firstPreview();
       st.sendStatusCode = 0; // 模拟 confirm_send 断连/无回音
       await page.locator('[data-testid="make-primary-btn"]').click();
       await page.locator('[data-testid="app-dialog"]').waitFor({ state: "visible" });
@@ -1062,14 +1070,14 @@ try {
 
   // === 5. 手机端（390×844）无初始蓝圈 + 急停可达 + 未连机器态 + 预览失败重试 ===
   {
-    const { context, page, st } = await mountMakeShell(env, {
+    const { context, page, st, firstPreview } = await mountMakeShell(env, {
       phone: true,
       initialTool: "text",
       connected: false,
       debounceMs: 80,
     });
     try {
-      await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+      await firstPreview();
       await page.waitForTimeout(120);
       await assertEstopReachable(page, '[data-testid="make-sheet"]', "手机端创作弹层");
       const phoneFocus = await page.evaluate(() => document.activeElement?.getAttribute?.("data-testid") || "");
@@ -1124,7 +1132,7 @@ try {
       for (const theme of ["light", "dark"]) {
         for (const phone of [false, true]) {
           const devKey = phone ? "phone" : "desk";
-          const { context, page } = await mountMakeShell(env, {
+          const { context, page, firstPreview } = await mountMakeShell(env, {
             theme,
             phone,
             initialTool: tool,
@@ -1133,7 +1141,7 @@ try {
             debounceMs: 60,
           });
           try {
-            await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+            await firstPreview();
             await snap(page, `${toolKey}-${devKey}-${theme}`);
           } finally {
             await context.close();
@@ -1144,9 +1152,9 @@ try {
 
     // 确认框：文字浅色、深色、重复刻、手机 + 新增照片正中间确认框（confirm-photo-center.png）
     {
-      const { context, page, st } = await mountMakeShell(env, { theme: "light", phone: false, initialTool: "text", debounceMs: 60 });
+      const { context, page, st, firstPreview } = await mountMakeShell(env, { theme: "light", phone: false, initialTool: "text", debounceMs: 60 });
       try {
-        await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+        await firstPreview();
         await page.locator('[data-testid="make-primary-btn"]').click();
         await page.locator('[data-testid="app-dialog"]').waitFor({ state: "visible" });
         await snap(page, "confirm-desk-light");
@@ -1170,9 +1178,9 @@ try {
       ["dark", false, "confirm-desk-dark"],
       ["light", true, "confirm-phone-light"],
     ]) {
-      const { context, page } = await mountMakeShell(env, { theme, phone, initialTool: "text", debounceMs: 60 });
+      const { context, page, firstPreview } = await mountMakeShell(env, { theme, phone, initialTool: "text", debounceMs: 60 });
       try {
-        await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+        await firstPreview();
         await page.locator('[data-testid="make-primary-btn"]').click();
         await page.locator('[data-testid="app-dialog"]').waitFor({ state: "visible" });
         await snap(page, name);
@@ -1183,7 +1191,7 @@ try {
 
     // 照片从正中间开始的确认框（展示“正中间”与过扫描左右滑行 2.5 mm 提醒）
     {
-      const { context, page } = await mountMakeShell(env, {
+      const { context, page, firstPreview } = await mountMakeShell(env, {
         theme: "light",
         phone: false,
         initialTool: "image",
@@ -1191,7 +1199,7 @@ try {
         debounceMs: 60,
       });
       try {
-        await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor();
+        await firstPreview();
         await page.locator('[data-testid="make-primary-btn"]').click();
         await page.locator('[data-testid="app-dialog"]').waitFor({ state: "visible" });
         await snap(page, "confirm-photo-center");

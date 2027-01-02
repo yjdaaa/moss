@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { PHONES, estopReply, openApp, openAppEnv } from "./_appFixture.mjs";
+import { trackApiRequests, waitUntil } from "./_harness.mjs";
 
 const shotDir = process.env.MOSS_WIRED_SHOT_DIR || "";
 if (shotDir) mkdirSync(shotDir, { recursive: true });
@@ -86,6 +87,7 @@ try {
       },
     });
     const { context, page, st, open } = app;
+    const settled = trackApiRequests(page);
     try {
       await page.addInitScript(() => {
         localStorage.setItem("laser-forge-text", "旧工作台保留字");
@@ -119,6 +121,7 @@ try {
       await page.waitForTimeout(80);
       await page.keyboard.press("Enter");
       await dlg.waitFor({ state: "detached" });
+      await settled();
       assert.equal(st.posts.filter((p) => p.body?.action === "confirm_send").length, 0, "开刻确认默认焦点在取消，回车不得直接出光");
 
       await page.locator('[data-testid="make-primary-btn"]:enabled').filter({ hasText: "开始雕刻" }).click();
@@ -252,6 +255,7 @@ try {
       },
     });
     const { context, page, st, open } = app;
+    const settled = trackApiRequests(page);
     try {
       await open("/");
       await deviceConnected(page);
@@ -276,6 +280,7 @@ try {
       await page.waitForTimeout(80);
       await page.keyboard.press("Enter");
       await dlg.waitFor({ state: "detached" });
+      await settled();
       assert.equal(st.posts.filter((p) => p.body?.action === "resume").length, 0, "续刻确认默认焦点在取消，回车不得直接续雕");
 
       // 再次点击并确认续刻
@@ -285,13 +290,11 @@ try {
       await dlg.waitFor({ state: "detached" });
       // 弹窗关闭时请求可能还在路上，等它真正到达再核对；等不到就把现场写进报错
       const resumes = () => st.posts.filter((p) => p.body?.action === "resume");
-      const resumeDeadline = Date.now() + 5_000;
-      while (resumes().length === 0 && Date.now() < resumeDeadline) await page.waitForTimeout(20);
-      const [resumeReq] = resumes();
-      if (!resumeReq) {
+      await waitUntil(() => resumes().length > 0, async () => {
         const recent = st.posts.slice(-6).map((p) => `${p.path} ${p.body?.action || ""}`).join("；");
-        assert.fail(`确认后 5 秒内没有发出续刻请求。弹窗：${(await dlg.allInnerTexts()).join() || "无"}；最近请求：${recent}`);
-      }
+        return `确认后发出续刻请求。弹窗：${(await dlg.allInnerTexts()).join() || "无"}；最近请求：${recent}`;
+      });
+      const [resumeReq] = resumes();
       assert.equal(resumeReq.body.workflow_id, "wf-stop-40");
       assert.equal(resumeReq.body.confirmed, true);
 
@@ -299,6 +302,7 @@ try {
       resumePollPhase = "completed";
       recentState = "completed";
       await page.waitForTimeout(1_100);
+      await settled();
       assert.equal(resumes().length, 1, "确认一次只发一次续刻请求");
       await open("/");
       const doneBanner = page.locator('[data-testid="home-banner"][data-banner-kind="done"]');
@@ -342,6 +346,7 @@ try {
       },
     });
     const { context, page, st, open } = app;
+    const settled = trackApiRequests(page);
     try {
       await context.clock.install();
       await open("/material-lab");
@@ -365,6 +370,7 @@ try {
       await page.waitForTimeout(80);
       await page.keyboard.press("Enter");
       await dlg.waitFor({ state: "detached" });
+      await settled();
       assert.equal(st.posts.filter((p) => p.path === "/api/material-lab/send").length, 0, "试刻确认默认焦点取消，回车不出光");
 
       await page.locator('[data-testid="test-burn-start-btn"]').click();

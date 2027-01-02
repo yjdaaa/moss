@@ -2,7 +2,7 @@
 // 假账本按真实后端核对版本号与地址范围；密钥全是假的，不发外部请求。
 import assert from "node:assert/strict";
 import { bind, createScenarios, moveProvider, openGroup, provider } from "./_ai-registry-fixture.mjs";
-import { cfgOf, checked, cloudSwitchSave, waitUntil, useCloudVision } from "./_ai-source-switch.mjs";
+import { cfgOf, checked, cloudSwitchSave, waitUntil, waitShownScope, useCloudVision } from "./_ai-source-switch.mjs";
 
 const { scenario, finish } = createScenarios();
 
@@ -15,11 +15,6 @@ const holdSave = (state) => {
   state.gates.localSave = new Promise((resolve) => { release = resolve; });
   return { release, wait: (page) => waitUntil(page, () => state.localSaveEntered > entered) };
 };
-const waitShownScope = (page, slot) => page.waitForFunction(async (name) => {
-  const { getAiRegistryState } = await import("/src/shared/ai/aiRegistryStore.js");
-  const saved = getAiRegistryState().snapshot?.slots?.[name];
-  return Boolean(saved?.provider_id && saved?.model_id && saved?.expected_binding_scope);
-}, slot);
 const rebindDuringSave = async (page, state, section, slot, providerId, modelId) => {
   const hold = holdSave(state);
   const saves = state.localSaves.length;
@@ -174,6 +169,7 @@ await scenario("不可用分支的旧读取不能盖住更新的来源", (state)
   await openGroup(page, "builtin-model-asr");
   const cfg = cfgOf(page, "voice_asr");
   await cfg.locator('[data-use-source="local:local"][aria-checked="true"]').waitFor();
+  await waitShownScope(page, "voice_asr");
   const saves = state.localSaves.length;
   let release;
   state.gates.builtinStatus = new Promise((resolve) => { release = resolve; });

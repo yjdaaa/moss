@@ -2,7 +2,7 @@
 // 假账本按真实后端核对版本号与地址范围；密钥全是假的，不发外部请求。
 import assert from "node:assert/strict";
 import { bind, createScenarios, openGroup, refreshRegistry } from "./_ai-registry-fixture.mjs";
-import { cfgOf, checked, settle, providerOf, waitUntil, useCloudVision } from "./_ai-source-switch.mjs";
+import { cfgOf, checked, settle, providerOf, waitUntil, waitShownScope, useCloudVision } from "./_ai-source-switch.mjs";
 
 const { scenario, finish } = createScenarios();
 
@@ -158,6 +158,7 @@ await scenario("槽位被清空后点原来那家：说明已被清空，不重�
   await openGroup(page, "builtin-model-asr");
   const cfg = cfgOf(page, "voice_asr");
   await cfg.locator('[data-use-source="local:local"][aria-checked="true"]').waitFor();
+  await waitShownScope(page, "voice_asr");
   state.registry.slots.voice_asr = { mode: "unbound" };
   state.registry.registry_revision += 1;
   const before = state.localSaves.length;
@@ -178,6 +179,7 @@ await scenario("槽位换成已停用的另一家后点原来那家：说明换�
   await openGroup(page, "builtin-model-asr");
   const cfg = cfgOf(page, "voice_asr");
   await cfg.locator('[data-use-source="local:local"][aria-checked="true"]').waitFor();
+  await waitShownScope(page, "voice_asr");
   state.registry.slots.voice_asr = bind(state.registry, "p_assembly", "universal-streaming-multilingual");
   providerOf(state, "p_assembly").enabled = false;
   state.registry.registry_revision += 1;
@@ -199,6 +201,7 @@ await scenario("同一家只是被停用、版本没变：仍说明不可用，�
   await openGroup(page, "builtin-model-asr");
   const cfg = cfgOf(page, "voice_asr");
   await cfg.locator('[data-use-source="local:local"][aria-checked="true"]').waitFor();
+  await waitShownScope(page, "voice_asr");
   providerOf(state, "p_deepgram").enabled = false;
   const before = state.localSaves.length;
   await cfg.locator('[data-use-source="p_deepgram"]').click();

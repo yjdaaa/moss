@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { openApp, openAppEnv, PHONES } from "./_appFixture.mjs";
-import { FIXTURE_SHELL_PATH, openTestPage, registerFixtureMount } from "./_harness.mjs";
+import { FIXTURE_SHELL_PATH, openTestPage, registerFixtureMount, waitUntil } from "./_harness.mjs";
 
 const SHOT_DIR = process.env.MOSS_V7_SHOT_DIR || "";
 if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
@@ -584,7 +584,8 @@ try {
       await page.locator("#draw-ai-cancel").click();
       await page.locator("#draw-ai-message").filter({ hasText: "已取消等待" }).waitFor();
       releaseHold?.();
-      assert.equal(cancelCalls.length, 1, "点取消应通知后端取消生图");
+      await waitUntil(() => cancelCalls.length > 0, "点取消应通知后端取消生图");
+      assert.equal(cancelCalls.length, 1, "点一次取消只通知一次");
 
       // 2D) 失败态
       genMode = "fail";

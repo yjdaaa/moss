@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { PHONES, openApp, openAppEnv } from "./_appFixture.mjs";
+import { waitUntil } from "./_harness.mjs";
 
 const shotDir = process.env.MOBILE_SHOT_DIR || "";
 if (shotDir) mkdirSync(shotDir, { recursive: true });
@@ -111,7 +112,6 @@ const drawScene = (vp) => scene(`画板 ${vp}`, { viewport: PHONES[vp] }, async 
   // 双指平移画布确实有效
   const cdp = await page.context().newCDPSession(page);
   const surface = await box(page, "[data-testid=draw-stage]");
-  const y = Math.round(surface.y + surface.height / 2);
   if (surface.height < 300) {
     await page.click("#draw-more");
     await page.getByText("让图案回到画面中间").click();
@@ -127,12 +127,22 @@ const drawScene = (vp) => scene(`画板 ${vp}`, { viewport: PHONES[vp] }, async 
     beforePan = next;
   }
   assert.ok(settled, `${vp}：不操作时画布不变`);
+  // 材料板的标签条盖在画布上，按到它拖的是板子：从画面中间往外找两指都落在画布上的高度
+  const y = await page.evaluate(({ top, height }) => {
+    const onCanvas = (x, py) => document.elementFromPoint(x, py)?.matches(".excalidraw canvas.interactive");
+    const middle = Math.round(top + height / 2);
+    for (let off = 0; off < height / 2; off += 4) {
+      const found = [middle + off, middle - off].find((py) => onCanvas(120, py) && onCanvas(200, py));
+      if (found) return found;
+    }
+    return null;
+  }, { top: surface.y, height: surface.height });
+  assert.ok(y, `${vp}：画布上找得到放两根手指的位置`);
   const touch = (type, dx) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: dx == null ? [] : [{ x: 120 + dx, y, id: 0 }, { x: 200 + dx, y, id: 1 }] });
   await touch("touchStart", 0);
   for (let i = 1; i <= 8; i += 1) await touch("touchMove", i * 8);
   await touch("touchEnd");
-  await page.waitForTimeout(250);
-  assert.ok(!(await sample()).equals(beforePan), `${vp}：双指拖动移动了画布`);
+  await waitUntil(async () => !(await sample()).equals(beforePan), `${vp}：双指拖动移动了画布`);
 
   // 走边框与开始雕刻同一行；底部入口打开对应面板
   const [gen, send] = [await box(page, "#draw-frame"), await box(page, "#draw-dock-send-btn")];
@@ -308,9 +318,7 @@ const jobScene = (vp) => scene(`任务浮层 ${vp}`, { viewport: PHONES[vp], job
     await page.locator("#job-progress-pill-cancel").click();
     await page.locator('[data-dialog-action="confirm"]').click();
     const cancelSent = () => st.posts.some((post) => post.body.action === "cancel");
-    const cancelDeadline = Date.now() + 5_000;
-    while (!cancelSent() && Date.now() < cancelDeadline) await page.waitForTimeout(20);
-    assert.ok(cancelSent(), "胶囊上能取消");
+    await waitUntil(cancelSent, "胶囊上能取消");
     await page.locator("#nav-hardware-status").click();
     await page.locator("#job-progress-dock").waitFor();
   }

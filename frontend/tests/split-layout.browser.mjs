@@ -2,6 +2,7 @@
 // Run: node scripts/test-frontend-browser.mjs tests/split-layout.browser.mjs（仓库根目录）
 import assert from "node:assert/strict";
 import { PHONES, openApp, openAppEnv } from "./_appFixture.mjs";
+import { trackApiRequests, waitUntil } from "./_harness.mjs";
 
 async function assertCleanLayoutAndEstop(page, label) {
   const res = await page.evaluate(() => {
@@ -56,6 +57,7 @@ try {
       },
     });
     try {
+      const settled = trackApiRequests(page);
       // --- 1a. 设备页签：/device 不改地址，右栏直接显示雕刻机 + 真实落点位置图 ---
       await open("/device");
       await page.locator('[data-split="true"]').waitFor();
@@ -68,9 +70,10 @@ try {
       // 位置图：真行程 + 真 mpos 才画十字落点；点图不触发任何安全动作
       const bed = page.getByTestId("laser-bed-map");
       await bed.waitFor();
-      assert.equal(await bed.getAttribute("data-bed-has-marker"), "true", "真行程与真机器坐标应画落点");
+      await waitUntil(async () => await bed.getAttribute("data-bed-has-marker") === "true", "真行程与真机器坐标应画落点");
       await page.getByTestId("laser-bed-marker").waitFor();
       await page.getByTestId("laser-bed-origin").waitFor();
+      await settled();
       const safeBefore = st.posts.filter((p) => p.path === "/api/safe-action").length;
       await bed.click({ position: { x: 80, y: 80 } });
       assert.equal(st.posts.filter((p) => p.path === "/api/safe-action").length, safeBefore, "位置图只看不能点着移动");
@@ -263,7 +266,7 @@ try {
       await open("/device");
       const laserNav = page.getByTestId("device-entry-laser");
       await laserNav.waitFor();
-      assert.equal(await laserNav.evaluate((el) => el.classList.contains("is-bad")), true, "异常态左栏雕刻机圆图标必须为红");
+      await waitUntil(() => laserNav.evaluate((el) => el.classList.contains("is-bad")), "异常态左栏雕刻机圆图标必须为红");
       await assertInFirstFold(page, page.getByTestId("device-alert-air"), "气泵未关红卡");
       await assertInFirstFold(page, page.getByTestId("device-alert-halt"), "待确认停稳红卡");
       await assertInFirstFold(page, page.getByTestId("device-alert-alarm"), "报警红卡");
