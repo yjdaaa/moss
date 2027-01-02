@@ -301,6 +301,7 @@ export function ObsidianSelectHost() {
     window.addEventListener("scroll", handleScrollOrResize, true);
     window.addEventListener("resize", handleScrollOrResize);
     window.addEventListener("blur", closeMenu);
+    window.addEventListener("moss:emergency-action", closeMenu);
     document.addEventListener("change", handleExternalChange, true);
     return () => {
       clearLabelGuard();
@@ -311,6 +312,7 @@ export function ObsidianSelectHost() {
       window.removeEventListener("scroll", handleScrollOrResize, true);
       window.removeEventListener("resize", handleScrollOrResize);
       window.removeEventListener("blur", closeMenu);
+      window.removeEventListener("moss:emergency-action", closeMenu);
       document.removeEventListener("change", handleExternalChange, true);
     };
   }, []);

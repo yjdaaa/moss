@@ -3,6 +3,7 @@ import { SPRING_PRESETS, createSpring, prefersReducedMotion } from "./spring.js"
 import {
   computeCapsuleDockLayout,
   computeCapsuleMorphFrame,
+  measureEmergencyBarHeadRect,
   measureNavEstopRect,
   measureOriginCapsule,
 } from "./capsuleMorph.js";
@@ -155,10 +156,12 @@ export function useCapsuleSheet({
     const isPhoneLandscape = document.documentElement.classList.contains("is-phone-landscape");
     const isTablet = document.documentElement.classList.contains("is-tablet");
     const estopRect = measureNavEstopRect(document);
+    const emergencyRect = measureEmergencyBarHeadRect(document);
     const panelRadius = readPanelRadius(panel, window);
     const layout = computeCapsuleDockLayout({
       originRect: origin.rect,
       estopRect,
+      emergencyRect,
       viewport: { width: window.innerWidth, height: window.innerHeight },
       isPhone,
       isPhoneLandscape,
@@ -386,6 +389,7 @@ export function useCapsuleSheet({
       });
     };
     window.addEventListener("resize", schedule);
+    window.addEventListener("moss:emergency-bar-layout", schedule);
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
     if (ro) {
       const originEl = document.querySelector(originSelector);
@@ -396,6 +400,7 @@ export function useCapsuleSheet({
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
       window.removeEventListener("resize", schedule);
+      window.removeEventListener("moss:emergency-bar-layout", schedule);
       ro?.disconnect();
     };
   }, [originSelector, resyncLayout]);

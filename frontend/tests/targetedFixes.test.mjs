@@ -472,6 +472,7 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
     ]);
     await withMockBrowser({}, async () => {
       const ackPosts = [];
+      let serverJobs = [{ job_id: "job-unk-1", state: "unknown", target: "COM3" }];
       const host = createHookHost(() =>
         useActiveJobs({
           activeJobCount: 0,
@@ -482,13 +483,14 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、创作�
               success: true,
               result: {
                 can_acknowledge_stop: true,
-                jobs: [{ job_id: "job-unk-1", state: "unknown", target: "COM3" }],
+                jobs: serverJobs,
               },
             },
           }),
           postJsonFn: async (url, body) => {
             ackPosts.push({ url, body });
-            return { ok: true, data: { success: true, result: "ok" } };
+            serverJobs = serverJobs.filter((j) => j.job_id !== body.job_id);
+            return { ok: true, data: { success: true, result: { acknowledged: true, air_off_acknowledged: false } } };
           },
         }),
       );

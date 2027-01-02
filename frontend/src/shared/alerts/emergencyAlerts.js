@@ -1,5 +1,3 @@
-import { canResumeJob, sendProgressFromResult } from "../job/estopResumeState.js";
-
 export const EMERGENCY_KINDS = Object.freeze({
   HALT: "halt",
   AIR_OFF: "air-off",
@@ -148,18 +146,24 @@ export function resolveAlarmReason(liveStatus) {
   return "";
 }
 
-function jobLooksLikeEstop(job, wf, estopCount) {
-  if (estopCount > 0) return true;
-  // 注意：job.phaseText 在未知态恒含“可试急停”，不得拿它猜成用户按过急停
-  const err = String(wf?.send_result?.error || wf?.send_result?.reason || "");
-  return /急停|0x18|estop/i.test(err);
+/**
+ * 读屏播报与换条防连点的语义去重键：
+ * 包含「条目 ID + 安全类别 + 是否含气泵危险 + 规范地址」——
+ * - 同任务新增气泵危险（plain -> air）时变化，触发读屏重播与 650ms 防连点；
+ * - 仅补齐异步机器名、计数变化或轮询重复时不变化，避免反复打扰。
+ */
+export function emergencyAnnouncementKey(item) {
+  if (!item?.id) return "";
+  const hazard = item.includesAirOff ? "air" : "plain";
+  const addr = canonicalizeTargetKey(item.target || item.job?.target || item.alert?.target || "");
+  return `${item.id}|${item.kind || ""}|${hazard}|${addr}`;
 }
 
 /**
  * 全站唯一紧急提醒判定纯函数（验收清单唯一源）：
  * 收拢三类安全提醒并按紧急度严格排序：
- *   1. 停机结果未确认 / 按过急停等确认停稳（halt；排除已证实为温和取消可续雕的那一条）
- *   2. 请手动关闭气泵（air-off）
+ *   1. 停机结果未确认 / 按过急停等确认停稳（halt：凡后端报告 stateUnknown 一律保留；同 jobId 的气泵提醒一并合为单条）
+ *   2. 请手动关闭气泵（air-off：其余未与同 jobId 停机未确认合并的气泵提醒）
  *   3. 机器报警（alarm，liveStatus.state === "Alarm"）
  * 同类按发生先后稳定排序（由调用方传入持久化 `orderTracker` Map 记住首次出现序号），绝不吞掉第二台机器或同类多条。
  */
@@ -167,42 +171,20 @@ export function deriveEmergencyAlerts({
   activeJobs = [],
   airAlerts = [],
   connectionStatus = null,
-  recentWorks = [],
-  dryRunEnabled = false,
   estopCount = 0,
-  dismissedStoppedIds = null,
   resolveMachineName = null,
   orderTracker = null,
 } = {}) {
   const items = [];
-  const worksById = new Map();
-  for (const wf of Array.isArray(recentWorks) ? recentWorks : []) {
-    if (wf?.workflow_id) worksById.set(wf.workflow_id, wf);
-  }
-
-  const isResumableCancelWorkflow = (wf) => {
-    if (!wf || String(wf.status || "").toLowerCase() !== "cancelled") return false;
-    if (dismissedStoppedIds?.has?.(wf.workflow_id)) return false;
-    const progress = sendProgressFromResult(wf.send_result);
-    return canResumeJob(progress, "cancelled", dryRunEnabled);
-  };
-
-  // 1. 停机结果未确认 / 按过急停等确认停稳（全部保留，不截断多台机器）
-  //    后端 POST /api/jobs/acknowledge-stop 按 job_id 一次同时清掉 uncertain_jobs[job_id] 与同编号/同机气泵提醒，
-  //    因此同一 job_id 同时存在停机未确认与气泵未关时合为一条排在第 1 档，如实写全两件事，杜绝只问气泵却顺手清掉停稳。
   const unknownJobs = Array.isArray(activeJobs) ? activeJobs.filter((j) => j?.stateUnknown && j?.jobId) : [];
-  const unknownByJobId = new Map();
-  for (const job of unknownJobs) unknownByJobId.set(job.jobId, job);
-
   const airList = Array.isArray(airAlerts) ? airAlerts.filter((a) => a && a.jobId) : [];
   const airByJobId = new Map();
   for (const alert of airList) airByJobId.set(alert.jobId, alert);
   const mergedAirJobIds = new Set();
 
+  // 1. 停机结果未确认 / 按过急停等确认停稳（后端不区分取消是否可续雕，凡 stateUnknown 一律要求确认；同 jobId 气泵合一）
   for (const job of unknownJobs) {
-    const matchedWf = job.workflowId ? worksById.get(job.workflowId) : null;
-    if (isResumableCancelWorkflow(matchedWf)) continue;
-    const isEstop = jobLooksLikeEstop(job, matchedWf, estopCount);
+    const isEstop = estopCount > 0;
     const pairedAir = airByJobId.get(job.jobId) || null;
     if (pairedAir) mergedAirJobIds.add(pairedAir.jobId);
     const rawTarget = job.target || pairedAir?.target || "";
@@ -217,7 +199,6 @@ export function deriveEmergencyAlerts({
         kind: EMERGENCY_KINDS.HALT,
         priority: 1,
         jobId: job.jobId,
-        workflowId: job.workflowId || "",
         target,
         machineName,
         machineLabel: formatEmergencyMachineLabel(machineName, target),
@@ -237,7 +218,6 @@ export function deriveEmergencyAlerts({
         kind: EMERGENCY_KINDS.HALT,
         priority: 1,
         jobId: job.jobId,
-        workflowId: job.workflowId || "",
         target,
         machineName,
         machineLabel: formatEmergencyMachineLabel(machineName, target),
@@ -258,8 +238,6 @@ export function deriveEmergencyAlerts({
     if (mergedAirJobIds.has(alert.jobId)) continue;
     const target = formatTargetAddress(alert.target);
     const machineName = resolveMachineName?.(alert.target || target) || "";
-    // 若同 jobId 仍在 uncertain_jobs（如被判定为可续雕温和取消而未进停稳红条），点气泵确认同样会被后端当成停稳确认
-    const unknownSameJob = unknownByJobId.get(alert.jobId) || null;
     items.push({
       id: `air-off:${alert.jobId}`,
       kind: EMERGENCY_KINDS.AIR_OFF,
@@ -270,10 +248,9 @@ export function deriveEmergencyAlerts({
       machineLabel: formatEmergencyMachineLabel(machineName, target),
       title: "请手动关闭气泵",
       detail: sanitizeAirOffHint(alert.hint),
-      canConfirm: alert.canAcknowledge !== false && (!unknownSameJob || unknownSameJob.canAcknowledgeStop !== false),
-      actionLabel: unknownSameJob ? "已确认停稳并关气泵" : "我已关闭气泵",
+      canConfirm: alert.canAcknowledge !== false,
+      actionLabel: "我已关闭气泵",
       readonlyHint: "请在电脑端确认",
-      alsoClearsStopOnConfirm: Boolean(unknownSameJob),
       alert,
     });
   }
@@ -327,19 +304,20 @@ export function deriveEmergencyAlerts({
 }
 
 /**
- * 统一生成停机未确认 / 手动关气泵二次确认框文案，严格对齐后端 `handle_jobs_acknowledge_stop` 清除语义：
+ * 统一生成停机未确认 / 手动关气泵二次确认框规格（含目标机器清单与默认聚焦「取消」），
+ * 严格对齐后端 `handle_jobs_acknowledge_stop` 清除语义：
  * 1. 同 jobId 停机未确认 + 气泵未关合一：逐项写全激光已熄灭、激光头已完全停稳、气泵已手动关闭；
- * 2. 可续雕温和取消未进停稳红条、但同 jobId 在后端仍属 stateUnknown 的气泵确认：同样写全三项；
- * 3. 不同 jobId、同一台机器（`targetsMatchCanonical`）：确认停稳会一并清掉同机气泵，确认框须写明含气泵；
+ * 2. 不同 jobId、同一台机器（`targetsMatchCanonical`）：确认停稳会一并清掉同机气泵，确认框写明含气泵；
  *    反过来只确认气泵不会删异编号停稳，确认框只问气泵；
- * 4. 不同机器互不影响，各自只问本项。
+ * 3. 不同机器互不影响，各自只问本项。
  */
-export function resolveEmergencyConfirmSpec(item, { activeJobs = [], airAlerts = [] } = {}) {
-  const jobs = Array.isArray(activeJobs) ? activeJobs : [];
+export function resolveEmergencyConfirmSpec(item, { activeJobs: _activeJobs = [], airAlerts = [] } = {}) {
   const airs = Array.isArray(airAlerts) ? airAlerts : [];
   const kind = item?.kind;
   const jobId = item?.jobId || "";
   const target = item?.target || item?.job?.target || item?.alert?.target || "";
+  const machineText = item?.machineLabel || formatEmergencyMachineLabel(item?.machineName, target);
+  const items = machineText ? [{ label: "目标机器", value: machineText }] : null;
 
   if (kind === EMERGENCY_KINDS.HALT) {
     const sameJobAir = Boolean(item?.includesAirOff) || airs.some((a) => a?.jobId === jobId);
@@ -348,6 +326,8 @@ export function resolveEmergencyConfirmSpec(item, { activeJobs = [], airAlerts =
         title: "确认已停稳并关闭气泵？",
         message: "请确认已经在机器旁逐项检查完成：激光已熄灭、激光头已完全停稳、气泵已手动关闭。本次确认将同时清除该任务的停机未确认与手动关气泵提醒。",
         confirmText: "已确认停稳并关气泵",
+        defaultFocus: "cancel",
+        items,
       };
     }
     const sameMachineAir = Boolean(item?.alsoClearsAirOnConfirm)
@@ -357,27 +337,94 @@ export function resolveEmergencyConfirmSpec(item, { activeJobs = [], airAlerts =
         title: "确认设备已停稳并关闭气泵？",
         message: "请确认已经在机器旁逐项检查完成：激光已熄灭、激光头已完全停稳，且同一台机器的气泵已手动关闭（确认停稳后会一并清除该机器的气泵提醒）。",
         confirmText: "已确认停稳",
+        defaultFocus: "cancel",
+        items,
       };
     }
     return {
       title: "确认设备已停稳？",
       message: "请确认已经在机器旁检查过：激光已熄灭、激光头已完全停稳，再移除停机提醒。",
       confirmText: "已确认停稳",
+      defaultFocus: "cancel",
+      items,
     };
   }
 
-  const sameJobUnknown = Boolean(item?.alsoClearsStopOnConfirm)
-    || jobs.some((j) => j?.stateUnknown && j.jobId === jobId);
-  if (sameJobUnknown) {
-    return {
-      title: "确认已停稳并关闭气泵？",
-      message: "该任务在后端仍处于停机未确认状态，确认气泵时会一并解除停机未确认。请确认已经在机器旁逐项检查完成：激光已熄灭、激光头已完全停稳、气泵已手动关闭。",
-      confirmText: "已确认停稳并关气泵",
-    };
-  }
   return {
     title: "确认已关闭气泵？",
     message: "请确认已经在机器旁手动关掉了气泵。",
     confirmText: "我已关闭气泵",
+    defaultFocus: "cancel",
+    items,
   };
+}
+
+/**
+ * 确认框关闭且用户点击“确认”后，用最新轮询状态复核「本次提交会清掉的内容」是否仍与弹框时一致：
+ * 必须仍存在对应的未确认条目、目标一致、仍允许确认，且重新计算出的确认规格（title/message/confirmText）完全相同。
+ * 任一条件变化即拒绝提交并提示用户重新核对，绝不拿旧确认去清掉新增的危险提醒。
+ */
+export function validateEmergencyConfirmStillValid(item, initialSpec, { activeJobs = [], airAlerts = [] } = {}) {
+  const STALE = { valid: false, error: "状态刚变了，请重新核对" };
+  if (!item?.jobId || !initialSpec) return STALE;
+  const jobs = Array.isArray(activeJobs) ? activeJobs : [];
+  const airs = Array.isArray(airAlerts) ? airAlerts : [];
+  const origTarget = item.target || item.job?.target || item.alert?.target || "";
+
+  if (item.kind === EMERGENCY_KINDS.HALT) {
+    const liveJob = jobs.find((j) => j?.stateUnknown && j.jobId === item.jobId);
+    if (!liveJob || liveJob.canAcknowledgeStop === false) return STALE;
+    const liveTarget = liveJob.target || "";
+    if ((origTarget || liveTarget) && !targetsMatchCanonical(origTarget, liveTarget)) return STALE;
+    const liveSameJobAir = airs.find((a) => a?.jobId === item.jobId) || null;
+    if (liveSameJobAir && liveSameJobAir.canAcknowledge === false) return STALE;
+    const latestSpec = resolveEmergencyConfirmSpec(
+      {
+        kind: EMERGENCY_KINDS.HALT,
+        jobId: liveJob.jobId,
+        target: liveTarget,
+        machineName: item.machineName,
+        machineLabel: item.machineLabel,
+        includesAirOff: Boolean(liveSameJobAir),
+      },
+      { activeJobs: jobs, airAlerts: airs },
+    );
+    if (
+      latestSpec.title !== initialSpec.title
+      || latestSpec.message !== initialSpec.message
+      || latestSpec.confirmText !== initialSpec.confirmText
+    ) {
+      return STALE;
+    }
+    return { valid: true };
+  }
+
+  if (item.kind === EMERGENCY_KINDS.AIR_OFF) {
+    const liveAir = airs.find((a) => a?.jobId === item.jobId);
+    if (!liveAir || liveAir.canAcknowledge === false) return STALE;
+    const liveTarget = liveAir.target || "";
+    if ((origTarget || liveTarget) && !targetsMatchCanonical(origTarget, liveTarget)) return STALE;
+    // 若该 jobId 此时已成为 stateUnknown，后端确认会顺带清停稳，必须重新核对
+    if (jobs.some((j) => j?.stateUnknown && j.jobId === item.jobId)) return STALE;
+    const latestSpec = resolveEmergencyConfirmSpec(
+      {
+        kind: EMERGENCY_KINDS.AIR_OFF,
+        jobId: liveAir.jobId,
+        target: liveTarget,
+        machineName: item.machineName,
+        machineLabel: item.machineLabel,
+      },
+      { activeJobs: jobs, airAlerts: airs },
+    );
+    if (
+      latestSpec.title !== initialSpec.title
+      || latestSpec.message !== initialSpec.message
+      || latestSpec.confirmText !== initialSpec.confirmText
+    ) {
+      return STALE;
+    }
+    return { valid: true };
+  }
+
+  return STALE;
 }

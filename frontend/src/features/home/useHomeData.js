@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, postJson } from "../../api/client.js";
 import { showAlert, showConfirm } from "../../ui/appDialog.js";
-import { EMERGENCY_KINDS, resolveEmergencyConfirmSpec } from "../../shared/alerts/emergencyAlerts.js";
+import {
+  EMERGENCY_KINDS,
+  formatEmergencyMachineLabel,
+  resolveEmergencyConfirmSpec,
+  validateEmergencyConfirmStillValid,
+} from "../../shared/alerts/emergencyAlerts.js";
 import { emitDeviceLog } from "../../shared/device/deviceConnection.js";
 import { estopPressCount, onEstopPressed } from "../../shared/job/estopBus.js";
 import { createHeadSafeActionRunner, resolveHeadJogGuard } from "../../shared/device/registrationState.js";
@@ -154,50 +159,61 @@ export function useHomeData({
     });
   }, []);
 
-  // 1. 确认手动关气泵（经统一确认框语义 + 后端 /api/jobs/acknowledge-stop，返回结果供红条保留/报错）
+  // 1. 确认手动关气泵（确认后复核最新状态仍一致再提交，插队普通弹窗并默认焦点在取消）
   const acknowledgeAirOff = useCallback(async (alert) => {
     if (!alert?.jobId) return { ok: false, error: "缺少任务编号" };
-    const spec = resolveEmergencyConfirmSpec(
-      { kind: EMERGENCY_KINDS.AIR_OFF, ...alert },
-      {
-        activeJobs: activeJobsRef.current?.jobs || [],
-        airAlerts: activeJobsRef.current?.airAlerts || [],
-      },
-    );
+    const confirmItem = { kind: EMERGENCY_KINDS.AIR_OFF, ...alert };
+    const spec = resolveEmergencyConfirmSpec(confirmItem, {
+      activeJobs: activeJobsRef.current?.jobs || [],
+      airAlerts: activeJobsRef.current?.airAlerts || [],
+    });
     const ok = await showConfirm(spec.message, {
       title: spec.title,
       tone: "warning",
       confirmText: spec.confirmText,
       cancelText: "取消",
+      defaultFocus: spec.defaultFocus,
+      items: spec.items,
+      priority: "emergency",
     });
     if (!ok) return { ok: false, cancelled: true };
+    const check = validateEmergencyConfirmStillValid(confirmItem, spec, {
+      activeJobs: activeJobsRef.current?.jobs || [],
+      airAlerts: activeJobsRef.current?.airAlerts || [],
+    });
+    if (!check.valid) return { ok: false, stale: true, error: check.error };
     setBusyAction("air-off");
     try {
       const res = await activeJobsRef.current?.acknowledgeAirOff?.(alert);
-      if (res?.ok && spec.confirmText === "已确认停稳并关气泵") void loadRecent({ silent: true });
       return res || { ok: false, error: "确认失败，请重试" };
     } finally {
       setBusyAction("");
     }
-  }, [loadRecent]);
+  }, []);
 
-  // 2. 急停 / 停机未确认 → 已确认停稳（同任务或同机若有气泵未关，确认框逐项写全；返回结果供红条保留/报错）
+  // 2. 急停 / 停机未确认 → 已确认停稳（确认后复核最新状态仍一致再提交，同任务或同机含气泵逐项写全）
   const acknowledgeHalt = useCallback(async (job) => {
     if (!job?.jobId) return { ok: false, error: "缺少任务编号" };
-    const spec = resolveEmergencyConfirmSpec(
-      { kind: EMERGENCY_KINDS.HALT, ...job },
-      {
-        activeJobs: activeJobsRef.current?.jobs || [],
-        airAlerts: activeJobsRef.current?.airAlerts || [],
-      },
-    );
+    const confirmItem = { kind: EMERGENCY_KINDS.HALT, ...job };
+    const spec = resolveEmergencyConfirmSpec(confirmItem, {
+      activeJobs: activeJobsRef.current?.jobs || [],
+      airAlerts: activeJobsRef.current?.airAlerts || [],
+    });
     const ok = await showConfirm(spec.message, {
       title: spec.title,
       tone: "warning",
       confirmText: spec.confirmText,
       cancelText: "取消",
+      defaultFocus: spec.defaultFocus,
+      items: spec.items,
+      priority: "emergency",
     });
     if (!ok) return { ok: false, cancelled: true };
+    const check = validateEmergencyConfirmStillValid(confirmItem, spec, {
+      activeJobs: activeJobsRef.current?.jobs || [],
+      airAlerts: activeJobsRef.current?.airAlerts || [],
+    });
+    if (!check.valid) return { ok: false, stale: true, error: check.error };
     setBusyAction("halt");
     try {
       const res = await activeJobsRef.current?.acknowledgeStop?.(job);
@@ -208,8 +224,21 @@ export function useHomeData({
     }
   }, [loadRecent]);
 
-  // 3. 解除报警（复用现有 registrationState::createHeadSafeActionRunner 的确认框与门禁）
+  // 3. 解除报警（照 JogSheet 写法：复查用的最新门禁不含本次 unlock 自己的忙碌态，按钮禁用态才包含）
+  const otherBusy = Boolean(busyAction && busyAction !== "unlock");
   const unlockGuardRef = useRef(null);
+  const unlockMachineRef = useRef("");
+  const latestUnlockGuard = resolveHeadJogGuard({
+    connectionForm: connectionForm || {},
+    connectionStatus,
+    busy: otherBusy,
+    framingBusy: false,
+    overlayStatus: "idle",
+    activeJobs: Array.isArray(activeJobs) ? activeJobs : [],
+    workingAction: "",
+  });
+  unlockGuardRef.current = latestUnlockGuard;
+
   const currentUnlockGuard = resolveHeadJogGuard({
     connectionForm: connectionForm || {},
     connectionStatus,
@@ -219,12 +248,16 @@ export function useHomeData({
     activeJobs: Array.isArray(activeJobs) ? activeJobs : [],
     workingAction: busyAction === "unlock" ? "unlock" : "",
   });
-  unlockGuardRef.current = currentUnlockGuard;
 
   const headRunnerRef = useRef(null);
   if (!headRunnerRef.current) {
     headRunnerRef.current = createHeadSafeActionRunner({
-      confirmFn: showConfirm,
+      confirmFn: (message, options) => showConfirm(message, {
+        ...options,
+        defaultFocus: "cancel",
+        priority: "emergency",
+        ...(unlockMachineRef.current ? { items: [{ label: "目标机器", value: unlockMachineRef.current }] } : {}),
+      }),
       postFn: (p, b) => postRef.current(p, b),
       alertFn: showAlert,
       onLog: (text, level) => emitDeviceLog("SAFE", text, level),
@@ -233,7 +266,10 @@ export function useHomeData({
     });
   }
 
-  const unlockAlarm = useCallback(async () => {
+  const unlockAlarm = useCallback(async (item = null) => {
+    unlockMachineRef.current =
+      item?.machineLabel
+      || formatEmergencyMachineLabel(item?.machineName, item?.target || unlockGuardRef.current?.targetLabel || "");
     const res = await headRunnerRef.current({ kind: "unlock" }, unlockGuardRef.current);
     if (!res || res.status === "cancelled") return { ok: false, cancelled: true };
     if (res.status === "ok" || res.status === "approval_required") return { ok: true };

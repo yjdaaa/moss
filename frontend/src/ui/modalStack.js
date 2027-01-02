@@ -15,13 +15,23 @@ function isExcluded(el, excludeEl) {
 }
 
 export function isEscapeKeyEvent(event) {
-  return Boolean(
+  const matched = Boolean(
     event
     && event.key === "Escape"
     && !event.defaultPrevented
     && !event.isComposing
     && event.keyCode !== 229,
   );
+  if (!matched) return false;
+  // 焦点在展开的紧急红条列表内按 Esc：只收起红条列表，不关掉背后的弹层或下拉
+  if (typeof document !== "undefined") {
+    const list = document.getElementById("emergency-alert-list");
+    const bar = list ? document.getElementById("emergency-alert-bar") : null;
+    if (bar && (bar.contains(event.target) || bar.contains(document.activeElement))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**

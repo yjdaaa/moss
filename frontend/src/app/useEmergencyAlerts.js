@@ -80,10 +80,7 @@ export function useEmergencyAlerts({
         activeJobs,
         airAlerts,
         connectionStatus,
-        recentWorks: homeData?.recentWorks || [],
-        dryRunEnabled: Boolean(homeData?.dryRunEnabled),
         estopCount: Number(homeData?.estopCount) || 0,
-        dismissedStoppedIds: homeData?.dismissedStopped || null,
         resolveMachineName,
         orderTracker: orderTrackerRef.current,
       }),
@@ -91,10 +88,7 @@ export function useEmergencyAlerts({
       activeJobs,
       airAlerts,
       connectionStatus,
-      homeData?.recentWorks,
-      homeData?.dryRunEnabled,
       homeData?.estopCount,
-      homeData?.dismissedStopped,
       resolveMachineName,
     ],
   );
@@ -129,16 +123,19 @@ export function useEmergencyAlerts({
         if (item.kind === EMERGENCY_KINDS.HALT) {
           outcome = await homeData?.acknowledgeHalt?.({
             ...item.job,
+            machineName: item.machineName,
+            machineLabel: item.machineLabel,
             includesAirOff: Boolean(item.includesAirOff),
             alsoClearsAirOnConfirm: Boolean(item.alsoClearsAirOnConfirm),
           });
         } else if (item.kind === EMERGENCY_KINDS.AIR_OFF) {
           outcome = await homeData?.acknowledgeAirOff?.({
             ...item.alert,
-            alsoClearsStopOnConfirm: Boolean(item.alsoClearsStopOnConfirm),
+            machineName: item.machineName,
+            machineLabel: item.machineLabel,
           });
         } else if (item.kind === EMERGENCY_KINDS.ALARM) {
-          outcome = await homeData?.unlockAlarm?.();
+          outcome = await homeData?.unlockAlarm?.(item);
         }
         if (outcome && outcome.ok === false && !outcome.cancelled && outcome.error) {
           setErrorsById((prev) => ({ ...prev, [item.id]: outcome.error }));

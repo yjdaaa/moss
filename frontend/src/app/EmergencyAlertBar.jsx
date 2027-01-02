@@ -1,14 +1,16 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, ChevronDown, ChevronUp, OctagonAlert, Wind } from "lucide-react";
 import { Button } from "../ui/index.js";
-import { EMERGENCY_KINDS } from "../shared/alerts/emergencyAlerts.js";
+import { EMERGENCY_KINDS, emergencyAnnouncementKey } from "../shared/alerts/emergencyAlerts.js";
 import "./emergencyAlertBar.css";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
-/** 换条后同位置主按钮的防误点保护时长（毫秒），避免连点误确认顶上来的下一条。 */
+/** 换条或危险升级后同位置主按钮的防误点保护时长（毫秒），避免连点误确认。 */
 export const EMERGENCY_SWAP_GUARD_MS = 650;
+/** 触发红条动作前通知临时下拉菜单（Picker / ObsidianSelectHost）收起的窗口事件。 */
+export const EMERGENCY_ACTION_EVENT = "moss:emergency-action";
 
 const KIND_ICON = {
   [EMERGENCY_KINDS.HALT]: OctagonAlert,
@@ -71,7 +73,7 @@ export function EmergencyAlertBar({
   unlockDisabledReason = "",
   onAction = null,
 }) {
-  const list = Array.isArray(items) ? items : [];
+  const list = useMemo(() => (Array.isArray(items) ? items : []), [items]);
   const primary = list[0] || null;
   const restCount = Math.max(0, list.length - 1);
 
@@ -82,8 +84,11 @@ export function EmergencyAlertBar({
 
   const barRef = useRef(null);
   const headRef = useRef(null);
-  const prevTopIdRef = useRef("");
+  const expandedRef = useRef(false);
+  expandedRef.current = expanded;
+  const prevPrimaryKeyRef = useRef("");
   const prevCountRef = useRef(0);
+  const prevErrorsRef = useRef({});
   const swapTimerRef = useRef(0);
 
   // 多条收归 0/1 条时收起展开列表
@@ -96,20 +101,61 @@ export function EmergencyAlertBar({
     if (busyId && expanded) setExpanded(false);
   }, [busyId, expanded]);
 
-  // 1. 读屏播报：仅在最急一条变化时播报一次；计数增减不反复播报
-  // 2. 换条防连点保护与焦点保底：处理完一条顶上另一条时短时锁定同位置按钮，且焦点不丢回 body
+  // 次条失败或超时时自动重新展开列表并滚动到该条，让用户直接看见哪台机器、什么原因
+  useEffect(() => {
+    const prev = prevErrorsRef.current || {};
+    prevErrorsRef.current = errorsById || {};
+    if (busyId || restCount === 0) return;
+    const failedSecondary = list.slice(1).find(
+      (item) => errorsById?.[item.id] && errorsById[item.id] !== prev[item.id],
+    );
+    if (!failedSecondary) return;
+    setExpanded(true);
+    if (typeof window !== "undefined") {
+      window.requestAnimationFrame(() => {
+        const el = barRef.current?.querySelector?.(
+          `[data-testid="emergency-alert-item"][data-alert-id="${failedSecondary.id}"]`,
+        );
+        el?.scrollIntoView?.({ block: "nearest" });
+      });
+    }
+  }, [errorsById, busyId, restCount, list]);
+
+  // 焦点在展开的红条列表内按 Esc：捕获阶段最先截获，只收起展开列表，不关掉背后的弹层/下拉
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const onCaptureKeyDown = (e) => {
+      if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
+      if (!expandedRef.current) return;
+      const bar = barRef.current;
+      const target = e.target;
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      if (!bar || (!bar.contains(target) && !bar.contains(active))) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setExpanded(false);
+      bar.querySelector('[data-testid="emergency-more-toggle"]')?.focus?.();
+    };
+    window.addEventListener("keydown", onCaptureKeyDown, true);
+    return () => window.removeEventListener("keydown", onCaptureKeyDown, true);
+  }, []);
+
+  // 1. 读屏播报：按「条目 + 安全类别 + 是否含气泵 + 规范地址」语义去重；同任务新增气泵危险时重播并防连点，
+  //    仅补齐机器名、计数增减或轮询重复时不重播。
+  // 2. 换条 / 危险升级防连点保护与焦点保底：短时锁定同位置按钮，且焦点不丢回 body。
   const primaryId = primary?.id || "";
+  const primaryKey = emergencyAnnouncementKey(primary);
   const primaryTitle = primary?.title || "";
   const primaryMachine = primary?.machineLabel || "";
   const primaryDetail = primary?.detail || "";
 
   useEffect(() => {
-    const prevId = prevTopIdRef.current;
+    const prevKey = prevPrimaryKeyRef.current;
     const prevCount = prevCountRef.current;
-    prevTopIdRef.current = primaryId;
+    prevPrimaryKeyRef.current = primaryKey;
     prevCountRef.current = list.length;
 
-    if (!primaryId) {
+    if (!primaryKey) {
       setAnnouncement("");
       setSwapGuarded(false);
       setDetailExpanded(false);
@@ -120,14 +166,14 @@ export function EmergencyAlertBar({
       return undefined;
     }
 
-    if (prevId !== primaryId) {
+    if (prevKey !== primaryKey) {
       const spoken = `${primaryTitle}${primaryMachine ? `，${primaryMachine}` : ""}。${primaryDetail}`;
       setAnnouncement(spoken);
       setDetailExpanded(false);
     }
 
-    // 之前已有条目且最急条更换（或条目减少）→ 启用防连点保护，并防止已卸载按钮导致焦点掉回 body
-    if (prevId && (prevId !== primaryId || list.length < prevCount)) {
+    // 之前已有条目且最急条更换、危险事项升级（如新增气泵未关）或条目减少 → 启用 650ms 防连点并保底焦点
+    if (prevKey && (prevKey !== primaryKey || list.length < prevCount)) {
       if (swapTimerRef.current) window.clearTimeout(swapTimerRef.current);
       setSwapGuarded(true);
       swapTimerRef.current = window.setTimeout(() => {
@@ -143,7 +189,7 @@ export function EmergencyAlertBar({
       }
     }
     return undefined;
-  }, [primaryId, primaryTitle, primaryMachine, primaryDetail, list.length]);
+  }, [primaryKey, primaryTitle, primaryMachine, primaryDetail, list.length]);
 
   useEffect(() => () => {
     if (swapTimerRef.current) {
@@ -197,7 +243,13 @@ export function EmergencyAlertBar({
       ? unlockDisabledReason
       : primary?.detail || "";
 
+  const secondaryHasError = restCount > 0 && list.slice(1).some((item) => Boolean(errorsById?.[item.id]));
+
   const handleAction = (item) => {
+    if (typeof window !== "undefined") {
+      // 无论鼠标还是键盘触发红条确认，都先关闭临时下拉菜单（--m-z-pop），避免遮压确认框
+      window.dispatchEvent(new Event(EMERGENCY_ACTION_EVENT));
+    }
     if (expanded) setExpanded(false);
     onAction?.(item);
   };
@@ -275,7 +327,7 @@ export function EmergencyAlertBar({
                   data-testid="emergency-more-toggle"
                   onClick={() => setExpanded((v) => !v)}
                 >
-                  <span>还有 {restCount} 条</span>
+                  <span>{secondaryHasError && !expanded ? `还有 ${restCount} 条 · 有失败` : `还有 ${restCount} 条`}</span>
                   {expanded ? <ChevronUp size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
                 </Button>
               ) : null}

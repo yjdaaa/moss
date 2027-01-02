@@ -77,8 +77,8 @@ try {
       viewport: { width: 1440, height: 900 },
       theme: "light",
       jobs: [
-        { job_id: "halt-a", workflow_id: "wf-halt-a", state: "unknown", target: "192.0.2.10:23" },
-        { job_id: "halt-b", workflow_id: "wf-halt-b", state: "unknown", target: "192.0.2.11:23" },
+        { job_id: "halt-a", state: "unknown", target: "192.0.2.10:23" },
+        { job_id: "halt-b", state: "unknown", target: "192.0.2.11:23" },
       ],
       airOff: [
         { job_id: "air-c", target: "192.0.2.12:23", manual_air_off_hint: "连接中断，请手动关闭气泵" },
@@ -499,7 +499,7 @@ try {
       viewport: { width: 1440, height: 900 },
       theme: "light",
       jobs: [
-        { job_id: "job-both", workflow_id: "wf-both", state: "unknown", target: "192.0.2.10:23" },
+        { job_id: "job-both", state: "unknown", target: "192.0.2.10:23" },
       ],
       airOff: [
         { job_id: "job-both", target: "NETWORK:192.0.2.10", manual_air_off_hint: "连接中断，请手动关闭气泵" },
@@ -539,9 +539,16 @@ try {
       const dlg1 = page.getByTestId("app-dialog");
       await dlg1.waitFor();
       const dlg1Text = await dlg1.innerText();
+      assert.match(dlg1Text, /客厅雕刻机（192\.0\.2\.10:23）/, "确认框必须写清目标机器名与地址");
       assert.match(dlg1Text, /激光已熄灭/);
       assert.match(dlg1Text, /激光头已完全停稳/);
       assert.match(dlg1Text, /气泵已手动关闭/);
+      // 默认焦点必须在取消按钮
+      await page.waitForFunction(
+        () => document.activeElement?.getAttribute("data-dialog-action") === "cancel",
+        null,
+        { timeout: 3_000 },
+      );
       await dlg1.locator('[data-dialog-action="confirm"]').click();
       await dlg1.waitFor({ state: "detached" });
 
@@ -550,40 +557,9 @@ try {
       await bar.filter({ hasText: "书房雕刻机（192.0.2.11:23）" }).waitFor({ timeout: 5_000 });
       assert.equal(await bar.getAttribute("data-emergency-count"), "1");
 
-      // (2) 可续雕温和取消未进停稳红条，但同 jobId 仍在 stateUnknown + 有气泵提醒 → 确认框写全停稳与气泵
-      st.recent = [st.workflow("wf-gentle-air", {
-        status: "cancelled",
-        send_result: {
-          can_resume: true,
-          resume_boundary_source: "device_hold_ln",
-          resumable_from_line: 30,
-          lines_completed: 30,
-          lines_sent: 30,
-          total_lines: 100,
-          mode: "network",
-          target: "192.0.2.10:23",
-        },
-      })];
-      st.jobs = [{ job_id: "wf-gentle-air", workflow_id: "wf-gentle-air", state: "unknown", target: "192.0.2.10:23" }];
-      st.airOff = [{ job_id: "wf-gentle-air", target: "192.0.2.10:23", manual_air_off_hint: "请手动关闭气泵" }];
-      await open("/");
-      await bar.filter({ hasText: "请手动关闭气泵" }).waitFor({ timeout: 10_000 });
-      assert.equal((await page.getByTestId("emergency-primary-action").innerText()).trim(), "已确认停稳并关气泵");
-      await page.getByTestId("emergency-primary-action").click();
-      const dlg2 = page.getByTestId("app-dialog");
-      await dlg2.waitFor();
-      const dlg2Text = await dlg2.innerText();
-      assert.match(dlg2Text, /激光已熄灭/);
-      assert.match(dlg2Text, /激光头已完全停稳/);
-      assert.match(dlg2Text, /气泵已手动关闭/);
-      await dlg2.locator('[data-dialog-action="confirm"]').click();
-      await dlg2.waitFor({ state: "detached" });
-      assert.deepEqual(ackCalls.at(-1), { job_id: "wf-gentle-air", confirmed: true });
-      await bar.waitFor({ state: "detached", timeout: 5_000 });
-
-      // (3) 不同 jobId、同一台机器（含前缀/大小写差异）+ 另一台机器 air-other：
+      // (2) 不同 jobId、同一台机器（含前缀/大小写差异）+ 另一台机器 air-other：
       st.recent = [];
-      st.jobs = [{ job_id: "halt-same-m", workflow_id: "wf-sm", state: "unknown", target: "NETWORK:192.0.2.10" }];
+      st.jobs = [{ job_id: "halt-same-m", state: "unknown", target: "NETWORK:192.0.2.10" }];
       st.airOff = [
         { job_id: "air-same-m", target: "192.0.2.10:23", manual_air_off_hint: "客厅机请关气泵" },
         { job_id: "air-other", target: "192.0.2.11:23", manual_air_off_hint: "书房机请关气泵" },
@@ -592,7 +568,7 @@ try {
       await bar.waitFor({ state: "visible", timeout: 5_000 });
       assert.equal(await bar.getAttribute("data-emergency-count"), "3");
 
-      // (3a) 展开列表先只点同机的 air-same-m：确认框只问气泵、不提停稳，确认后 halt-same-m 与 air-other 必须留在红条
+      // (2a) 展开列表先只点同机的 air-same-m：确认框显示目标机器且只问气泵、不提停稳，确认后 halt-same-m 与 air-other 必须留在红条
       await page.getByTestId("emergency-more-toggle").click();
       const airSameBtn = bar.locator('button[data-alert-id="air-off:air-same-m"]');
       await airSameBtn.waitFor({ state: "visible" });
@@ -600,6 +576,7 @@ try {
       const dlg3a = page.getByTestId("app-dialog");
       await dlg3a.waitFor();
       const dlg3aText = await dlg3a.innerText();
+      assert.match(dlg3aText, /客厅雕刻机（192\.0\.2\.10:23）/);
       assert.match(dlg3aText, /气泵/);
       assert.doesNotMatch(dlg3aText, /激光已熄灭/, "异 jobId 只确认气泵时不得宣称清除停稳");
       await dlg3a.locator('[data-dialog-action="confirm"]').click();
@@ -612,7 +589,7 @@ try {
       );
       assert.match(await bar.innerText(), /停机结果未确认/, "异 jobId 只确认气泵后，同机停机未确认必须留着");
 
-      // (3b) 恢复同机异编号气泵 air-same-m-2，现在点 halt-same-m 的「已确认停稳」：确认框写明含气泵，确认后同机两条都清、书房机 air-other 仍留着
+      // (2b) 恢复同机异编号气泵 air-same-m-2，现在点 halt-same-m 的「已确认停稳」：确认框写明含气泵，确认后同机两条都清、书房机 air-other 仍留着
       st.airOff = [
         { job_id: "air-same-m-2", target: "192.0.2.10:23", manual_air_off_hint: "客厅机请关气泵" },
         { job_id: "air-other", target: "192.0.2.11:23", manual_air_off_hint: "书房机请关气泵" },
@@ -640,6 +617,435 @@ try {
       assert.deepEqual(ackCalls.at(-1), { job_id: "halt-same-m", confirmed: true });
       await bar.filter({ hasText: "书房雕刻机（192.0.2.11:23）" }).waitFor({ timeout: 5_000 });
       assert.equal(await bar.getAttribute("data-emergency-count"), "1", "确认客厅机停稳只清客厅机停稳与气泵，书房机不受影响");
+      assert.deepEqual(st.errors, []);
+    } finally {
+      await context.close();
+    }
+  }
+
+  // =========================================================================
+  // 5. 独立审查 #1/#3/#4/#5/#6/#7/#8 + 真实点击急停验证（1440 & 390）：
+  //    - #1 弹窗期间状态变化拦截提交并就地提示“状态刚变了，请重新核对”；
+  //    - #3 普通确认框已打开时点红条，紧急确认立刻插队、结束后原确认框返回且安全勾选复位；
+  //    - #4 次条失败自动重新展开并可见；
+  //    - #5 下拉（Picker）打开时鼠标/键盘点红条立即收起下拉且确认框 elementFromPoint 直达；焦点在展开红条列表按 Esc 只收列表不关背后弹层；
+  //    - #6 任务面板避让红条（1440 & 390）且每台机器停止/急停按钮 elementFromPoint 直达；
+  //    - #7 同任务新增气泵危险触发读屏重播与 650ms 防连点；
+  //    - #8 解除报警确认后真实发出恰好一次 unlock 请求；
+  //    - 红条在场时真实点击急停，恰好发出一次急停请求，红条零额外请求。
+  // =========================================================================
+  {
+    const ackCalls = [];
+    const safeActions = [];
+    let failSecondJobId = "";
+    let textGenSeq = 0;
+    let sentWfId = "";
+    const { context, page, st, open } = await openApp(env, {
+      kind: "desktop",
+      viewport: { width: 1440, height: 900 },
+      theme: "light",
+      jobs: [{ job_id: "halt-stale", state: "unknown", target: "192.0.2.10:23" }],
+      airOff: [],
+      handler(reqPath, body, state) {
+        if (reqPath === "/api/machines") return { machines: MACHINES };
+        if (reqPath === "/api/text-task/generate") {
+          textGenSeq += 1;
+          return state.workflow(`wf-text-s5-${textGenSeq}`);
+        }
+        if (reqPath === "/api/jobs/stop-targets") {
+          return { jobs: state.jobs, manual_air_off_alerts: state.airOff, can_acknowledge_stop: true };
+        }
+        if (reqPath === "/api/jobs/acknowledge-stop") {
+          ackCalls.push(body);
+          if (failSecondJobId && body.job_id === failSecondJobId) {
+            return { httpStatus: 500, body: { success: false, result: "书房机通信失败" } };
+          }
+          state.jobs = state.jobs.filter((j) => j.job_id !== body.job_id);
+          state.airOff = state.airOff.filter((a) => a.job_id !== body.job_id);
+          return { acknowledged: true, air_off_acknowledged: true };
+        }
+        if (reqPath === "/api/workflow" && body.action === "confirm_send") {
+          sentWfId = body.workflow_id;
+          return state.workflow(body.workflow_id, {
+            status: "completed",
+            send_result: { running: false, target: "192.0.2.10:23", lines_sent: 100, total_lines: 100 },
+          });
+        }
+        if (reqPath === "/api/workflow" && body.action === "status" && body.workflow_id && body.workflow_id === sentWfId) {
+          return state.workflow(body.workflow_id, {
+            status: "completed",
+            send_result: { running: false, target: "192.0.2.10:23", lines_sent: 100, total_lines: 100 },
+          });
+        }
+        if (reqPath === "/api/safe-action") {
+          safeActions.push(body);
+          if (body.action === "unlock") {
+            state.live = { state: "Idle", raw: "<Idle>", target_key: "network:192.0.2.10:23" };
+            return { ok: true, message: "已解锁" };
+          }
+          if (body.action === "emergency_stop") {
+            return { ok: true, message: "急停 0x18 已写出" };
+          }
+        }
+        return null;
+      },
+    });
+    try {
+      await open("/");
+      const bar = page.locator("#emergency-alert-bar");
+      await bar.waitFor({ state: "visible", timeout: 10_000 });
+
+      // (#7) 同任务新增气泵危险 → 读屏播报更新且按钮进入 650ms 防连点保护
+      const liveBeforeUpgrade = await page.getByTestId("emergency-alert-live").textContent();
+      st.airOff = [{ job_id: "halt-stale", target: "192.0.2.10:23", manual_air_off_hint: "请手动关闭气泵" }];
+      await wake(page);
+      await bar.filter({ hasText: "已确认停稳并关气泵" }).waitFor({ timeout: 5_000 });
+      const liveAfterUpgrade = await page.getByTestId("emergency-alert-live").textContent();
+      assert.notEqual(liveAfterUpgrade, liveBeforeUpgrade, "同任务新增气泵危险必须重新播报");
+      assert.match(liveAfterUpgrade || "", /气泵/);
+      assert.equal(
+        await page.getByTestId("emergency-primary-action").getAttribute("data-swap-guard"),
+        "true",
+        "同任务升级为合并确认时必须触发防连点保护",
+      );
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="emergency-primary-action"]')?.getAttribute("data-swap-guard") !== "true",
+        null,
+        { timeout: 3_000 },
+      );
+
+      // (#1) 确认框打开期间状态变化（撤掉气泵只留停稳）→ 点确认后拦截提交并就地提示“状态刚变了，请重新核对”
+      const acksBeforeStale = ackCalls.length;
+      await page.getByTestId("emergency-primary-action").click();
+      const staleDlg = page.getByTestId("app-dialog");
+      await staleDlg.waitFor();
+      st.airOff = [];
+      await wake(page);
+      await page.waitForTimeout(150);
+      await staleDlg.locator('[data-dialog-action="confirm"]').click();
+      await staleDlg.waitFor({ state: "detached" });
+      assert.equal(ackCalls.length, acksBeforeStale, "确认期间状态已变必须拦截提交");
+      await page.getByTestId("emergency-alert-error").filter({ hasText: "状态刚变了，请重新核对" }).waitFor({ timeout: 5_000 });
+
+      // (#4) 次条失败时自动重新展开并可见
+      st.jobs = [{ job_id: "halt-stale", state: "unknown", target: "192.0.2.10:23" }];
+      st.airOff = [{ job_id: "air-fail-2", target: "192.0.2.11:23", manual_air_off_hint: "书房机气泵未关" }];
+      failSecondJobId = "air-fail-2";
+      await wake(page);
+      await page.getByTestId("emergency-more-toggle").click();
+      await bar.locator('button[data-alert-id="air-off:air-fail-2"]').click();
+      const failDlg = page.getByTestId("app-dialog");
+      await failDlg.waitFor();
+      await failDlg.locator('[data-dialog-action="confirm"]').click();
+      await failDlg.waitFor({ state: "detached" });
+      // 列表自动重新展开，次条错误直接可见
+      await page.getByTestId("emergency-alert-list").waitFor({ state: "visible", timeout: 5_000 });
+      await page.getByTestId("emergency-alert-list").getByTestId("emergency-alert-error").filter({ hasText: "书房机通信失败" }).waitFor({ timeout: 5_000 });
+      failSecondJobId = "";
+
+      // (#3) 普通确认框（含真实 repeat-send 必勾选框）已打开并勾选后点红条 → 紧急确认立刻插队，关闭后原确认框回来且安全勾选必须复位为未勾选
+      await page.getByTestId("emergency-more-toggle").click();
+      // 清掉客厅机未停稳任务（保留书房机气泵红条），使客厅机允许开刻并触发真实重复发送 requireCheck 勾选框
+      st.jobs = [];
+      st.airOff = [{ job_id: "air-fail-2", target: "192.0.2.11:23", manual_air_off_hint: "书房机气泵未关" }];
+      await wake(page);
+      await bar.filter({ hasText: "书房雕刻机（192.0.2.11:23）" }).waitFor({ timeout: 5_000 });
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="emergency-primary-action"]')?.getAttribute("data-swap-guard") !== "true",
+        null,
+        { timeout: 3_000 },
+      );
+
+      // 第一次发送完成以记下本次刀路 SHA-256
+      await page.getByTestId("home-make-text").click();
+      await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor({ timeout: 10_000 });
+      await page.getByTestId("make-primary-btn").click();
+      const firstSendDlg = page.getByTestId("app-dialog");
+      await firstSendDlg.filter({ hasText: "开始雕刻" }).waitFor();
+      await firstSendDlg.locator('[data-dialog-action="confirm"]').click();
+      await firstSendDlg.waitFor({ state: "detached" });
+      await page.locator("#send-overlay").waitFor({ state: "visible", timeout: 10_000 }).catch(() => {});
+      const closeOverlay = page.locator("#send-overlay button", { hasText: /关闭|收起/ }).first();
+      if (await closeOverlay.count()) await closeOverlay.click();
+      const minDock = page.locator("#job-progress-minimize");
+      if (await minDock.count()) await minDock.click();
+
+      // 第二次开刻（改文字重新生成同 SHA-256 的新预览）：弹出带 requireCheck 勾选框的重复发送确认框
+      await page.getByTestId("home-make-text").click();
+      await page.getByTestId("make-text-input").fill("李四");
+      await page.locator('[data-testid="make-preview"][data-preview-state="fresh"]').waitFor({ timeout: 10_000 });
+      await page.getByTestId("make-primary-btn").click();
+      const makeDlg = page.getByTestId("app-dialog");
+      await makeDlg.filter({ hasText: "刚刻过" }).waitFor({ timeout: 5_000 });
+      const repeatCheck = makeDlg.getByRole("checkbox");
+      await repeatCheck.waitFor({ state: "visible" });
+      assert.equal(await makeDlg.locator('[data-dialog-action="confirm"]').isDisabled(), true, "未勾选换料前确认按钮必须禁用");
+      await repeatCheck.check();
+      assert.equal(await makeDlg.locator('[data-dialog-action="confirm"]').isEnabled(), true);
+
+      // 此时点顶部红条：紧急确认立刻插队到重复发送确认框前面
+      await page.getByTestId("emergency-primary-action").click();
+      await makeDlg.filter({ hasText: "确认已关闭气泵" }).waitFor({ timeout: 5_000 });
+      await makeDlg.locator('[data-dialog-action="cancel"]').click();
+
+      // 紧急确认结束后，原重复发送确认框回来，且必勾选框必须已复位为未勾选
+      await makeDlg.filter({ hasText: "刚刻过" }).waitFor({ timeout: 5_000 });
+      assert.equal(await repeatCheck.isChecked(), false, "紧急确认插队返回后原确认框安全勾选必须复位为未勾选");
+      assert.equal(await makeDlg.locator('[data-dialog-action="confirm"]').isDisabled(), true);
+      await makeDlg.locator('[data-dialog-action="cancel"]').click();
+      await makeDlg.waitFor({ state: "detached" });
+      await page.keyboard.press("Escape");
+      await page.getByTestId("make-sheet").waitFor({ state: "detached" });
+
+      // 恢复双条状态供后续 #5 Picker 与展开列表 Esc 测试
+      st.jobs = [{ job_id: "halt-stale", state: "unknown", target: "192.0.2.10:23" }];
+      st.airOff = [{ job_id: "air-fail-2", target: "192.0.2.11:23", manual_air_off_hint: "书房机气泵未关" }];
+      await wake(page);
+      await page.waitForFunction(
+        () => document.getElementById("emergency-alert-bar")?.getAttribute("data-emergency-count") === "2",
+        null,
+        { timeout: 5_000 },
+      );
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="emergency-primary-action"]')?.getAttribute("data-swap-guard") !== "true",
+        null,
+        { timeout: 3_000 },
+      );
+
+      // (#5 桌面 1440) 双条气泵提醒下打开连接弹窗里的 PickerSelect（#conn-baudrate）：
+      // 鼠标/键盘触发红条立即收起下拉，确认框按钮 elementFromPoint 直达；焦点在展开红条列表按 Esc 只收列表不关弹窗
+      st.jobs = [];
+      st.airOff = [
+        { job_id: "air-p1", target: "192.0.2.10:23", manual_air_off_hint: "客厅机气泵未关" },
+        { job_id: "air-p2", target: "192.0.2.11:23", manual_air_off_hint: "书房机气泵未关" },
+      ];
+      await wake(page);
+      await page.waitForFunction(
+        () => document.getElementById("emergency-alert-bar")?.getAttribute("data-emergency-count") === "2",
+        null,
+        { timeout: 5_000 },
+      );
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="emergency-primary-action"]')?.getAttribute("data-swap-guard") !== "true",
+        null,
+        { timeout: 3_000 },
+      );
+      await page.locator("#nav-hardware-status").click();
+      const connModal = page.locator("#device-connection-modal");
+      await connModal.waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator("#conn-channel-serial").click();
+      await page.locator("#conn-baudrate").click();
+      const picker = page.getByTestId("conn-baudrate-picker");
+      await picker.waitFor({ state: "visible", timeout: 5_000 });
+
+      // 鼠标点红条按钮 → Picker 立即收起，确认框在顶层且取消按钮真实可命中
+      await page.getByTestId("emergency-primary-action").click();
+      await picker.waitFor({ state: "detached", timeout: 5_000 });
+      const dlgOverPicker = page.getByTestId("app-dialog");
+      await dlgOverPicker.waitFor({ state: "visible", timeout: 5_000 });
+      const dlgHitOk = await dlgOverPicker.locator('[data-dialog-action="cancel"]').evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return Boolean(top && el.contains(top));
+      });
+      assert.equal(dlgHitOk, true, "1440：Picker 收起后确认框按钮必须直接可点，不得被 .m-veil 压住");
+      await dlgOverPicker.locator('[data-dialog-action="cancel"]').click();
+      await dlgOverPicker.waitFor({ state: "detached" });
+
+      // 键盘路径：重新打开 Picker，Tab 移到红条按钮并按 Enter → Picker 同样立即收起，确认框直接可点
+      await page.locator("#conn-baudrate").click();
+      await picker.waitFor({ state: "visible", timeout: 5_000 });
+      let reachedPrimary = false;
+      for (let i = 0; i < 16; i += 1) {
+        await page.keyboard.press("Tab");
+        const isPrimary = await page.evaluate(
+          () => document.activeElement?.getAttribute("data-testid") === "emergency-primary-action",
+        );
+        if (isPrimary) {
+          reachedPrimary = true;
+          break;
+        }
+      }
+      assert.equal(reachedPrimary, true, "1440：打开 Picker 时键盘 Tab 必须能到达红条主按钮");
+      await page.keyboard.press("Enter");
+      await picker.waitFor({ state: "detached", timeout: 5_000 });
+      await dlgOverPicker.waitFor({ state: "visible", timeout: 5_000 });
+      await dlgOverPicker.locator('[data-dialog-action="cancel"]').click();
+      await dlgOverPicker.waitFor({ state: "detached" });
+
+      // 展开红条列表并聚焦其中按钮，按 Esc 只收起红条列表，连接弹窗仍打开
+      await page.getByTestId("emergency-more-toggle").click();
+      const listBtn = page.getByTestId("emergency-alert-list").locator("button").first();
+      await listBtn.focus();
+      await page.keyboard.press("Escape");
+      await page.getByTestId("emergency-alert-list").waitFor({ state: "detached", timeout: 5_000 });
+      assert.equal(await connModal.isVisible(), true, "1440：焦点在展开红条列表按 Esc 不得关掉背后弹窗");
+
+      await page.locator("#conn-channel-network").click();
+      await page.locator("#device-conn-close").click();
+      await connModal.waitFor({ state: "detached" });
+      if (await page.locator("#job-progress-minimize").count()) {
+        await page.locator("#job-progress-minimize").click();
+        await page.locator("#job-progress-dock").waitFor({ state: "detached" });
+      }
+
+      // (#8) 解除报警：无运行任务时点击“解除报警”并确认 → 恰好发出一次 unlock 请求
+      st.jobs = [];
+      st.airOff = [];
+      st.live = { state: "Alarm", raw: "<Alarm>", non_idle: true, target_key: "network:192.0.2.10:23" };
+      await wake(page);
+      await bar.filter({ hasText: "雕刻机报警了" }).waitFor({ timeout: 5_000 });
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="emergency-primary-action"]')?.getAttribute("data-swap-guard") !== "true",
+        null,
+        { timeout: 3_000 },
+      );
+      const unlocksBefore = safeActions.filter((a) => a.action === "unlock").length;
+      await page.getByTestId("emergency-primary-action").click();
+      const unlockDlg = page.getByTestId("app-dialog");
+      await unlockDlg.waitFor();
+      assert.match(await unlockDlg.innerText(), /客厅雕刻机（192\.0\.2\.10:23）/, "解除报警确认框必须标明机器");
+      await unlockDlg.locator('[data-dialog-action="confirm"]').click();
+      await unlockDlg.waitFor({ state: "detached" });
+      await page.waitForFunction(() => true);
+      assert.equal(
+        safeActions.filter((a) => a.action === "unlock").length,
+        unlocksBefore + 1,
+        "允许解除时确认后必须恰好发出 1 次 unlock 请求",
+      );
+
+      // (#6 桌面 1440) 任务面板避让红条：两台运行任务 + 气泵红条，面板顶边不压红条，每台停止与急停 elementFromPoint 直达
+      st.live = { state: "Idle", raw: "<Idle>", target_key: "network:192.0.2.10:23" };
+      st.airOff = [{ job_id: "air-dock-1", target: "192.0.2.10:23", manual_air_off_hint: "请手动关闭气泵" }];
+      st.jobs = [
+        { job_id: "run-1", workflow_id: "wf-r1", state: "running", phase: "streaming", mode: "network", target: "192.0.2.10:23", lines_sent: 20, total_lines: 100, elapsed_ms: 5_000 },
+        { job_id: "run-2", workflow_id: "wf-r2", state: "running", phase: "streaming", mode: "network", target: "192.0.2.11:23", lines_sent: 40, total_lines: 100, elapsed_ms: 8_000 },
+      ];
+      await wake(page);
+      await bar.waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator("#job-progress-dock").waitFor({ state: "visible", timeout: 5_000 });
+      await page.waitForTimeout(250);
+      await assertEstopReachable(page, "任务面板+红条 1440");
+      const deskDockCheck = await page.evaluate(() => {
+        const head = document.getElementById("emergency-alert-bar-head")?.getBoundingClientRect();
+        const dock = document.getElementById("job-progress-dock")?.getBoundingClientRect();
+        const ids = ["job-progress-cancel-0", "job-progress-cancel-1", "job-progress-estop-0", "job-progress-estop-1"];
+        const hits = {};
+        for (const id of ids) {
+          const el = document.getElementById(id);
+          el?.scrollIntoView?.({ block: "nearest" });
+          const r = el?.getBoundingClientRect();
+          const top = r && r.width > 0 ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+          hits[id] = Boolean(top && el.contains(top));
+        }
+        return { headBottom: head?.bottom ?? 0, dockTop: dock?.top ?? 0, hits };
+      });
+      assert.ok(
+        deskDockCheck.dockTop >= deskDockCheck.headBottom + 6,
+        `1440：任务面板顶边(${deskDockCheck.dockTop})必须低于红条底边(${deskDockCheck.headBottom})`,
+      );
+      for (const [id, ok] of Object.entries(deskDockCheck.hits)) {
+        assert.equal(ok, true, `1440：任务面板内 ${id} 必须直接可点`);
+      }
+
+      // 红条在场时真实点击急停：恰好发出 1 次急停请求，红条零额外确认请求
+      await page.locator("#job-progress-minimize").click();
+      await page.locator("#job-progress-dock").waitFor({ state: "detached" });
+      const acksBeforeEstop = ackCalls.length;
+      const estopsBefore = safeActions.filter((a) => a.action === "emergency_stop").length;
+      await page.locator("#nav-estop").click();
+      await page.getByTestId("app-dialog").filter({ hasText: "已发送急停" }).waitFor({ timeout: 5_000 });
+      assert.equal(
+        safeActions.filter((a) => a.action === "emergency_stop").length,
+        estopsBefore + 1,
+        "红条在场按急停必须恰好发 1 次急停请求",
+      );
+      assert.equal(ackCalls.length, acksBeforeEstop, "按急停时红条不得发出额外确认请求");
+      assert.deepEqual(st.errors, []);
+    } finally {
+      await context.close();
+    }
+  }
+
+  // =========================================================================
+  // 6. 真实触屏手机 390×844（html.is-phone）专项验证 #5 Picker 收起与 #6 任务面板避让红条
+  // =========================================================================
+  {
+    const { context, page, st, open } = await openApp(env, {
+      kind: "desktop",
+      viewport: PHONES.portrait,
+      theme: "light",
+      touch: true,
+      jobs: [],
+      airOff: [
+        { job_id: "air-m-390-1", target: "192.0.2.10:23", manual_air_off_hint: "客厅机气泵未关" },
+        { job_id: "air-m-390-2", target: "192.0.2.11:23", manual_air_off_hint: "书房机气泵未关" },
+      ],
+      handler(reqPath) {
+        if (reqPath === "/api/machines") return { machines: MACHINES };
+        return null;
+      },
+    });
+    try {
+      await open("/");
+      const bar = page.locator("#emergency-alert-bar");
+      await bar.waitFor({ state: "visible", timeout: 10_000 });
+      assert.equal(await page.evaluate(() => document.documentElement.classList.contains("is-phone")), true);
+
+      // (#5 手机 390) 打开开刻弹层里的材料 Picker（.m-veil z-index 9999）→ 点红条按钮立即收起 Picker 且确认框直达可点
+      await page.getByTestId("home-make-text").click();
+      await page.getByTestId("make-sheet").waitFor({ state: "visible", timeout: 5_000 });
+      await page.getByTestId("make-row-material").click();
+      const picker390 = page.locator(".m-veil .m-pop");
+      await picker390.waitFor({ state: "visible", timeout: 5_000 });
+
+      await page.getByTestId("emergency-primary-action").click();
+      await picker390.waitFor({ state: "detached", timeout: 5_000 });
+      const dlg390 = page.getByTestId("app-dialog");
+      await dlg390.waitFor({ state: "visible", timeout: 5_000 });
+      const hit390 = await dlg390.locator('[data-dialog-action="cancel"]').evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return Boolean(top && el.contains(top));
+      });
+      assert.equal(hit390, true, "390：Picker 收起后确认框按钮必须直接可点");
+      await dlg390.locator('[data-dialog-action="cancel"]').click();
+      await dlg390.waitFor({ state: "detached" });
+
+      await page.keyboard.press("Escape");
+      await page.getByTestId("make-sheet").waitFor({ state: "detached" });
+
+      // (#6 手机 390) 两台运行任务 + 气泵红条：任务面板顶边严格低于红条底边，每台停止/急停均可命中
+      st.jobs = [
+        { job_id: "run-p1", workflow_id: "wf-p1", state: "running", phase: "streaming", mode: "network", target: "192.0.2.10:23", lines_sent: 20, total_lines: 100, elapsed_ms: 5_000 },
+        { job_id: "run-p2", workflow_id: "wf-p2", state: "running", phase: "streaming", mode: "network", target: "192.0.2.11:23", lines_sent: 40, total_lines: 100, elapsed_ms: 8_000 },
+      ];
+      st.airOff = [{ job_id: "air-m-390", target: "192.0.2.11:23", manual_air_off_hint: "书房机气泵未关" }];
+      await wake(page);
+      await page.locator("#job-progress-dock").waitFor({ state: "visible", timeout: 5_000 });
+      await page.waitForTimeout(250);
+      await assertEstopReachable(page, "任务面板+红条 390");
+      const phoneDockCheck = await page.evaluate(() => {
+        const head = document.getElementById("emergency-alert-bar-head")?.getBoundingClientRect();
+        const dock = document.getElementById("job-progress-dock")?.getBoundingClientRect();
+        const ids = ["job-progress-cancel-0", "job-progress-cancel-1", "job-progress-estop-0", "job-progress-estop-1"];
+        const hits = {};
+        for (const id of ids) {
+          const el = document.getElementById(id);
+          el?.scrollIntoView?.({ block: "nearest" });
+          const r = el?.getBoundingClientRect();
+          const top = r && r.width > 0 ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+          hits[id] = Boolean(top && el.contains(top));
+        }
+        return { headBottom: head?.bottom ?? 0, dockTop: dock?.top ?? 0, hits };
+      });
+      assert.ok(
+        phoneDockCheck.dockTop >= phoneDockCheck.headBottom + 6,
+        `390：任务面板顶边(${phoneDockCheck.dockTop})必须低于红条底边(${phoneDockCheck.headBottom})`,
+      );
+      for (const [id, ok] of Object.entries(phoneDockCheck.hits)) {
+        assert.equal(ok, true, `390：任务面板内 ${id} 必须直接可点`);
+      }
       assert.deepEqual(st.errors, []);
     } finally {
       await context.close();

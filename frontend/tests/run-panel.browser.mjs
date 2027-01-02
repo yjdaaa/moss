@@ -166,11 +166,7 @@ async function askScene(env, opts, label) {
     if (label === "desktop-light") {
       st.approvals = [request("b")];
       await wake(page);
-      await page.waitForFunction(
-        () => document.getElementById("approval-card")?.textContent?.includes("请确认开刻 b"),
-        null,
-        { timeout: 15000 },
-      );
+      await panel.getByText("请确认开刻 b").waitFor({ timeout: 15000 });
       assert.ok(!await check.isChecked());
       assert.ok(await approve.isDisabled());
       await check.check();
